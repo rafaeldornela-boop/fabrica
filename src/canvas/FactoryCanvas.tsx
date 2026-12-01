@@ -1,0 +1,372 @@
+import React, { useEffect, useRef } from 'react';
+import { SimulationEngine } from '../engine/simulation';
+import { GamePhase, MachineId } from '../engine/types';
+import { createResponsiveCamera } from './isoMath';
+import { PickTarget, renderFactoryDiorama } from './factoryRenderer';
+
+interface FactoryCanvasProps {
+  engine: SimulationEngine;
+  phase: GamePhase;
+  selectedMachineId: MachineId | null;
+  observingMachineId: MachineId | null;
+  recenterNonce: number;
+  onSelectMachine: (machineId: MachineId | null, openTalk?: boolean) => void;
+  onCameraMoved?: (isOffset: boolean) => void;
+}
+
+const MACHINE_FOCUS: Record<MachineId, { wx: number; wy: number }> = {
+  press: { wx: 2.9, wy: 2.9 },
+  assembly: { wx: 7.1, wy: 2.9 },
+  packaging: { wx: 7.9, wy: 7.3 },
+};
+
+const DEFAULT_FOCUS = { wx: 6.0, wy: 5.2 };
+
+export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
+  engine,
+  phase,
+  selectedMachineId,
+  observingMachineId,
+  recenterNonce,
+  onSelectMachine,
+  onCameraMoved,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Refs mantêm o loop 60fps completamente isolado de re-renders React
+  const propsRef = useRef({
+    phase,
+    selectedMachineId,
+    observingMachineId,
+    onSelectMachine,
+    onCameraMoved,
+  });
+  propsRef.current = {
+    phase,
+    selectedMachineId,
+    observingMachineId,
+    onSelectMachine,
+    onCameraMoved,
+  };
+
+  const cameraRef = useRef({
+    panX: 0,
+    panY: 0,
+    zoom: 1,
+    focusWx: DEFAULT_FOCUS.wx,
+    focusWy: DEFAULT_FOCUS.wy,
+    hoveredMachineId: null as MachineId | null,
+    pickTargets: [] as PickTarget[],
+    sizeW: 1280,
+    sizeH: 720,
+  });
+
+  useEffect(() => {
+    if (recenterNonce === 0) return;
+    cameraRef.current.panX = 0;
+    cameraRef.current.panY = 0;
+    cameraRef.current.zoom = 1;
+    propsRef.current.onCameraMoved?.(false);
+  }, [recenterNonce]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const updateSize = () => {
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(300, Math.floor(rect.width));
+      const h = Math.max(260, Math.floor(rect.height));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cameraRef.current.sizeW = w;
+      cameraRef.current.sizeH = h;
+    };
+
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(container);
+
+    // Controle de toque/arraste/pinça sem bloquear cliques limpos
+    const activePointers = new Map<number, { x: number; y: number }>();
+    let pointerDownPos: { x: number; y: number } | null = null;
+    let isDragging = false;
+    let lastPinchDist: number | null = null;
+
+    const hitTest = (localX: number, localY: number): PickTarget | null => {
+      const targets = cameraRef.current.pickTargets;
+      // Percorre de frente para trás (prioriza trabalhadores e máquinas frontais)
+      for (let i = targets.length - 1; i >= 0; i--) {
+        const t = targets[i];
+        if (
+          localX >= t.bounds.minX &&
+          localX <= t.bounds.maxX &&
+          localY >= t.bounds.minY &&
+          localY <= t.bounds.maxY
+        ) {
+          return t;
+        }
+      }
+      return null;
+    };
+
+    const getLocalPos = (clientX: number, clientY: number) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (propsRef.current.phase !== 'playing') return;
+      canvas.setPointerCapture(e.pointerId);
+      const pos = getLocalPos(e.clientX, e.clientY);
+      activePointers.set(e.pointerId, pos);
+      if (activePointers.size === 1) {
+        pointerDownPos = pos;
+        isDragging = false;
+        lastPinchDist = null;
+      } else if (activePointers.size === 2) {
+        isDragging = true;
+        const pts = Array.from(activePointers.values());
+        lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const pos = getLocalPos(e.clientX, e.clientY);
+      if (activePointers.has(e.pointerId)) {
+        const prev = activePointers.get(e.pointerId)!;
+        activePointers.set(e.pointerId, pos);
+
+        if (activePointers.size === 1 && pointerDownPos) {
+          const movedFromDown = Math.hypot(
+            pos.x - pointerDownPos.x,
+            pos.y - pointerDownPos.y
+          );
+          if (movedFromDown > 7) {
+            isDragging = true;
+          }
+          if (isDragging) {
+            cameraRef.current.panX = Math.max(
+              -360,
+              Math.min(360, cameraRef.current.panX + (pos.x - prev.x))
+            );
+            cameraRef.current.panY = Math.max(
+              -260,
+              Math.min(260, cameraRef.current.panY + (pos.y - prev.y))
+            );
+            propsRef.current.onCameraMoved?.(true);
+          }
+        } else if (activePointers.size === 2) {
+          const pts = Array.from(activePointers.values());
+          const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          if (lastPinchDist && dist > 10) {
+            const factor = dist / lastPinchDist;
+            cameraRef.current.zoom = Math.max(
+              0.72,
+              Math.min(1.85, cameraRef.current.zoom * factor)
+            );
+            propsRef.current.onCameraMoved?.(true);
+          }
+          lastPinchDist = dist;
+        }
+        return;
+      }
+
+      // Hover desktop
+      if (propsRef.current.phase === 'playing') {
+        const hit = hitTest(pos.x, pos.y);
+        cameraRef.current.hoveredMachineId = hit ? hit.machineId : null;
+        canvas.style.cursor = hit ? 'pointer' : 'grab';
+      } else {
+        cameraRef.current.hoveredMachineId = null;
+        canvas.style.cursor = 'default';
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+      const pos = getLocalPos(e.clientX, e.clientY);
+      const wasSingleTap = activePointers.size === 1 && !isDragging;
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) {
+        lastPinchDist = null;
+      }
+      if (activePointers.size === 0) {
+        pointerDownPos = null;
+        isDragging = false;
+      }
+
+      if (wasSingleTap && propsRef.current.phase === 'playing') {
+        const hit = hitTest(pos.x, pos.y);
+        if (hit) {
+          propsRef.current.onSelectMachine(
+            hit.machineId,
+            hit.kind === 'worker'
+          );
+        } else {
+          propsRef.current.onSelectMachine(null, false);
+        }
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (propsRef.current.phase !== 'playing') return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.09 : 0.92;
+      cameraRef.current.zoom = Math.max(
+        0.72,
+        Math.min(1.85, cameraRef.current.zoom * factor)
+      );
+      propsRef.current.onCameraMoved?.(true);
+    };
+
+    const clearPointers = () => {
+      activePointers.clear();
+      pointerDownPos = null;
+      isDragging = false;
+      lastPinchDist = null;
+    };
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', onPointerUp);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('blur', clearPointers);
+
+    // Loop de renderização desacoplado de React com cadência estável (~30fps)
+    let rafId = 0;
+    let paceTimerId = 0;
+    let disposed = false;
+    let lastTimestamp = performance.now();
+
+    const scheduleNext = () => {
+      if (disposed) return;
+      paceTimerId = window.setTimeout(() => {
+        if (!disposed) rafId = requestAnimationFrame(frame);
+      }, 28);
+    };
+
+    const frame = (now: number) => {
+      if (disposed) return;
+      const frameGapMs = Math.max(0, now - lastTimestamp);
+      const rawDt = frameGapMs / 1000;
+      lastTimestamp = now;
+      const clampedDt = Math.min(0.05, rawDt);
+      const realTimeSec = now / 1000;
+
+      const {
+        phase: curPhase,
+        selectedMachineId: selId,
+        observingMachineId: obsId,
+      } = propsRef.current;
+
+      if (curPhase === 'title') {
+        engine.stepAmbientPreview(clampedDt);
+      } else if (curPhase === 'playing') {
+        engine.step(clampedDt);
+      }
+
+      const camState = cameraRef.current;
+      const isDesktop = camState.sizeW >= 900;
+
+      // Reserva espaço para o painel de investigação sem esconder a fábrica
+      const rightReserve =
+        curPhase === 'playing' && selId && isDesktop ? 360 : 0;
+      const bottomReserve =
+        curPhase === 'playing' && selId && !isDesktop
+          ? Math.round(camState.sizeH * 0.44)
+          : 0;
+
+      // Interpolação suave do ponto focal da câmera
+      let targetWx = DEFAULT_FOCUS.wx;
+      let targetWy = DEFAULT_FOCUS.wy;
+      let effectiveZoom = camState.zoom;
+
+      if (curPhase === 'title') {
+        // Pan sutil atmosférico na tela inicial com o diorama deslocado à direita
+        targetWx = 4.6 + Math.sin(realTimeSec * 0.25) * 0.32;
+        targetWy = 5.4 + Math.cos(realTimeSec * 0.2) * 0.22;
+        effectiveZoom = 1.08;
+      } else if (obsId) {
+        targetWx = MACHINE_FOCUS[obsId].wx;
+        targetWy = MACHINE_FOCUS[obsId].wy;
+        effectiveZoom = Math.max(camState.zoom, 1.32);
+      }
+
+      const lerpAlpha = 1 - Math.exp(-clampedDt * 5.2);
+      camState.focusWx += (targetWx - camState.focusWx) * lerpAlpha;
+      camState.focusWy += (targetWy - camState.focusWy) * lerpAlpha;
+
+      const cam = createResponsiveCamera(
+        camState.sizeW,
+        camState.sizeH,
+        curPhase === 'title' ? 0 : camState.panX,
+        curPhase === 'title' ? 0 : camState.panY,
+        effectiveZoom,
+        camState.focusWx,
+        camState.focusWy,
+        rightReserve,
+        bottomReserve
+      );
+
+      camState.pickTargets = renderFactoryDiorama(
+        ctx,
+        camState.sizeW,
+        camState.sizeH,
+        cam,
+        engine,
+        {
+          selectedMachineId: selId,
+          hoveredMachineId: camState.hoveredMachineId,
+          observingMachineId: obsId,
+          isTitleScreen: curPhase === 'title',
+          realTimeSec,
+        }
+      );
+
+      scheduleNext();
+    };
+
+    rafId = requestAnimationFrame(frame);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(paceTimerId);
+      ro.disconnect();
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerUp);
+      canvas.removeEventListener('wheel', onWheel);
+      window.removeEventListener('blur', clearPointers);
+    };
+  }, [engine]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="fixed inset-0 w-full h-full overflow-hidden select-none"
+      data-testid="factory-viewport"
+    >
+      <canvas
+        ref={canvasRef}
+        data-testid="factory-canvas"
+        className="block w-full h-full touch-none"
+        aria-label="Diorama isométrico da fábrica em funcionamento"
+      />
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "Fábrica — Turno e Atenção",
+  "description": "Protótipo jogável de administração industrial isométrica onde o tempo nunca pausa e investigar problemas custa minutos reais do turno.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
