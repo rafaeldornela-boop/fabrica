@@ -19,6 +19,7 @@ import {
   InvestigationTool,
   MachineId,
   MachineState,
+  FactoryIssues,
   WorkerState,
 } from '../engine/types';
 import {
@@ -37,6 +38,7 @@ interface InvestigationDrawerProps {
   elapsedMin: number;
   activeInvestigation: ActiveInvestigation | null;
   findings: Partial<Record<InvestigationTool, InvestigationFinding>>;
+  factoryIssues: FactoryIssues;
   initialToolFocus?: InvestigationTool | null;
   onStartInvestigation: (machineId: MachineId, tool: InvestigationTool) => void;
   onCancelInvestigation: () => void;
@@ -73,6 +75,7 @@ export const InvestigationDrawer: React.FC<InvestigationDrawerProps> = ({
   elapsedMin,
   activeInvestigation,
   findings,
+  factoryIssues,
   initialToolFocus,
   onStartInvestigation,
   onCancelInvestigation,
@@ -113,6 +116,18 @@ export const InvestigationDrawer: React.FC<InvestigationDrawerProps> = ({
     machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING';
 
   const maintenanceDuration = machine.id === 'press' ? 35 : 30;
+  const maintenanceDescription =
+    machine.id === 'press'
+      ? 'Desmonta a guia, elimina a folga e recupera o alinhamento da prensa.'
+      : machine.id === 'assembly'
+        ? 'Revisa os atuadores e recupera a vedação do sistema pneumático.'
+        : 'Abre o conjunto de selagem e substitui o rolamento desgastado.';
+  const quickAdjustDescription =
+    machine.id === 'press'
+      ? 'Reduz a folga da guia por algum tempo, mas o desalinhamento pode voltar sob carga.'
+      : machine.id === 'assembly'
+        ? 'Recupera temporariamente a pressão da pinça; a vedação continua comprometida.'
+        : 'Reduz temporariamente a vibração do eixo, sem eliminar o desgaste do rolamento.';
 
   return (
     <aside
@@ -140,7 +155,9 @@ export const InvestigationDrawer: React.FC<InvestigationDrawerProps> = ({
                     : 'text-[#f87171]'
               }
             >
-              {formatMachineStatus(machine.status)}
+              {machine.id === 'packaging' && factoryIssues.tapeRemaining <= 0
+                ? 'Sem fita de selagem'
+                : formatMachineStatus(machine.status)}
             </span>
           </div>
         </div>
@@ -162,6 +179,15 @@ export const InvestigationDrawer: React.FC<InvestigationDrawerProps> = ({
           </button>
         </div>
       </div>
+
+      {machine.id === 'packaging' && (
+        <div className="px-4 py-2 border-b border-[#94a3b8]/12 flex items-center justify-between gap-3 text-[11px] font-mono tabular-nums">
+          <span className="text-[#9aa8bb]">Fita de selagem</span>
+          <span className={factoryIssues.tapeRemaining <= 14 ? 'text-[#fbbf24]' : 'text-[#c6d1df]'}>
+            {factoryIssues.tapeRemaining} caixas · {factoryIssues.spareTapeRolls} reserva(s)
+          </span>
+        </div>
+      )}
 
       {/* Abas funcionais: Investigar / Intervir */}
       <div
@@ -215,6 +241,7 @@ export const InvestigationDrawer: React.FC<InvestigationDrawerProps> = ({
                   <button
                     key={tool}
                     type="button"
+                    disabled={activeInvestigation !== null && !isRunning}
                     onClick={() => {
                       setSelectedTool(tool);
                       if (!captured && !isRunning) {
@@ -379,7 +406,7 @@ export const InvestigationDrawer: React.FC<InvestigationDrawerProps> = ({
               <div className="p-3.5 bg-[#241e14] border border-[#eba030]/45 rounded-sm space-y-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#fbbf24]">
                   <WrenchIcon className="w-4 h-4 shrink-0" />
-                  <span>{formatMachineStatus(machine.status)}</span>
+                  <span>{machine.id === 'packaging' && factoryIssues.tapeRemaining <= 0 ? 'Sem fita de selagem' : formatMachineStatus(machine.status)}</span>
                 </div>
                 <p className="text-[13px] text-[#e6edf5] leading-relaxed">
                   Produção desta estação interrompida enquanto a equipe conclui
@@ -412,9 +439,8 @@ export const InvestigationDrawer: React.FC<InvestigationDrawerProps> = ({
                     </span>
                   </div>
                   <p className="text-xs leading-relaxed text-[#a8b6c7]">
-                    Interrompe esta máquina para desmontagem, realinhamento e
-                    revisão definitiva. A linha para de receber peças enquanto
-                    dura o serviço.
+                    {maintenanceDescription} O restante da fábrica continua
+                    operando enquanto esta estação fica parada.
                   </p>
                 </button>
 
@@ -435,10 +461,25 @@ export const InvestigationDrawer: React.FC<InvestigationDrawerProps> = ({
                     </span>
                   </div>
                   <p className="text-xs leading-relaxed text-[#a8b6c7]">
-                    Reaperto emergencial sem desmontar o conjunto. Reduz o
-                    desvio rapidamente, mas pode ceder novamente sob carga.
+                    {quickAdjustDescription}
                   </p>
                 </button>
+
+                {machine.id === 'packaging' && factoryIssues.tapeRemaining <= 14 && factoryIssues.spareTapeRolls > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onApplyIntervention(machine.id, 'replace_tape')}
+                    className="w-full min-h-[68px] p-3.5 text-left bg-[#202019] hover:bg-[#2c2a1c] border border-[#eab308]/35 hover:border-[#eab308]/65 rounded-sm transition-colors cursor-pointer space-y-1"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#f3f6fa]">Trocar rolo de fita</span>
+                      <span className="font-mono tabular-nums text-xs text-[#fbbf24] whitespace-nowrap">7 min</span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-[#c4b98f]">
+                      Instala um rolo reserva. A máquina fica parada durante a troca; o estado mecânico do cabeçote não muda.
+                    </p>
+                  </button>
+                )}
 
                 {/* Opção 3: Continuar produzindo */}
                 <button

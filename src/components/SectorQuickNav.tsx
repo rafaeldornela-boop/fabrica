@@ -70,6 +70,7 @@ export const SectorQuickNav: React.FC<SectorQuickNavProps> = ({
           const selected = selectedMachineId === id;
           const isDown =
             m.status === 'MAINTENANCE' || m.status === 'ADJUSTING';
+          const noMaterial = m.status === 'NO_MATERIAL';
 
           return (
             <button
@@ -89,8 +90,8 @@ export const SectorQuickNav: React.FC<SectorQuickNavProps> = ({
                 aria-hidden="true"
               />
               <span>{m.sectorName}</span>
-              <span className="hidden sm:inline font-mono text-[11px] text-[#8d9cb0]">
-                {isDown ? `${Math.ceil(m.downtimeRemainingMin)}m` : m.code}
+              <span className={`hidden sm:inline font-mono text-[11px] ${noMaterial ? 'text-[#fbbf24]' : 'text-[#8d9cb0]'}`}>
+                {noMaterial ? 'Sem fita' : isDown ? `${Math.ceil(m.downtimeRemainingMin)}m` : m.code}
               </span>
             </button>
           );

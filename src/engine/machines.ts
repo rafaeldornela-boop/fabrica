@@ -1,4 +1,4 @@
-import { MachineId, MachineState } from './types';
+import { FactoryIssues, MachineId, MachineState } from './types';
 
 export function createInitialMachines(): Record<MachineId, MachineState> {
   return {
@@ -129,7 +129,8 @@ export function updateMachineInternalMetrics(
   misalignment: number,
   gameDt: number,
   assemblyDefectPressure: number,
-  packagingStarvedRatio: number
+  packagingStarvedRatio: number,
+  issues?: FactoryIssues
 ): void {
   const press = machines.press;
   const assembly = machines.assembly;
@@ -180,13 +181,14 @@ export function updateMachineInternalMetrics(
     assembly.vibration = Math.max(0.2, assembly.vibration - gameDt * 1.2);
     assembly.efficiency = 0;
   } else {
-    const targetTemp = 41 + assemblyDefectPressure * 5.5;
-    const targetVib = 1.4 + assemblyDefectPressure * 1.1;
+    const leak = issues?.assemblyLeak ?? 0;
+    const targetTemp = 41 + assemblyDefectPressure * 5.5 + leak * 0.11;
+    const targetVib = 1.4 + assemblyDefectPressure * 1.1 + leak * 0.045;
     const targetEff =
       assembly.status === 'STARVED'
         ? 62
-        : Math.max(58, 100 - assemblyDefectPressure * 34);
-    const targetQuality = Math.max(76, 100 - assemblyDefectPressure * 24);
+        : Math.max(44, 100 - assemblyDefectPressure * 34 - leak * 0.30);
+    const targetQuality = Math.max(68, 100 - assemblyDefectPressure * 24 - leak * 0.22);
 
     assembly.temperature +=
       (targetTemp - assembly.temperature) * Math.min(1, gameDt * 0.3);
@@ -204,14 +206,17 @@ export function updateMachineInternalMetrics(
     packaging.vibration = Math.max(0.2, packaging.vibration - gameDt * 1.2);
     packaging.efficiency = 0;
   } else {
+    const bearing = issues?.packagingBearingWear ?? 0;
     const targetEff =
-      packaging.status === 'STARVED'
-        ? Math.max(48, 76 - packagingStarvedRatio * 24)
-        : Math.max(68, 100 - packagingStarvedRatio * 28);
+      packaging.status === 'STARVED' || packaging.status === 'NO_MATERIAL'
+        ? Math.max(35, 76 - packagingStarvedRatio * 24 - bearing * 0.32)
+        : Math.max(42, 100 - packagingStarvedRatio * 28 - bearing * 0.42);
+    const targetTemp = 39 + bearing * 0.24;
+    const targetVibration = 1.2 + bearing * 0.052;
     packaging.temperature +=
-      (39 - packaging.temperature) * Math.min(1, gameDt * 0.3);
+      (targetTemp - packaging.temperature) * Math.min(1, gameDt * 0.3);
     packaging.vibration +=
-      (1.2 - packaging.vibration) * Math.min(1, gameDt * 0.4);
+      (targetVibration - packaging.vibration) * Math.min(1, gameDt * 0.4);
     packaging.efficiency +=
       (targetEff - packaging.efficiency) * Math.min(1, gameDt * 0.22);
     const targetPackQual = Math.max(82, 100 - assemblyDefectPressure * 16);

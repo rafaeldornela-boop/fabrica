@@ -1,10 +1,19 @@
-/**
- * Síntese procedural leve via Web Audio API para retorno tátil de fábrica.
- * Sem dependências externas, desbloqueada no primeiro toque/clique, com opção mudo.
- */
+import { SimulationSnapshot } from './types';
+
+/** Síntese procedural leve: efeitos de interface e paisagem sonora da fábrica. */
 class IndustrialAudio {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private ambienceMaster: GainNode | null = null;
+  private motorOsc: OscillatorNode | null = null;
+  private conveyorOsc: OscillatorNode | null = null;
+  private tensionOsc: OscillatorNode | null = null;
+  private ambienceNoise: AudioBufferSourceNode | null = null;
+  private motorGain: GainNode | null = null;
+  private conveyorGain: GainNode | null = null;
+  private tensionGain: GainNode | null = null;
+  private noiseGain: GainNode | null = null;
+  private ambienceRequested = false;
 
   public isMuted(): boolean {
     return this.muted;
@@ -12,11 +21,14 @@ class IndustrialAudio {
 
   public toggleMute(): boolean {
     this.muted = !this.muted;
+    if (this.ambienceMaster && this.ctx) this.ambienceMaster.gain.setTargetAtTime(this.muted ? 0 : 1, this.ctx.currentTime, 0.08);
+    else if (!this.muted && this.ambienceRequested) this.startFactoryAmbience();
     return this.muted;
   }
 
   public setMuted(value: boolean): void {
     this.muted = value;
+    if (this.ambienceMaster && this.ctx) this.ambienceMaster.gain.setTargetAtTime(value ? 0 : 1, this.ctx.currentTime, 0.08);
   }
 
   private ensureContext(): AudioContext | null {
@@ -33,6 +45,100 @@ class IndustrialAudio {
       void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  public startFactoryAmbience(): void {
+    this.ambienceRequested = true;
+    const ctx = this.ensureContext();
+    if (!ctx || this.motorOsc) return;
+
+    const master = ctx.createGain();
+    master.gain.value = this.muted ? 0 : 1;
+    master.connect(ctx.destination);
+    this.ambienceMaster = master;
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 420;
+    lowpass.connect(master);
+
+    this.motorOsc = ctx.createOscillator();
+    this.motorOsc.type = 'sawtooth';
+    this.motorOsc.frequency.value = 54;
+    this.motorGain = ctx.createGain();
+    this.motorGain.gain.value = 0.014;
+    this.motorOsc.connect(this.motorGain);
+    this.motorGain.connect(lowpass);
+    this.motorOsc.start();
+
+    this.conveyorOsc = ctx.createOscillator();
+    this.conveyorOsc.type = 'triangle';
+    this.conveyorOsc.frequency.value = 78;
+    this.conveyorGain = ctx.createGain();
+    this.conveyorGain.gain.value = 0.008;
+    this.conveyorOsc.connect(this.conveyorGain);
+    this.conveyorGain.connect(lowpass);
+    this.conveyorOsc.start();
+
+    // Camada harmônica quase subliminar que sobe quando a operação fica tensa.
+    this.tensionOsc = ctx.createOscillator();
+    this.tensionOsc.type = 'sine';
+    this.tensionOsc.frequency.value = 110;
+    this.tensionGain = ctx.createGain();
+    this.tensionGain.gain.value = 0.001;
+    this.tensionOsc.connect(this.tensionGain);
+    this.tensionGain.connect(master);
+    this.tensionOsc.start();
+
+    const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 2), ctx.sampleRate);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < channel.length; i++) channel[i] = (Math.random() * 2 - 1) * 0.22;
+    this.ambienceNoise = ctx.createBufferSource();
+    this.ambienceNoise.buffer = buffer;
+    this.ambienceNoise.loop = true;
+    const noiseFilter = ctx.createBiquadFilter();
+    noiseFilter.type = 'lowpass';
+    noiseFilter.frequency.value = 260;
+    this.noiseGain = ctx.createGain();
+    this.noiseGain.gain.value = 0.006;
+    this.ambienceNoise.connect(noiseFilter);
+    noiseFilter.connect(this.noiseGain);
+    this.noiseGain.connect(master);
+    this.ambienceNoise.start();
+  }
+
+  public updateFactoryAmbience(snapshot: SimulationSnapshot): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.motorOsc || !this.conveyorOsc || !this.tensionOsc) return;
+    const running = Object.values(snapshot.machines).filter((machine) => machine.status === 'RUNNING').length;
+    const mechanicalStress = Math.min(1, (snapshot.machines.press.vibration / 8 + snapshot.machines.assembly.vibration / 5 + snapshot.machines.packaging.vibration / 5) / 3);
+    const factoryTension = Math.min(1, snapshot.management.workerFatigue / 100 * 0.2 + snapshot.management.adminBacklog / 100 * 0.18 + (100 - snapshot.management.workerMorale) / 100 * 0.12 + snapshot.factoryIssues.assemblyLeak / 100 * 0.2 + snapshot.factoryIssues.packagingBearingWear / 100 * 0.3 + snapshot.machines.press.vibration / 10 * 0.08);
+    const targetMotor = 0.008 + running * 0.0028;
+    const targetConveyor = 0.003 + running * 0.0018;
+    const targetTension = 0.001 + Math.max(mechanicalStress, factoryTension) * 0.013;
+    this.motorGain?.gain.setTargetAtTime(targetMotor, ctx.currentTime, 0.35);
+    this.conveyorGain?.gain.setTargetAtTime(targetConveyor, ctx.currentTime, 0.35);
+    this.tensionGain?.gain.setTargetAtTime(targetTension, ctx.currentTime, 0.65);
+    this.tensionOsc.frequency.setTargetAtTime(92 + Math.max(mechanicalStress, factoryTension) * 44, ctx.currentTime, 0.8);
+  }
+
+  public stopFactoryAmbience(): void {
+    this.ambienceRequested = false;
+    const nodes = [this.motorOsc, this.conveyorOsc, this.tensionOsc];
+    nodes.forEach((node) => { try { node?.stop(); } catch { /* already stopped */ } });
+    try { this.ambienceNoise?.stop(); } catch { /* already stopped */ }
+    [this.motorOsc, this.conveyorOsc, this.tensionOsc, this.ambienceNoise, this.motorGain, this.conveyorGain, this.tensionGain, this.noiseGain, this.ambienceMaster].forEach((node) => {
+      try { node?.disconnect(); } catch { /* already disconnected */ }
+    });
+    this.motorOsc = null;
+    this.conveyorOsc = null;
+    this.tensionOsc = null;
+    this.ambienceNoise = null;
+    this.motorGain = null;
+    this.conveyorGain = null;
+    this.tensionGain = null;
+    this.noiseGain = null;
+    this.ambienceMaster = null;
   }
 
   public playSelect(): void {

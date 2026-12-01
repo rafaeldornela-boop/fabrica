@@ -4,6 +4,7 @@ export type WorkerId = 'marcos' | 'clara' | 'tiago';
 export type MachineStatus =
   | 'RUNNING'
   | 'STARVED'
+  | 'NO_MATERIAL'
   | 'BLOCKED'
   | 'ADJUSTING'
   | 'MAINTENANCE';
@@ -15,14 +16,60 @@ export type InvestigationTool =
   | 'quality'
   | 'talk';
 
-export type InterventionType = 'maintenance' | 'quick_adjust' | 'continue';
+export type InterventionType = 'maintenance' | 'quick_adjust' | 'replace_tape' | 'continue';
 
 export type SpeedMultiplier = 1 | 3;
 
 export type GamePhase = 'title' | 'playing' | 'gameover';
 
+export type FacilityType = 'locker_room' | 'cafeteria' | 'rest_area' | 'vending' | 'admin_office' | 'warehouse' | 'loading_dock' | 'hr_office' | 'sales_office' | 'research_office' | 'quality_lab' | 'marketing_office' | 'rd_lab' | 'training_center' | 'recreation_area' | 'spare_machine';
+export type ContractKind = 'purchase' | 'sale';
+export type ContractStatus = 'offered' | 'active' | 'completed' | 'expired' | 'failed';
+export type EmployeeRole = 'operator' | 'mechanic' | 'supervisor' | 'manager' | 'cleaner' | 'hr' | 'sales' | 'researcher' | 'quality' | 'marketer' | 'engineer' | 'trainer';
+export type AccountingCategory = 'capital' | 'revenue' | 'payroll' | 'fgts' | 'severance' | 'investment' | 'purchase' | 'logistics' | 'maintenance' | 'penalty' | 'utilities' | 'recruitment' | 'overtime' | 'bonus' | 'training' | 'promotion' | 'marketing' | 'tax';
+export type LogisticsStopId = 'supplier_steel' | 'supplier_supplies' | 'client_aurora' | 'client_rede';
+export type ProductId = 'basic_component' | 'reinforced_panel' | 'precision_assembly';
+export type MaintenanceProvider = 'internal' | 'outsourced';
+export type MaintenanceFallback = 'stop' | 'manual' | 'backup';
+export interface NightMaintenanceJob { machineId: MachineId; provider: MaintenanceProvider; fallback: MaintenanceFallback; durationMin: number; cost: number; scheduledAtMin: number; }
+
+export type InterviewTopic = 'experience' | 'problem_solving' | 'teamwork' | 'pressure';
+export type TrainingCourseId = 'machine_operation' | 'quality_basics' | 'maintenance_safety' | 'leadership' | 'process_improvement';
+export type ResearchProjectId = 'cycle_optimization' | 'defect_prevention' | 'preventive_maintenance' | 'material_efficiency';
+
+export interface CandidateState {
+  id: string;
+  name: string;
+  experienceYears: number;
+  knowledge: number;
+  skill: number;
+  reliability: number;
+  initiative: number;
+  loyalty: number;
+  preferredRole: EmployeeRole;
+  interviewed: InterviewTopic[];
+  revealed: Partial<Record<InterviewTopic, string>>;
+  availableUntilMin: number;
+}
+
+export interface TrainingAssignment {
+  id: string;
+  employeeId: string;
+  courseId: TrainingCourseId;
+  courseName: string;
+  durationMin: number;
+  remainingMin: number;
+  cost: number;
+  skillGain: number;
+  knowledgeGain: number;
+  certification: string;
+  startedAtMin: number;
+}
+
+
 export interface BeltItem {
   id: number;
+  productId: ProductId;
   progress: number; // 0..1 along belt
   defective: boolean;
   skewAngle: number; // subtle visual misalignment when defective
@@ -44,7 +91,7 @@ export interface MachineState {
   cycleDurationMin: number;
   cycleProgress: number;
   downtimeRemainingMin: number;
-  pendingIntervention: 'maintenance' | 'quick_adjust' | null;
+  pendingIntervention: 'maintenance' | 'quick_adjust' | 'replace_tape' | null;
   conservation: number; // 0..100
   wear: number; // 0..100
   temperature: number; // °C
@@ -68,7 +115,10 @@ export type WorkerBehavior =
   | 'inspecting_scrap'
   | 'looking_upstream'
   | 'repairing'
-  | 'checking_clipboard';
+  | 'checking_clipboard'
+  | 'coffee_break'
+  | 'chatting'
+  | 'bathroom';
 
 export interface WorkerState {
   id: WorkerId;
@@ -84,6 +134,12 @@ export interface WorkerState {
   behavior: WorkerBehavior;
   behaviorTimerMin: number;
   concernLevel: number; // 0..1
+  competence: number;
+  initiative: number;
+  reliability: number;
+  communication: number;
+  rememberedObservations: string[];
+  lastBreakAtMin?: number;
 }
 
 export interface IncidentState {
@@ -102,6 +158,33 @@ export interface IncidentState {
   stage2EventEmitted: boolean;
   stage3EventEmitted: boolean;
   stage4EventEmitted: boolean;
+}
+
+
+export interface FactoryIssues {
+  assemblyLeak: number;
+  assemblyLeakHoldMin: number;
+  assemblyLeakFixed: boolean;
+  assemblyLeakSignalEmitted: boolean;
+  assemblyLeakImpactEmitted: boolean;
+  assemblyLeakSevereEmitted: boolean;
+  assemblyLeakSignalTimeMin: number | null;
+  packagingBearingWear: number;
+  packagingBearingHoldMin: number;
+  packagingBearingFixed: boolean;
+  packagingBearingSignalEmitted: boolean;
+  packagingBearingImpactEmitted: boolean;
+  packagingBearingSevereEmitted: boolean;
+  packagingBearingSignalTimeMin: number | null;
+  tapeCapacity: number;
+  tapeRemaining: number;
+  spareTapeRolls: number;
+  tapeLowEmitted: boolean;
+  tapeLowTimeMin: number | null;
+  tapeOutEmitted: boolean;
+  tapeOutTimeMin: number | null;
+  packagingSealDefects: number;
+  packagingSealDefectEmitted: boolean;
 }
 
 export interface ActiveInvestigation {
@@ -137,7 +220,10 @@ export interface TimelineEvent {
     | 'clue'
     | 'player_investigation'
     | 'player_intervention'
-    | 'order';
+    | 'order'
+    | 'management'
+    | 'contract'
+    | 'logistics';
   title: string;
   description: string;
   machineId?: MachineId;
@@ -180,6 +266,36 @@ export interface ShiftReport {
   timeline: TimelineEvent[];
   rootCauseSummary: string;
   availableCluesSummary: string[];
+  investigationTimeMin: number;
+  interventionTimeMin: number;
+  managementSummary: {
+    cashEnd: number;
+    rawMaterial: number;
+    finishedGoods: number;
+    reputation: number;
+    workerMorale: number;
+    workerFatigue: number;
+    completedContracts: number;
+    failedContracts: number;
+    facilities: string[];
+    employees: number;
+    shiftCount: number;
+    totalPayroll: number;
+    totalRevenue: number;
+    totalExpenses: number;
+    severancePaid: number;
+    companyDay: number;
+    averageSkill: number;
+    averageKnowledge: number;
+    overtimeCost: number;
+    bonuses: number;
+    trainingCost: number;
+    promotions: number;
+    hires: number;
+    departures: number;
+    defectsCaught: number;
+    researchPoints: number;
+  };
 }
 
 export interface VisualPulse {
@@ -194,6 +310,165 @@ export interface VisualPulse {
   ageSec: number;
   maxAgeSec: number;
   intense: boolean;
+}
+
+export interface FacilityState {
+  id: string;
+  type: FacilityType;
+  name: string;
+  level: number;
+  condition: number;
+  constructionRemainingMin: number;
+  repairRemainingMin: number;
+  issue: string | null;
+  issueSeverity: number;
+}
+
+export interface ContractOffer {
+  id: string;
+  kind: ContractKind;
+  partner: string;
+  title: string;
+  routeStop: LogisticsStopId;
+  units: number;
+  unitPrice: number;
+  expiresAtMin: number;
+  deadlineMin: number;
+  leadTimeMin: number;
+  penaltyPerUnit: number;
+  description: string;
+  productId: ProductId;
+}
+
+export interface ContractState extends ContractOffer {
+  status: ContractStatus;
+  acceptedAtMin: number;
+  deliveredUnits: number;
+  paymentTotal: number;
+  extensionUsed: boolean;
+}
+
+export interface LogisticsTripState {
+  active: boolean;
+  stopIndex: number;
+  remainingMin: number;
+  phase: 'travel' | 'service' | 'return';
+  currentStop: LogisticsStopId | null;
+  deliveredAtStops: number;
+  operatingCost: number;
+}
+
+
+export type EmployeeBehavior = 'working' | 'coffee_break' | 'chatting' | 'bathroom';
+
+export interface EmployeeState {
+  id: string;
+  name: string;
+  role: EmployeeRole;
+  shift: 1 | 2 | 3;
+  salaryPerShift: number;
+  hiredAtMin: number;
+  fgtsBalance: number;
+  shiftsWorked: number;
+  active: boolean;
+  linkedWorkerId?: WorkerId;
+  experienceYears: number;
+  knowledge: number;
+  skill: number;
+  reliability: number;
+  initiative: number;
+  loyalty: number;
+  promotionLevel: number;
+  overtimeUntilMin: number;
+  certifications: string[];
+  warnings: number[];
+  hrCaseOpen: boolean;
+  breakBehavior?: EmployeeBehavior;
+  breakStartedAtMin?: number;
+  nextBreakAtMin?: number;
+}
+
+export interface AccountingEntry {
+  id: string;
+  timeMin: number;
+  category: AccountingCategory;
+  description: string;
+  amount: number;
+  balanceAfter: number;
+}
+
+export interface ManagementState {
+  cash: number;
+  rawMaterial: number;
+  finishedGoods: number;
+  expansionLevel: number;
+  expansionRemainingMin: number;
+  expansionTargetLevel: number;
+  facilities: FacilityState[];
+  offers: ContractOffer[];
+  contracts: ContractState[];
+  route: LogisticsStopId[];
+  trip: LogisticsTripState;
+  vehicleAvailable: boolean;
+  workerFatigue: number;
+  workerMorale: number;
+  adminBacklog: number;
+  reputation: number;
+  productivityMultiplier: number;
+  nextFacilityId: number;
+  nextOfferId: number;
+  lastOfferRefreshMin: number;
+  rawMaterialLowEmitted: boolean;
+  rawMaterialEmptyEmitted: boolean;
+  shiftCount: 1 | 2 | 3;
+  activeShift: 1 | 2 | 3;
+  employees: EmployeeState[];
+  ledger: AccountingEntry[];
+  nextEmployeeId: number;
+  nextLedgerId: number;
+  lastPayrollShift: number;
+  operatorsOnDuty: number;
+  mechanicsOnDuty: number;
+  supervisorsOnDuty: number;
+  managersOnDuty: number;
+  cleanersOnDuty: number;
+  staffingMultiplier: number;
+  totalPayroll: number;
+  totalFgts: number;
+  totalRevenue: number;
+  totalExpenses: number;
+  totalSeverancePaid: number;
+  currentTimeMin: number;
+  companyDay: number;
+  totalElapsedMin: number;
+  lastDayDurationMin: number;
+  candidates: CandidateState[];
+  nextCandidateId: number;
+  trainingAssignments: TrainingAssignment[];
+  researchPoints: number;
+  activeResearch: ResearchProjectId | null;
+  researchProgress: number;
+  completedResearch: ResearchProjectId[];
+  averageSkill: number;
+  averageKnowledge: number;
+  overtimeUntilMin: number;
+  overtimeCostToday: number;
+  bonusPaidToday: number;
+  trainingCostToday: number;
+  promotionsToday: number;
+  hiresToday: number;
+  departuresToday: number;
+  lastTurnoverCheckShift: number;
+  lastCandidateRefreshMin: number;
+  lastTaxDay: number;
+  qualityInspections: number;
+  defectsCaught: number;
+  currentProduct: ProductId;
+  finishedGoodsByProduct: Record<ProductId, number>;
+  productionSetupRemainingMin: number;
+  pendingNightMaintenance: NightMaintenanceJob[];
+  maintenanceFallback: Record<MachineId, MaintenanceFallback>;
+  supervisorAlertFlags: string[];
 }
 
 export interface SimulationSnapshot {
@@ -216,4 +491,6 @@ export interface SimulationSnapshot {
     Record<MachineId, Partial<Record<InvestigationTool, InvestigationFinding>>>
   >;
   lastInterventionTimeByMachine: Partial<Record<MachineId, number>>;
+  factoryIssues: FactoryIssues;
+  management: ManagementState;
 }

@@ -11,14 +11,22 @@ export const SHIFT_DURATION_MIN = 480; // 08:00 até 16:00 (turno de 8 horas)
 export class ShiftClock {
   public elapsedMin = 0;
   public speed: SpeedMultiplier = 1;
+  public durationMin = SHIFT_DURATION_MIN;
 
   public get isFinished(): boolean {
-    return this.elapsedMin >= SHIFT_DURATION_MIN;
+    return this.elapsedMin >= this.durationMin;
   }
 
-  public reset(): void {
+  public reset(durationMin = SHIFT_DURATION_MIN): void {
     this.elapsedMin = 0;
     this.speed = 1;
+    this.durationMin = durationMin;
+  }
+
+  public setDuration(durationMin: number): boolean {
+    if (durationMin < this.elapsedMin) return false;
+    this.durationMin = Math.max(SHIFT_DURATION_MIN, durationMin);
+    return true;
   }
 
   public setSpeed(speed: SpeedMultiplier): void {
@@ -32,7 +40,7 @@ export class ShiftClock {
     // Clamp <= 0.05s impede saltos bruscos quando a aba perde foco ou oscila FPS
     const safeRealDt = Math.min(0.05, Math.max(0, realDeltaSec));
     const requestedGameDt = safeRealDt * this.speed;
-    const remaining = SHIFT_DURATION_MIN - this.elapsedMin;
+    const remaining = this.durationMin - this.elapsedMin;
     const actualGameDt = Math.min(remaining, requestedGameDt);
     this.elapsedMin += actualGameDt;
     return actualGameDt;

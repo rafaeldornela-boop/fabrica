@@ -10,6 +10,7 @@ interface TopClockBarProps {
   orders: OrderState[];
   goodPacked: number;
   muted: boolean;
+  shiftCount: 1 | 2 | 3;
   onChangeSpeed: (speed: SpeedMultiplier) => void;
   onToggleMute: () => void;
 }
@@ -21,6 +22,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
   orders,
   goodPacked,
   muted,
+  shiftCount,
   onChangeSpeed,
   onToggleMute,
 }) => {
@@ -40,9 +42,10 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
                 {formatShiftTime(elapsedMin)}
               </span>
               <span className="font-mono tabular-nums text-[11px] text-[#8d9cb0]">
-                / 16:00
+                / {formatShiftTime(shiftDurationMin)}
               </span>
             </div>
+            <div className="mt-1 text-[9px] font-mono text-[#8d9cb0]">Turno {Math.min(shiftCount, Math.floor(elapsedMin / 480) + 1)} de {shiftCount}</div>
             <div className="mt-1.5 h-1 w-full bg-[#243042] rounded-xs overflow-hidden">
               <div
                 className="h-full bg-[#eba030] origin-left"
@@ -117,11 +120,10 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
           aria-label="Pedidos do turno"
         >
           {orders.map((order, idx) => {
-            const prevThreshold =
-              idx === 0 ? 0 : orders[idx - 1].cumulativeThreshold;
+            const orderStart = order.cumulativeThreshold - order.targetUnits;
             const delivered = Math.max(
               0,
-              Math.min(order.targetUnits, goodPacked - prevThreshold)
+              Math.min(order.targetUnits, goodPacked - orderStart)
             );
             const pct = Math.min(100, (delivered / order.targetUnits) * 100);
             const isDone = order.completedAtMin !== null;

@@ -11,6 +11,8 @@ interface FactoryCanvasProps {
   observingMachineId: MachineId | null;
   recenterNonce: number;
   onSelectMachine: (machineId: MachineId | null, openTalk?: boolean) => void;
+  onWorkerClick?: (workerId: import('../engine/types').WorkerId, machineId: MachineId) => boolean;
+  onEmployeeClick?: (employeeId: string) => boolean;
   onCameraMoved?: (isOffset: boolean) => void;
 }
 
@@ -29,6 +31,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
   observingMachineId,
   recenterNonce,
   onSelectMachine,
+  onWorkerClick,
+  onEmployeeClick,
   onCameraMoved,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -40,6 +44,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     selectedMachineId,
     observingMachineId,
     onSelectMachine,
+    onWorkerClick,
+    onEmployeeClick,
     onCameraMoved,
   });
   propsRef.current = {
@@ -47,6 +53,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     selectedMachineId,
     observingMachineId,
     onSelectMachine,
+    onWorkerClick,
+    onEmployeeClick,
     onCameraMoved,
   };
 
@@ -156,12 +164,12 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           }
           if (isDragging) {
             cameraRef.current.panX = Math.max(
-              -360,
-              Math.min(360, cameraRef.current.panX + (pos.x - prev.x))
+              -620,
+              Math.min(620, cameraRef.current.panX + (pos.x - prev.x))
             );
             cameraRef.current.panY = Math.max(
-              -260,
-              Math.min(260, cameraRef.current.panY + (pos.y - prev.y))
+              -440,
+              Math.min(440, cameraRef.current.panY + (pos.y - prev.y))
             );
             propsRef.current.onCameraMoved?.(true);
           }
@@ -184,7 +192,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       // Hover desktop
       if (propsRef.current.phase === 'playing') {
         const hit = hitTest(pos.x, pos.y);
-        cameraRef.current.hoveredMachineId = hit ? hit.machineId : null;
+        cameraRef.current.hoveredMachineId = hit?.machineId ?? null;
         canvas.style.cursor = hit ? 'pointer' : 'grab';
       } else {
         cameraRef.current.hoveredMachineId = null;
@@ -210,10 +218,14 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       if (wasSingleTap && propsRef.current.phase === 'playing') {
         const hit = hitTest(pos.x, pos.y);
         if (hit) {
-          propsRef.current.onSelectMachine(
-            hit.machineId,
-            hit.kind === 'worker'
-          );
+          if (hit.kind === 'worker' && hit.workerId && hit.machineId) {
+            const handled = propsRef.current.onWorkerClick?.(hit.workerId, hit.machineId) ?? false;
+            if (!handled) propsRef.current.onSelectMachine(hit.machineId, true);
+          } else if (hit.kind === 'employee' && hit.employeeId) {
+            propsRef.current.onEmployeeClick?.(hit.employeeId);
+          } else if (hit.machineId) {
+            propsRef.current.onSelectMachine(hit.machineId, false);
+          }
         } else {
           propsRef.current.onSelectMachine(null, false);
         }

@@ -1,5 +1,5 @@
 import { SimulationEngine } from '../engine/simulation';
-import { MachineId, WorkerId, WorkerState } from '../engine/types';
+import { FacilityState, FacilityType, MachineId, WorkerId, WorkerState } from '../engine/types';
 import { IsoCamera, worldToScreen } from './isoMath';
 import {
   drawIsoBox,
@@ -11,9 +11,10 @@ import {
 } from './lowPolyPrimitives';
 
 export interface PickTarget {
-  kind: 'machine' | 'worker';
-  machineId: MachineId;
+  kind: 'machine' | 'worker' | 'employee';
+  machineId?: MachineId;
   workerId?: WorkerId;
+  employeeId?: string;
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
@@ -58,7 +59,7 @@ export function renderFactoryDiorama(
   ctx.fillRect(0, 0, width, height);
 
   // Laje de concreto extrudada + sombra projetada
-  drawDioramaBaseSlab(ctx, cam);
+  drawDioramaBaseSlab(ctx, cam, engine.management.expansionLevel);
 
   // Paredes cutaway industriais e claraboias com feixes de luz natural
   drawCutawayWallsAndSunbeams(ctx, cam);
@@ -123,12 +124,37 @@ export function renderFactoryDiorama(
     draw: () => drawDispatchPallet(ctx, cam, engine),
   });
 
+  engine.management.facilities.forEach((facility, index) => {
+    const placement = getFacilityPlacement(facility, index, engine.management.facilities);
+    drawables.push({
+      depth: placement.x + placement.y + 0.2,
+      draw: () => drawFacilityBuilding(ctx, cam, facility, placement, uiState.realTimeSec),
+    });
+  });
+
+  // Equipe administrativa e técnica aparece nos departamentos correspondentes.
+  const additionalStaff = engine.management.employees.filter((employee) => employee.active && employee.shift === engine.management.activeShift && !employee.linkedWorkerId);
+  additionalStaff.forEach((employee, staffIndex) => {
+    const placement = getStaffPlacement(employee.role, staffIndex, engine.management.facilities);
+    if (!placement) return;
+    const onBreak = ['coffee_break', 'chatting', 'bathroom'].includes(employee.breakBehavior ?? 'working');
+    const breakSpot = employee.breakBehavior === 'coffee_break' ? { x: 4.7, y: 8.8 } : employee.breakBehavior === 'chatting' ? { x: 5.5, y: 7.7 } : { x: 10.7, y: 5.8 };
+    const position = onBreak ? breakSpot : placement;
+    drawables.push({ depth: position.x + position.y + 0.28, draw: () => {
+      const bounds = drawManagementEmployee(ctx, cam, employee, position.x, position.y, uiState.realTimeSec);
+      if (onBreak) pickTargets.push({ kind: 'employee', employeeId: employee.id, bounds });
+    } });
+  });
+
   (['marcos', 'clara', 'tiago'] as WorkerId[]).forEach((wid) => {
+    const assignedEmployee = engine.management.employees.find((employee) => employee.active && employee.shift === engine.management.activeShift && employee.linkedWorkerId === wid);
+    if (!assignedEmployee) return;
     const w = engine.workers[wid];
+    const displayWorker: WorkerState = { ...w, name: assignedEmployee.name, competence: assignedEmployee.skill / 100, initiative: assignedEmployee.initiative / 100, reliability: assignedEmployee.reliability / 100 };
     drawables.push({
       depth: w.x + w.y,
       draw: () => {
-        const box = drawWorker(ctx, cam, w, engine, uiState);
+        const box = drawWorker(ctx, cam, displayWorker, engine, uiState);
         pickTargets.push({
           kind: 'worker',
           machineId: w.machineId,
@@ -160,7 +186,7 @@ export function renderFactoryDiorama(
   return pickTargets;
 }
 
-function drawDioramaBaseSlab(ctx: CanvasRenderingContext2D, cam: IsoCamera): void {
+function drawDioramaBaseSlab(ctx: CanvasRenderingContext2D, cam: IsoCamera, expansionLevel: number): void {
   // Sombra suave abaixo da plataforma
   const s0 = worldToScreen(cam, 0.2, 0.2, -0.58);
   const s1 = worldToScreen(cam, 12.2, 0.2, -0.58);
@@ -206,6 +232,24 @@ function drawDioramaBaseSlab(ctx: CanvasRenderingContext2D, cam: IsoCamera): voi
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
+  }
+
+  // Novos módulos de terreno são anexados à direita sem deslocar a linha de produção original.
+  for (let level = 0; level < expansionLevel; level++) {
+    const x = 12 + level * 4;
+    drawIsoBox(ctx, cam, x, 0, -0.46, 4, 10, 0.46, {
+      top: '#303b4a', right: '#202936', left: '#171f2b',
+      stroke: 'rgba(255,255,255,0.05)',
+    });
+    drawIsoFloorRect(ctx, cam, x + 0.12, 0.12, 3.76, 9.76, 0.004, 'rgba(105,128,151,0.035)', 'rgba(160,178,198,0.10)', 1);
+    for (let gx = 1; gx < 4; gx++) {
+      const a = worldToScreen(cam, x + gx, 0, 0.004);
+      const b = worldToScreen(cam, x + gx, 10, 0.004);
+      ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    drawIsoText(ctx, cam, x + 2, 0.55, `MÓDULO ${level + 1}`, 'rgba(210,221,233,0.32)', 8);
   }
 }
 
@@ -389,6 +433,196 @@ function drawSectorFloorMarkings(
     'rgba(229, 177, 67, 0.68)',
     9
   );
+}
+
+interface FacilityPlacement { x: number; y: number; w: number; d: number; color: string; accent: string; }
+
+function getFacilityPlacement(facility: FacilityState, index: number, all: FacilityState[]): FacilityPlacement {
+  const sameTypeIndex = all.filter((item) => item.type === facility.type).findIndex((item) => item.id === facility.id);
+  const positions: Record<FacilityType, FacilityPlacement> = {
+    locker_room: { x: 0.55, y: 6.05, w: 1.75, d: 1.35, color: '#52677b', accent: '#9ac1d5' },
+    cafeteria: { x: 2.55, y: 6.05, w: 2.05, d: 1.55, color: '#816344', accent: '#e7b45e' },
+    rest_area: { x: 0.65, y: 7.95, w: 1.85, d: 1.35, color: '#42695f', accent: '#83c5a4' },
+    vending: { x: 5.0 + sameTypeIndex * 0.85, y: 6.95, w: 0.62, d: 0.72, color: '#36475b', accent: '#e8a44d' },
+    admin_office: { x: 2.85, y: 8.02, w: 2.15, d: 1.45, color: '#4b607c', accent: '#8bb4dc' },
+    warehouse: { x: 12.35 + sameTypeIndex * 1.85, y: 6.45, w: 1.62, d: 2.45, color: '#665541', accent: '#c6a16e' },
+    loading_dock: { x: 14.2 + sameTypeIndex * 1.75, y: 6.45, w: 1.55, d: 2.45, color: '#5b6470', accent: '#e5b143' },
+    hr_office: { x: 12.25, y: 0.55, w: 1.62, d: 1.52, color: '#4b607c', accent: '#8bb4dc' },
+    sales_office: { x: 14.1, y: 0.55, w: 1.62, d: 1.52, color: '#5c526f', accent: '#c3a3ee' },
+    research_office: { x: 12.25, y: 2.55, w: 1.62, d: 1.52, color: '#475f70', accent: '#80c9de' },
+    quality_lab: { x: 14.1, y: 2.55, w: 1.62, d: 1.52, color: '#42665d', accent: '#8ac8a7' },
+    marketing_office: { x: 16.25, y: 0.55, w: 1.62, d: 1.52, color: '#68536f', accent: '#d2a1d8' },
+    rd_lab: { x: 18.1, y: 0.55, w: 1.62, d: 1.52, color: '#4d5c70', accent: '#92b8df' },
+    training_center: { x: 16.25, y: 2.55, w: 1.62, d: 1.52, color: '#706044', accent: '#e6c27b' },
+    recreation_area: { x: 18.1, y: 2.55, w: 1.62, d: 1.52, color: '#42695f', accent: '#83c5a4' },
+    spare_machine: { x: 16.25, y: 4.55, w: 1.8, d: 1.45, color: '#59616a', accent: '#d5a34e' },
+  };
+  return positions[facility.type] ?? { x: 1 + index, y: 8, w: 1.4, d: 1.2, color: '#52677b', accent: '#9ac1d5' };
+}
+
+function drawFacilityBuilding(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  facility: FacilityState,
+  p: FacilityPlacement,
+  realTimeSec: number
+): void {
+  const underConstruction = facility.constructionRemainingMin > 0;
+  const issue = Boolean(facility.issue);
+  const h = facility.type === 'vending' ? 0.95 : facility.type === 'warehouse' ? 1.55 : facility.type === 'rd_lab' ? 1.25 : 1.05;
+  drawShadowEllipse(ctx, cam, p.x + p.w / 2, p.y + p.d / 2, p.w * 0.72, p.d * 0.7, 0.18);
+  drawIsoFloorRect(ctx, cam, p.x - 0.08, p.y - 0.08, p.w + 0.16, p.d + 0.16, 0.012,
+    underConstruction ? 'rgba(226,168,75,0.08)' : 'rgba(180,194,211,0.055)',
+    issue ? 'rgba(235,112,91,0.7)' : `${p.accent}88`, 1.1);
+  if (underConstruction) {
+    drawIsoBox(ctx, cam, p.x, p.y, 0, p.w, p.d, 0.18, { top: '#6e624e', right: '#514838', left: '#3f392f' });
+    for (let i = 0; i < 3; i++) {
+      const xx = p.x + 0.16 + i * (p.w - 0.32) / 2;
+      drawIsoBox(ctx, cam, xx, p.y + 0.12, 0.18, 0.07, p.d - 0.24, 0.7, { top: '#d8b36d', right: '#9c7943', left: '#765a32' });
+    }
+  } else if (facility.type === 'vending') {
+    drawIsoBox(ctx, cam, p.x, p.y, 0, p.w, p.d, h, { top: '#60758d', right: '#35465b', left: '#263447' });
+    drawIsoBox(ctx, cam, p.x + 0.08, p.y + 0.09, 0.42, p.w - 0.16, 0.08, 0.34, { top: '#9fd3d0', right: '#477780', left: '#31525c' });
+    drawIsoBox(ctx, cam, p.x + 0.13, p.y + 0.08, 0.12, p.w - 0.26, 0.1, 0.1, { top: '#e7b45e', right: '#9f6d2b', left: '#754c1e' });
+  } else if (facility.type === 'spare_machine') {
+    // Equipamento antigo: carcaça robusta, volante exposto e faixa de segurança.
+    drawIsoBox(ctx, cam, p.x + 0.12, p.y + 0.22, 0, p.w - 0.24, p.d - 0.35, 0.18, { top: '#444d56', right: '#303941', left: '#202830' });
+    drawIsoBox(ctx, cam, p.x + 0.24, p.y + 0.3, 0.18, 0.82, 0.72, 0.82, { top: '#7e8589', right: '#525b61', left: '#3e484f' });
+    drawIsoBox(ctx, cam, p.x + 1.12, p.y + 0.38, 0.18, 0.38, 0.62, 0.58, { top: '#b17c3e', right: '#805528', left: '#5e3e1e' });
+    drawIsoCylinder(ctx, cam, p.x + 0.68, p.y + 0.82, 0.72, 0.28, 0.09, '#d5a34e', '#78572e');
+    drawIsoBox(ctx, cam, p.x + 0.2, p.y + 0.16, 0.86, p.w - 0.4, 0.12, 0.09, { top: '#efc45c', right: '#a87a2f', left: '#79561f' });
+    drawIsoText(ctx, cam, p.x + 0.9, p.y + 1.0, 'RESERVA', '#f4d18b', 6);
+  } else {
+    drawIsoBox(ctx, cam, p.x, p.y, 0, p.w, p.d, h, { top: p.color, right: '#303d4b', left: '#222d39' });
+    drawIsoBox(ctx, cam, p.x + 0.08, p.y + 0.08, h, p.w - 0.16, p.d - 0.16, 0.12, { top: p.accent, right: '#7a8b9c', left: '#536477' });
+    // Portas e janelas deixam a função do prédio legível no diorama.
+    drawIsoBox(ctx, cam, p.x + p.w * 0.16, p.y + p.d - 0.16, 0.1, p.w * 0.2, 0.08, 0.55, { top: '#a7c4d7', right: '#597b91', left: '#3a5669' });
+    drawIsoBox(ctx, cam, p.x + p.w * 0.62, p.y + p.d - 0.16, 0.12, 0.28, 0.1, 0.58, { top: '#d2dce5', right: '#738599', left: '#4f6072' });
+    if (facility.type === 'cafeteria') {
+      drawIsoCylinder(ctx, cam, p.x + p.w * 0.72, p.y + p.d * 0.55, h + 0.13, 0.18, 0.08, '#e6d7b8', '#a58b62');
+    }
+    if (facility.type === 'rest_area') {
+      drawIsoBox(ctx, cam, p.x + p.w * 0.54, p.y + p.d * 0.55, 0.24, 0.62, 0.24, 0.12, { top: '#8cb6a3', right: '#44685a', left: '#345347' });
+    }
+    if (facility.type === 'admin_office') {
+      drawIsoBox(ctx, cam, p.x + p.w * 0.48, p.y + p.d * 0.46, h + 0.13, 0.55, 0.36, 0.06, { top: '#c7d3df', right: '#78899a', left: '#56687a' });
+    }
+    if (facility.type === 'warehouse') {
+      for (let i = 0; i < 3; i++) drawIsoBox(ctx, cam, p.x + 0.35 + i * 0.48, p.y + 0.65, 0.2, 0.35, 0.48, 0.55, { top: '#bca47c', right: '#816a4c', left: '#604d38' });
+    }
+    if (facility.type === 'loading_dock') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + p.d - 0.28, 0.03, p.w - 0.36, 0.3, 0.25, { top: '#d5a34e', right: '#946c30', left: '#715025' });
+      drawIsoBox(ctx, cam, p.x + 0.35, p.y + 0.18, 0.18, 0.65, 0.55, 0.52, { top: '#bdc8d3', right: '#7b8b9c', left: '#526174' });
+    }
+    if (facility.type === 'hr_office') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + 0.54, 0.22, 0.85, 0.36, 0.14, { top: '#d4b98c', right: '#8e7859', left: '#66543e' });
+      drawIsoBox(ctx, cam, p.x + 0.82, p.y + 0.14, 0.32, 0.44, 0.08, 0.45, { top: '#a8c8da', right: '#587b91', left: '#3c596d' });
+      drawIsoText(ctx, cam, p.x + 0.82, p.y + 0.45, 'RH', '#f0d9b5', 7);
+    }
+    if (facility.type === 'sales_office') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + 0.52, 0.2, 0.86, 0.34, 0.15, { top: '#8c7da5', right: '#5b4b70', left: '#3e334d' });
+      drawIsoBox(ctx, cam, p.x + 0.75, p.y + 0.15, 0.31, 0.48, 0.08, 0.38, { top: '#d8c8e3', right: '#8e7ca0', left: '#635472' });
+      drawIsoText(ctx, cam, p.x + 0.82, p.y + 0.45, 'VENDAS', '#ead9f2', 6);
+    }
+    if (facility.type === 'research_office') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + 0.52, 0.2, 1.06, 0.35, 0.13, { top: '#8cb2c3', right: '#58778a', left: '#3c5667' });
+      drawIsoCylinder(ctx, cam, p.x + 0.42, p.y + 0.33, 0.55, 0.10, 0.22, '#a4d7da', '#4f8b96');
+      drawIsoCylinder(ctx, cam, p.x + 0.88, p.y + 0.31, 0.55, 0.10, 0.18, '#d3b8e7', '#80659a');
+    }
+    if (facility.type === 'quality_lab') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + 0.56, 0.2, 1.05, 0.32, 0.14, { top: '#9dc6b2', right: '#567f6e', left: '#3a5d50' });
+      drawIsoCylinder(ctx, cam, p.x + 0.8, p.y + 0.30, 0.55, 0.08, 0.28, '#d6e3ed', '#6c8499');
+      drawIsoBox(ctx, cam, p.x + 0.35, p.y + 0.18, 0.24, 0.28, 0.14, 0.2, { top: '#dce7ec', right: '#8399a8', left: '#536b7b' });
+    }
+    if (facility.type === 'marketing_office') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + 0.52, 0.2, 0.9, 0.34, 0.15, { top: '#ae86b5', right: '#74577e', left: '#513c5b' });
+      drawIsoBox(ctx, cam, p.x + 0.48, p.y + 0.12, 0.28, 0.72, 0.08, 0.45, { top: '#edc3d8', right: '#a16f8d', left: '#76506a' });
+      drawIsoText(ctx, cam, p.x + 0.85, p.y + 0.43, 'MARCA', '#f2d5e9', 6);
+    }
+    if (facility.type === 'rd_lab') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + 0.55, 0.2, 1.12, 0.34, 0.16, { top: '#a8bed8', right: '#667f9a', left: '#455c76' });
+      drawIsoBox(ctx, cam, p.x + 0.62, p.y + 0.17, 0.28, 0.42, 0.38, 0.52, { top: '#c8d4df', right: '#758a9e', left: '#536879' });
+      drawIsoCylinder(ctx, cam, p.x + 1.25, p.y + 0.34, 0.45, 0.13, 0.12, '#e7b45e', '#9b6c2c');
+    }
+    if (facility.type === 'training_center') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + 0.48, 0.2, 1.12, 0.38, 0.12, { top: '#c7b28c', right: '#8c7754', left: '#64533d' });
+      for (let i = 0; i < 3; i++) drawIsoBox(ctx, cam, p.x + 0.25 + i * 0.42, p.y + 0.12, 0.1, 0.22, 0.18, 0.28, { top: '#92a6b7', right: '#5b7083', left: '#405466' });
+      drawIsoText(ctx, cam, p.x + 0.85, p.y + 0.34, 'CURSOS', '#f0dfb7', 6);
+    }
+    if (facility.type === 'recreation_area') {
+      drawIsoBox(ctx, cam, p.x + 0.18, p.y + 0.48, 0.15, 0.9, 0.36, 0.12, { top: '#8cc5a5', right: '#4d8068', left: '#315847' });
+      drawIsoCylinder(ctx, cam, p.x + 0.45, p.y + 0.25, 0.2, 0.16, 0.10, '#d7bd8b', '#80674a');
+      drawIsoBox(ctx, cam, p.x + 0.96, p.y + 0.19, 0.22, 0.38, 0.32, 0.14, { top: '#b5d9c4', right: '#6f9b83', left: '#4e755f' });
+    }
+  }
+  const labels: Record<FacilityType, string> = {
+    locker_room: 'VESTIÁRIO', cafeteria: 'CAFÉ / REFEITÓRIO', rest_area: 'DESCANSO', vending: 'LANCHES', admin_office: 'ADMINISTRAÇÃO', warehouse: 'ALMOXARIFADO', loading_dock: 'DOCA', hr_office: 'RH', sales_office: 'VENDAS', research_office: 'PESQUISA', quality_lab: 'QUALIDADE', marketing_office: 'MARKETING', rd_lab: 'P&D', training_center: 'TREINAMENTO', recreation_area: 'LAZER', spare_machine: 'MÁQUINA RESERVA',
+  };
+  drawIsoText(ctx, cam, p.x + p.w / 2, p.y + p.d + 0.18, labels[facility.type], issue ? '#f38b78' : p.accent, 8);
+  if (issue) {
+    const blink = 0.6 + Math.sin(realTimeSec * 4) * 0.22;
+    const mark = worldToScreen(cam, p.x + p.w - 0.16, p.y + 0.12, h + 0.2);
+    ctx.fillStyle = `rgba(245,104,82,${blink})`;
+    ctx.beginPath(); ctx.arc(mark.x, mark.y, Math.max(3, 4 * cam.zoom), 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+
+function getStaffPlacement(role: string, index: number, facilities: FacilityState[]): { x: number; y: number } | null {
+  const map: Record<string, { facility: FacilityType; x: number; y: number }> = {
+    hr: { facility: 'hr_office', x: 12.95, y: 1.52 }, sales: { facility: 'sales_office', x: 14.85, y: 1.52 },
+    researcher: { facility: 'research_office', x: 12.95, y: 3.55 }, quality: { facility: 'quality_lab', x: 14.85, y: 3.55 },
+    marketer: { facility: 'marketing_office', x: 16.95, y: 1.52 }, engineer: { facility: 'rd_lab', x: 18.85, y: 1.52 },
+    trainer: { facility: 'training_center', x: 16.95, y: 3.55 },
+    manager: { facility: 'admin_office', x: 3.65, y: 8.7 },
+  };
+  if (role === 'operator') return { x: 5.8 + (index % 3) * 0.55, y: 6.0 + (Math.floor(index / 3) % 2) * 0.38 };
+  if (role === 'mechanic') return { x: 3.8 + (index % 2) * 0.45, y: 4.2 + (index % 3) * 0.35 };
+  if (role === 'supervisor') return { x: 5.15 + (index % 2) * 0.5, y: 5.2 + (index % 3) * 0.25 };
+  if (role === 'cleaner') return { x: 2.3 + (index % 3) * 0.8, y: 7.4 + (index % 2) * 0.4 };
+  const placement = map[role];
+  if (!placement) return null;
+  const active = facilities.some((facility) => facility.type === placement.facility && facility.constructionRemainingMin <= 0 && facility.repairRemainingMin <= 0);
+  return active ? { x: placement.x + (index % 2) * 0.22, y: placement.y + Math.floor(index / 2) * 0.22 } : null;
+}
+
+function drawManagementEmployee(ctx: CanvasRenderingContext2D, cam: IsoCamera, employee: { id: string; role: string; name: string; breakBehavior?: string }, x: number, y: number, timeSec: number): { minX: number; minY: number; maxX: number; maxY: number } {
+  const bob = Math.sin(timeSec * 2.4 + x * 3) * 0.018;
+  const palette: Record<string, { top: string; side: string; left: string; prop: string }> = {
+    operator: { top: '#e2a24e', side: '#b9782f', left: '#875521', prop: '#e8c45b' },
+    mechanic: { top: '#e19a45', side: '#a9682c', left: '#75451e', prop: '#cbd5e1' },
+    supervisor: { top: '#4b89aa', side: '#2f5e79', left: '#21475d', prop: '#e1c58a' },
+    manager: { top: '#65718c', side: '#434e69', left: '#303950', prop: '#d8dfe7' },
+    cleaner: { top: '#6da58f', side: '#477661', left: '#315747', prop: '#d9c49b' },
+    hr: { top: '#9a83bb', side: '#6e5b8d', left: '#4e4168', prop: '#f0e5ce' },
+    sales: { top: '#b78aaf', side: '#835e81', left: '#5a405b', prop: '#e9e1d1' },
+    researcher: { top: '#6aa8b6', side: '#477987', left: '#315460', prop: '#c5e7e6' },
+    quality: { top: '#6ba98a', side: '#47785f', left: '#315341', prop: '#e8edf0' },
+    marketer: { top: '#bb86a8', side: '#885c7a', left: '#613f57', prop: '#f2d9e8' },
+    engineer: { top: '#7996b8', side: '#536e8f', left: '#384f6d', prop: '#c8d6e5' },
+    trainer: { top: '#c4a76e', side: '#8d7548', left: '#665331', prop: '#e8ddc6' },
+  };
+  const color = palette[employee.role] ?? palette.manager;
+  drawShadowEllipse(ctx, cam, x, y, 0.31, 0.30, 0.2);
+  drawIsoBox(ctx, cam, x - 0.085, y - 0.07, 0, 0.17, 0.15, 0.30, { top: '#3c4a5a', right: '#293746', left: '#1d2935' });
+  drawIsoBox(ctx, cam, x - 0.12, y - 0.1, 0.30 + bob, 0.24, 0.2, 0.31, { top: color.top, right: color.side, left: color.left });
+  drawIsoBox(ctx, cam, x - 0.09, y - 0.08, 0.62 + bob, 0.18, 0.17, 0.18, { top: '#e2bd9b', right: '#bf9472', left: '#9c7254' });
+  if (['mechanic','quality','researcher','engineer'].includes(employee.role)) {
+    drawIsoBox(ctx, cam, x - 0.125, y - 0.105, 0.79 + bob, 0.25, 0.23, 0.075, { top: '#e8c34f', right: '#b48e2e', left: '#86691d' });
+  } else {
+    drawIsoBox(ctx, cam, x + 0.08, y + 0.02, 0.44 + bob, 0.11, 0.08, 0.11, { top: color.prop, right: '#9aa6b3', left: '#667483' });
+  }
+  if (employee.role === 'mechanic' || employee.role === 'engineer') {
+    drawIsoBox(ctx, cam, x + 0.13, y - 0.02, 0.43 + bob, 0.17, 0.05, 0.05, { top: '#cbd5e1', right: '#94a3b8', left: '#64748b' });
+  }
+  const breakLabel = employee.breakBehavior === 'coffee_break' ? '☕' : employee.breakBehavior === 'chatting' ? '···' : employee.breakBehavior === 'bathroom' ? 'WC' : '';
+  if (breakLabel) {
+    const marker = worldToScreen(cam, x, y, 1.05 + bob);
+    ctx.save(); ctx.fillStyle = 'rgba(12,18,27,.94)'; ctx.strokeStyle = '#e7b45e'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(marker.x, marker.y, Math.max(8, 10 * cam.zoom), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff0c8'; ctx.font = `700 ${Math.max(8, Math.round(9 * cam.zoom))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(breakLabel, marker.x, marker.y + 0.5); ctx.restore();
+  }
+  return computeWorldBounds(cam, x - 0.25, y - 0.25, x + 0.28, y + 0.28, 1.1);
 }
 
 function drawRawStockPallet(ctx: CanvasRenderingContext2D, cam: IsoCamera): void {
@@ -724,6 +958,21 @@ function drawAssemblyMachine(
     });
   }
 
+  // Pequenos sopros junto à linha pneumática: sinal visual discreto de perda de pressão.
+  const airLeak = engine.factoryIssues.assemblyLeak;
+  if (airLeak >= 12 && !engine.factoryIssues.assemblyLeakFixed) {
+    const pulse = (uiState.realTimeSec * (1.2 + airLeak * 0.012)) % 1;
+    const puff = worldToScreen(cam, 7.22, 2.58, 0.98);
+    ctx.save();
+    ctx.globalAlpha = (1 - pulse) * Math.min(0.34, airLeak / 240);
+    ctx.strokeStyle = '#b9d5df';
+    ctx.lineWidth = Math.max(1, cam.zoom);
+    ctx.beginPath();
+    ctx.arc(puff.x + pulse * 7 * cam.zoom, puff.y - pulse * 5 * cam.zoom, (2 + pulse * 5) * cam.zoom, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Armário de componentes ao lado
   drawIsoBox(ctx, cam, 7.65, 3.6, 0, 0.55, 0.45, 0.92, {
     top: '#5b6c80',
@@ -820,6 +1069,8 @@ function drawPackagingMachine(
   uiState: RenderContextState
 ): { minX: number; minY: number; maxX: number; maxY: number } {
   const pack = engine.machines.packaging;
+  const bearingWear = engine.factoryIssues.packagingBearingWear;
+  const bearingJitter = bearingWear >= 28 ? Math.sin(uiState.realTimeSec * 34) * (bearingWear / 100) * 0.035 : 0;
   drawShadowEllipse(ctx, cam, 7.85, 7.4, 2.25, 1.9, 0.26);
 
   // Base da empacotadora
@@ -830,8 +1081,8 @@ function drawPackagingMachine(
   });
 
   // Túnel selador verde-esmeralda industrial
-  drawIsoBox(ctx, cam, 7.05, 6.65, 0.62, 1.45, 1.25, 0.92, {
-    top: '#42a377',
+  drawIsoBox(ctx, cam, 7.05 + bearingJitter, 6.65, 0.62, 1.45, 1.25, 0.92, {
+    top: bearingWear > 62 ? '#9e7644' : bearingWear > 34 ? '#8d8654' : '#42a377',
     right: '#2f825d',
     left: '#226346',
   });
@@ -841,14 +1092,17 @@ function drawPackagingMachine(
     pack.status === 'RUNNING'
       ? Math.pow(Math.sin(pack.cycleProgress * Math.PI), 2) * 0.14
       : 0;
-  drawIsoBox(ctx, cam, 7.35, 6.9, 1.54 - sealDip, 0.78, 0.68, 0.24, {
-    top: '#60c294',
+  drawIsoBox(ctx, cam, 7.35 + bearingJitter, 6.9, 1.54 - sealDip, 0.78, 0.68, 0.24, {
+    top: bearingWear > 62 ? '#d79b45' : '#60c294',
     right: '#3a9168',
     left: '#296e4e',
   });
 
-  // Rolo de fita no topo
-  drawIsoCylinder(ctx, cam, 7.75, 7.25, 1.78 - sealDip, 0.2, 0.18, '#e5b357', '#b88835');
+  // O rolo diminui visualmente conforme o material é consumido.
+  const tapeRatio = engine.factoryIssues.tapeRemaining / engine.factoryIssues.tapeCapacity;
+  const tapeRadius = Math.max(0.055, 0.2 * tapeRatio);
+  const tapeColor = tapeRatio <= 0.3 ? '#d17b32' : '#e5b357';
+  drawIsoCylinder(ctx, cam, 7.75 + bearingJitter, 7.25, 1.78 - sealDip, tapeRadius, tapeRadius * 0.9, tapeColor, '#b88835');
 
   // Rampa de saída para o palete
   drawIsoBox(ctx, cam, 8.9, 6.95, 0.42, 0.68, 0.68, 0.16, {
@@ -1026,6 +1280,24 @@ function drawWorker(
       right: '#94a3b8',
       left: '#64748b',
     });
+  }
+
+  // Marcador diegético clicável para pausas espontâneas.
+  const breakLabel = w.behavior === 'coffee_break' ? '☕' : w.behavior === 'chatting' ? '···' : w.behavior === 'bathroom' ? 'WC' : '';
+  if (breakLabel) {
+    const marker = worldToScreen(cam, w.x, w.y, 1.36 + bob);
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 18, 27, 0.94)';
+    ctx.strokeStyle = '#e7b45e';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(marker.x, marker.y, Math.max(8, 10 * cam.zoom), 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff0c8';
+    ctx.font = `700 ${Math.max(8, Math.round(9 * cam.zoom))}px sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(breakLabel, marker.x, marker.y + 0.5);
+    ctx.restore();
   }
 
   // Sinal sutil de observação/dúvida sobre o operador quando percebe algo (não entrega a causa!)

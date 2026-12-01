@@ -1,0 +1,1090 @@
+import {
+  AccountingCategory,
+  CandidateState,
+  InterviewTopic,
+  TrainingCourseId,
+  TrainingAssignment,
+  ResearchProjectId,
+  ProductId,
+  MachineId,
+  MaintenanceProvider,
+  MaintenanceFallback,
+  NightMaintenanceJob,
+  AccountingEntry,
+  ContractOffer,
+  ContractState,
+  FacilityState,
+  EmployeeRole,
+  EmployeeState,
+  FacilityType,
+  LogisticsStopId,
+  ManagementState,
+  TimelineEvent,
+} from './types';
+
+export interface FacilityDefinition {
+  type: FacilityType;
+  name: string;
+  description: string;
+  cost: number;
+  buildMinutes: number;
+  expansionRequired: number;
+  productivityBonus: number;
+}
+
+export const FACILITY_DEFINITIONS: FacilityDefinition[] = [
+  { type: 'locker_room', name: 'Vestiário', description: 'Organiza a troca de turno e reduz o desgaste no início e no fim da jornada.', cost: 1800, buildMinutes: 35, expansionRequired: 0, productivityBonus: 0.018 },
+  { type: 'cafeteria', name: 'Refeitório e café', description: 'Melhora o moral e reduz a fadiga ao longo do turno.', cost: 3200, buildMinutes: 55, expansionRequired: 0, productivityBonus: 0.032 },
+  { type: 'rest_area', name: 'Área de descanso', description: 'Recuperação mais eficiente, especialmente em turnos longos.', cost: 2600, buildMinutes: 45, expansionRequired: 0, productivityBonus: 0.045 },
+  { type: 'vending', name: 'Máquina de lanches', description: 'Pequena recuperação rápida, sem substituir uma pausa de verdade.', cost: 950, buildMinutes: 18, expansionRequired: 0, productivityBonus: 0.012 },
+  { type: 'admin_office', name: 'Área administrativa', description: 'Organiza compras, contratos, escalas e documentação. Também pode acumular problemas próprios.', cost: 4300, buildMinutes: 70, expansionRequired: 0, productivityBonus: 0.022 },
+  { type: 'warehouse', name: 'Almoxarifado ampliado', description: 'Aumenta a capacidade de matéria-prima e reduz perdas no recebimento.', cost: 5200, buildMinutes: 75, expansionRequired: 1, productivityBonus: 0.012 },
+  { type: 'loading_dock', name: 'Doca de carga', description: 'Agiliza embarques, coletas e retornos dos veículos.', cost: 6400, buildMinutes: 90, expansionRequired: 1, productivityBonus: 0.018 },
+  { type: 'hr_office', name: 'Departamento de RH', description: 'Melhora recrutamento, retenção, entrevistas e desenvolvimento profissional.', cost: 5800, buildMinutes: 105, expansionRequired: 1, productivityBonus: 0.012 },
+  { type: 'sales_office', name: 'Divisão de vendas', description: 'Atrai contratos, melhora propostas comerciais e reduz atrasos de negociação.', cost: 6200, buildMinutes: 110, expansionRequired: 1, productivityBonus: 0.018 },
+  { type: 'research_office', name: 'Divisão de pesquisas', description: 'Gera conhecimento operacional e acelera projetos de melhoria.', cost: 7600, buildMinutes: 130, expansionRequired: 1, productivityBonus: 0.012 },
+  { type: 'quality_lab', name: 'Controle de qualidade', description: 'Inspeciona lotes e identifica defeitos antes de expedir ao cliente.', cost: 6900, buildMinutes: 120, expansionRequired: 1, productivityBonus: 0.022 },
+  { type: 'marketing_office', name: 'Departamento de marketing', description: 'Fortalece a reputação e melhora o valor das oportunidades comerciais.', cost: 6800, buildMinutes: 120, expansionRequired: 2, productivityBonus: 0.014 },
+  { type: 'rd_lab', name: 'Pesquisa e desenvolvimento', description: 'Transforma pesquisa em melhorias permanentes de processo, qualidade e manutenção.', cost: 9400, buildMinutes: 160, expansionRequired: 2, productivityBonus: 0.026 },
+  { type: 'training_center', name: 'Centro de treinamento', description: 'Permite cursos mais rápidos, certificações e ganho maior de conhecimento.', cost: 6200, buildMinutes: 115, expansionRequired: 2, productivityBonus: 0.016 },
+  { type: 'recreation_area', name: 'Área de lazer', description: 'Melhora moral, recuperação e retenção dos funcionários.', cost: 5100, buildMinutes: 95, expansionRequired: 2, productivityBonus: 0.028 },
+  { type: 'spare_machine', name: 'Máquina reserva antiga', description: 'Equipamento usado, mais lento, mas permite manter parte da produção durante uma manutenção prolongada.', cost: 7900, buildMinutes: 180, expansionRequired: 1, productivityBonus: 0.007 },
+];
+
+
+export const PRODUCT_DEFINITIONS: Array<{ id: ProductId; name: string; description: string; materialPerUnit: number; cycleMultiplier: number; defectMultiplier: number; unitPrice: number }> = [
+  { id: 'basic_component', name: 'Componente básico', description: 'Produto padrão, ciclo rápido e consumo baixo de matéria-prima.', materialPerUnit: 1, cycleMultiplier: 1, defectMultiplier: 1, unitPrice: 82 },
+  { id: 'reinforced_panel', name: 'Painel reforçado', description: 'Mais material e tempo de processo, com maior valor de venda.', materialPerUnit: 1.35, cycleMultiplier: 1.22, defectMultiplier: 1.08, unitPrice: 126 },
+  { id: 'precision_assembly', name: 'Conjunto de precisão', description: 'Produto premium: ciclo lento, maior exigência de qualificação e qualidade.', materialPerUnit: 1.2, cycleMultiplier: 1.48, defectMultiplier: 1.34, unitPrice: 168 },
+];
+export function getProductDefinition(id: ProductId) { return PRODUCT_DEFINITIONS.find((item) => item.id === id) ?? PRODUCT_DEFINITIONS[0]; }
+export function estimateProductRatePerMin(state: ManagementState, productId: ProductId = state.currentProduct): number {
+  const product = getProductDefinition(productId);
+  return (1 / (3.5 * product.cycleMultiplier)) * state.productivityMultiplier;
+}
+export function estimateContractEtaMin(state: ManagementState, contract: ContractState): number {
+  const remaining = Math.max(0, contract.units - contract.deliveredUnits);
+  const stock = state.finishedGoodsByProduct[contract.productId] ?? 0;
+  const toProduce = Math.max(0, remaining - stock);
+  const rate = Math.max(0.025, estimateProductRatePerMin(state, contract.productId));
+  const changeover = state.currentProduct === contract.productId || state.productionSetupRemainingMin > 0 ? 0 : 42;
+  const production = state.productionSetupRemainingMin + changeover + toProduce / rate;
+  // Uma previsão comercial inclui o percurso real configurado, não apenas o tempo de máquina.
+  const hasCustomerStop = state.route.includes(contract.routeStop);
+  if (!hasCustomerStop) return Number.POSITIVE_INFINITY;
+  const logistics = estimateLogisticsRoute(state).durationMin;
+  return Math.ceil(production + logistics);
+}
+
+export interface LogisticsStopDefinition {
+  id: LogisticsStopId;
+  name: string;
+  role: 'supplier' | 'customer';
+  travelMinutes: number;
+  serviceMinutes: number;
+  routeX: number;
+  routeY: number;
+}
+
+export const LOGISTICS_STOPS: LogisticsStopDefinition[] = [
+  { id: 'supplier_steel', name: 'Metalúrgica Vale', role: 'supplier', travelMinutes: 34, serviceMinutes: 9, routeX: 22, routeY: 5 },
+  { id: 'supplier_supplies', name: 'Suprimentos União', role: 'supplier', travelMinutes: 26, serviceMinutes: 7, routeX: 10, routeY: 14 },
+  { id: 'client_aurora', name: 'Montadora Aurora', role: 'customer', travelMinutes: 41, serviceMinutes: 12, routeX: 20, routeY: 19 },
+  { id: 'client_rede', name: 'Rede Lar', role: 'customer', travelMinutes: 31, serviceMinutes: 10, routeX: 4, routeY: 20 },
+];
+
+export interface StaffRoleDefinition {
+  role: EmployeeRole;
+  name: string;
+  description: string;
+  salaryPerShift: number;
+}
+
+export const STAFF_ROLE_DEFINITIONS: StaffRoleDefinition[] = [
+  { role: 'operator', name: 'Operador', description: 'Mantém a linha atendida. São necessários três operadores por turno para a produção plena.', salaryPerShift: 165 },
+  { role: 'mechanic', name: 'Mecânico', description: 'Reduz o desgaste acumulado das máquinas e acelera a recuperação de falhas.', salaryPerShift: 235 },
+  { role: 'supervisor', name: 'Supervisor', description: 'Melhora a comunicação, a detecção de desvios e a coordenação do turno.', salaryPerShift: 245 },
+  { role: 'manager', name: 'Gerente', description: 'Desafoga o administrativo e melhora o controle de contratos e escalas.', salaryPerShift: 315 },
+  { role: 'cleaner', name: 'Faxineiro', description: 'Conserva instalações, reduz desgaste do ambiente e melhora o bem-estar.', salaryPerShift: 135 },
+  { role: 'hr', name: 'Analista de RH', description: 'Melhora retenção, recrutamento e aproveitamento dos treinamentos.', salaryPerShift: 225 },
+  { role: 'sales', name: 'Vendedor', description: 'Gera oportunidades e melhora a negociação de contratos de venda.', salaryPerShift: 220 },
+  { role: 'researcher', name: 'Pesquisador', description: 'Gera pontos de pesquisa para melhorias operacionais.', salaryPerShift: 255 },
+  { role: 'quality', name: 'Inspetor de qualidade', description: 'Detecta defeitos e impede que parte dos produtos ruins chegue ao cliente.', salaryPerShift: 215 },
+  { role: 'marketer', name: 'Analista de marketing', description: 'Eleva reputação e valor percebido dos produtos.', salaryPerShift: 230 },
+  { role: 'engineer', name: 'Engenheiro de processos', description: 'Converte pesquisa em melhorias permanentes de produtividade.', salaryPerShift: 295 },
+  { role: 'trainer', name: 'Instrutor', description: 'Aumenta o aproveitamento e reduz o tempo dos cursos internos.', salaryPerShift: 205 },
+];
+
+const recruitmentNames = ['Ana Paula', 'João Vitor', 'Paulo Henrique', 'Denise', 'Carlos', 'Letícia', 'André', 'Marta', 'Robson', 'Sueli', 'Bruno', 'Camila', 'Diego', 'Patrícia', 'Érica', 'Samuel', 'Júlia', 'Renato', 'Michele', 'Fábio', 'Tatiane', 'Vitor', 'Luana', 'Eduardo'];
+const recruitableRoles = STAFF_ROLE_DEFINITIONS.map((item) => item.role);
+
+export const TRAINING_COURSES: Array<{ id: TrainingCourseId; name: string; description: string; durationMin: number; cost: number; skillGain: number; knowledgeGain: number; certification: string }> = [
+  { id: 'machine_operation', name: 'Operação de máquinas', description: 'Melhora a execução e reduz erros de operação.', durationMin: 90, cost: 260, skillGain: 13, knowledgeGain: 8, certification: 'Operação industrial' },
+  { id: 'quality_basics', name: 'Qualidade e inspeção', description: 'Ensina padrões, amostragem e identificação de defeitos.', durationMin: 75, cost: 230, skillGain: 8, knowledgeGain: 14, certification: 'Controle básico de qualidade' },
+  { id: 'maintenance_safety', name: 'Manutenção e segurança', description: 'Melhora práticas de prevenção, bloqueio e inspeção.', durationMin: 120, cost: 390, skillGain: 13, knowledgeGain: 16, certification: 'Segurança e manutenção' },
+  { id: 'leadership', name: 'Liderança de equipe', description: 'Desenvolve comunicação, iniciativa e coordenação.', durationMin: 105, cost: 330, skillGain: 8, knowledgeGain: 12, certification: 'Liderança operacional' },
+  { id: 'process_improvement', name: 'Melhoria de processos', description: 'Capacita para reduzir perdas e gargalos.', durationMin: 150, cost: 520, skillGain: 12, knowledgeGain: 18, certification: 'Melhoria contínua' },
+];
+
+const interviewTopics: Record<InterviewTopic, { label: string; reveal: (candidate: CandidateState) => string }> = {
+  experience: { label: 'Experiência anterior', reveal: (c) => c.experienceYears >= 7 ? `Relata ${c.experienceYears.toFixed(1)} anos de experiência na área.` : c.experienceYears >= 3 ? `Relata ${c.experienceYears.toFixed(1)} anos de experiência, principalmente em rotinas operacionais.` : c.experienceYears >= 1 ? `Tem ${c.experienceYears.toFixed(1)} ano(s) de experiência e ainda está consolidando prática.` : 'Está no início da carreira e precisará de acompanhamento próximo.' },
+  problem_solving: { label: 'Resolução de problemas', reveal: (c) => c.initiative >= 75 ? 'Apresentou exemplos de iniciativa e solução de problemas sem esperar ordens.' : c.initiative >= 45 ? 'Costuma seguir procedimentos e pede apoio quando encontra algo fora do padrão.' : 'Prefere instruções claras e tende a evitar decisões fora da rotina.' },
+  teamwork: { label: 'Trabalho em equipe', reveal: (c) => c.reliability >= 75 ? 'Demonstra histórico consistente de cooperação e cumprimento de combinados.' : c.reliability >= 45 ? 'Trabalha bem em equipes estruturadas, mas precisa de alinhamento frequente.' : 'Há sinais de dificuldade para manter comunicação e compromissos sob pressão.' },
+  pressure: { label: 'Reação sob pressão', reveal: (c) => c.knowledge >= 75 && c.loyalty >= 65 ? 'Demonstra domínio técnico e boa estabilidade em situações críticas.' : c.knowledge >= 45 ? 'Consegue lidar com rotinas conhecidas, mas pode cometer erros em situações novas.' : 'Pode perder rendimento em situações de pressão; treinamento será importante.' },
+};
+
+function createCandidate(state: ManagementState, index: number, elapsedMin: number): CandidateState {
+  const seed = state.nextCandidateId * 37 + index * 19 + state.companyDay * 11;
+  const score = (offset: number) => 28 + ((seed * (offset + 3) + offset * 29) % 71);
+  return {
+    id: `CAND-${String(state.nextCandidateId++).padStart(3, '0')}`,
+    name: recruitmentNames[(seed + index) % recruitmentNames.length],
+    experienceYears: Math.round((0.3 + ((seed * 13 + 17) % 115) / 10) * 10) / 10,
+    knowledge: score(1), skill: score(2), reliability: score(3), initiative: score(4), loyalty: score(5),
+    preferredRole: recruitableRoles[(seed + index) % recruitableRoles.length],
+    interviewed: [], revealed: {}, availableUntilMin: elapsedMin + 520,
+  };
+}
+
+export function refreshCandidates(state: ManagementState, elapsedMin: number): void {
+  state.candidates = state.candidates.filter((candidate) => candidate.availableUntilMin >= elapsedMin);
+  while (state.candidates.length < 4) state.candidates.push(createCandidate(state, state.candidates.length, elapsedMin));
+  state.lastCandidateRefreshMin = elapsedMin;
+}
+
+export function interviewCandidate(state: ManagementState, candidateId: string, topic: InterviewTopic, elapsedMin: number): string | null {
+  const candidate = state.candidates.find((item) => item.id === candidateId);
+  if (!candidate || candidate.interviewed.includes(topic)) return null;
+  const answer = interviewTopics[topic].reveal(candidate);
+  candidate.interviewed.push(topic);
+  candidate.revealed[topic] = answer;
+  // Entrevistas revelam sinais, não uma ficha completa: candidatos menos confiáveis podem exagerar.
+  if (candidate.reliability < 32 && topic !== 'teamwork') candidate.revealed[topic] = `${answer} (relato pouco consistente; confirme na prática)`;
+  return candidate.revealed[topic] ?? null;
+}
+
+
+export function postAccounting(
+  state: ManagementState,
+  category: AccountingCategory,
+  description: string,
+  amount: number,
+  timeMin = -1
+): AccountingEntry {
+  state.cash += amount;
+  const entry: AccountingEntry = {
+    id: `FIN-${state.nextLedgerId++}`,
+    timeMin: timeMin < 0 ? state.currentTimeMin : state.totalElapsedMin + timeMin,
+    category,
+    description,
+    amount: Math.round(amount * 100) / 100,
+    balanceAfter: Math.round(state.cash * 100) / 100,
+  };
+  state.ledger.push(entry);
+  if (state.ledger.length > 160) state.ledger.splice(0, state.ledger.length - 160);
+  if (amount > 0 && category === 'revenue') state.totalRevenue += amount;
+  if (amount < 0 && category !== 'capital') state.totalExpenses += Math.abs(amount);
+  if (category === 'severance' && amount < 0) state.totalSeverancePaid += Math.abs(amount);
+  return entry;
+}
+
+export function getActiveShift(elapsedMin: number, shiftCount: 1 | 2 | 3): 1 | 2 | 3 {
+  return Math.min(shiftCount, Math.floor(Math.max(0, elapsedMin) / 480) + 1) as 1 | 2 | 3;
+}
+
+export function estimateSeverance(employee: EmployeeState): number {
+  // Abstração de gameplay: multa de 40% do FGTS acumulado + aviso de um turno.
+  return Math.ceil(employee.fgtsBalance * 0.40 + employee.salaryPerShift);
+}
+
+export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 1 | 2 | 3, elapsedMin: number, candidateId?: string): EmployeeState | null {
+  if (shift > state.shiftCount) return null;
+  const definition = STAFF_ROLE_DEFINITIONS.find((item) => item.role === role);
+  if (!definition) return null;
+  const departmentByRole: Partial<Record<EmployeeRole, FacilityType>> = {
+    manager: 'admin_office', hr: 'hr_office', sales: 'sales_office', researcher: 'research_office',
+    quality: 'quality_lab', marketer: 'marketing_office', engineer: 'rd_lab', trainer: 'training_center',
+  };
+  const requiredDepartment = departmentByRole[role];
+  if (requiredDepartment && !state.facilities.some((facility) => facility.type === requiredDepartment && facility.constructionRemainingMin <= 0 && facility.repairRemainingMin <= 0 && !facility.issue)) return null;
+  const fee = Math.ceil(definition.salaryPerShift * 0.35);
+  if (state.cash < fee) return null;
+  const candidateIndex = candidateId ? state.candidates.findIndex((item) => item.id === candidateId) : -1;
+  const candidate = candidateIndex >= 0 ? state.candidates[candidateIndex] : null;
+  const id = `EMP-${String(state.nextEmployeeId++).padStart(3, '0')}`;
+  // Os três avatares originais representam apenas os funcionários iniciais.
+  // Novas contratações recebem personagens próprios no Canvas, inclusive em outros turnos.
+  const linkedWorkerId: EmployeeState['linkedWorkerId'] = undefined;
+  const employee: EmployeeState = {
+    id,
+    name: candidate?.name ?? recruitmentNames[(state.nextEmployeeId - 2) % recruitmentNames.length],
+    role,
+    shift,
+    salaryPerShift: definition.salaryPerShift,
+    hiredAtMin: elapsedMin,
+    fgtsBalance: 0,
+    shiftsWorked: 0,
+    active: true,
+    linkedWorkerId,
+    experienceYears: candidate?.experienceYears ?? 0.5,
+    knowledge: candidate?.knowledge ?? 32,
+    skill: candidate?.skill ?? 28,
+    reliability: candidate?.reliability ?? 55,
+    initiative: candidate?.initiative ?? 40,
+    loyalty: candidate?.loyalty ?? 58,
+    promotionLevel: 0,
+    overtimeUntilMin: -1,
+    certifications: [],
+    warnings: [],
+    hrCaseOpen: false,
+    breakBehavior: 'working',
+    breakStartedAtMin: 0,
+    nextBreakAtMin: state.totalElapsedMin + Math.max(elapsedMin, (shift - 1) * 480) + 82 + ((id.charCodeAt(id.length - 1) * 17) % 43),
+  };
+  postAccounting(state, 'recruitment', `Custo de admissão: ${employee.name} (${definition.name})`, -fee, elapsedMin);
+  state.employees.push(employee);
+  state.hiresToday += 1;
+  if (candidateIndex >= 0) state.candidates.splice(candidateIndex, 1);
+  return employee;
+}
+
+export function warnEmployee(state: ManagementState, employeeId: string, elapsedMin: number, reason = 'Orientação formal de desempenho'): number {
+  const employee = state.employees.find((item) => item.id === employeeId && item.active);
+  if (!employee) return 0;
+  const now = state.totalElapsedMin + elapsedMin;
+  employee.warnings = (employee.warnings ?? []).filter((time) => now - time <= 10080);
+  employee.warnings.push(now);
+  employee.hrCaseOpen = employee.warnings.length >= 2 || employee.loyalty < 42;
+  return employee.warnings.length;
+}
+
+export function resolveEmployeeHR(state: ManagementState, employeeId: string, elapsedMin: number): boolean {
+  const employee = state.employees.find((item) => item.id === employeeId && item.active && item.hrCaseOpen);
+  const hasHr = state.facilities.some((facility) => facility.type === 'hr_office' && facility.constructionRemainingMin <= 0 && facility.repairRemainingMin <= 0 && !facility.issue)
+    && state.employees.some((item) => item.active && item.shift === state.activeShift && item.role === 'hr');
+  if (!employee || !hasHr || state.cash < 120) return false;
+  postAccounting(state, 'recruitment', `Atendimento de RH: ${employee.name}`, -120, elapsedMin);
+  employee.hrCaseOpen = false;
+  employee.loyalty = Math.min(100, employee.loyalty + 14);
+  employee.reliability = Math.min(100, employee.reliability + 4);
+  state.workerMorale = Math.min(100, state.workerMorale + 3);
+  return true;
+}
+
+export function dismissEmployee(state: ManagementState, employeeId: string, elapsedMin: number, cause: 'without_cause' | 'just_cause' = 'without_cause'): { employee: EmployeeState; cost: number } | null {
+  const employee = state.employees.find((item) => item.id === employeeId && item.active);
+  if (!employee) return null;
+  const now = state.totalElapsedMin + elapsedMin;
+  employee.warnings = (employee.warnings ?? []).filter((time) => now - time <= 10080);
+  if (cause === 'just_cause' && employee.warnings.length < 3) return null;
+  const fgtsFine = cause === 'without_cause' ? Math.ceil(employee.fgtsBalance * 0.40) : 0;
+  const noticePay = cause === 'without_cause' ? employee.salaryPerShift : 0;
+  const cost = fgtsFine + noticePay;
+  employee.active = false;
+  state.departuresToday += 1;
+  if (fgtsFine > 0) postAccounting(state, 'severance', `Multa rescisória de FGTS (40%): ${employee.name}`, -fgtsFine, elapsedMin);
+  if (noticePay > 0) postAccounting(state, 'severance', `Aviso prévio simulado: ${employee.name}`, -noticePay, elapsedMin);
+  if (cause === 'just_cause') postAccounting(state, 'severance', `Desligamento por justa causa: ${employee.name}`, 0, elapsedMin);
+  return { employee: { ...employee }, cost };
+}
+
+export function setShiftCount(state: ManagementState, shiftCount: 1 | 2 | 3, elapsedMin: number): boolean {
+  const activeShift = getActiveShift(elapsedMin, state.shiftCount);
+  if (shiftCount < activeShift || shiftCount < 1 || shiftCount > 3) return false;
+  if (state.employees.some((employee) => employee.active && employee.shift > shiftCount)) return false;
+  state.shiftCount = shiftCount;
+  return true;
+}
+
+const initialOffers: Omit<ContractOffer, 'id'>[] = [
+  { kind: 'purchase', partner: 'Metalúrgica Vale', title: 'Lote de chapas galvanizadas', routeStop: 'supplier_steel', units: 90, unitPrice: 21, productId: 'basic_component', expiresAtMin: 220, deadlineMin: 160, leadTimeMin: 95, penaltyPerUnit: 0, description: 'Chapas padronizadas, volume bom e entrega dependente da sua rota de coleta.' },
+  { kind: 'purchase', partner: 'Suprimentos União', title: 'Lote de insumos industriais', routeStop: 'supplier_supplies', units: 55, unitPrice: 16, productId: 'basic_component', expiresAtMin: 260, deadlineMin: 145, leadTimeMin: 85, penaltyPerUnit: 0, description: 'Insumos para manter a operação abastecida. Exige retirada no fornecedor.' },
+  { kind: 'sale', partner: 'Montadora Aurora', title: 'Fornecimento de conjuntos', routeStop: 'client_aurora', units: 34, unitPrice: 104, productId: 'basic_component', expiresAtMin: 260, deadlineMin: 235, leadTimeMin: 0, penaltyPerUnit: 18, description: 'Pedido de bom valor, com janela de entrega apertada.' },
+  { kind: 'sale', partner: 'Rede Lar', title: 'Painéis reforçados para varejo', routeStop: 'client_rede', units: 48, unitPrice: 86, productId: 'reinforced_panel', expiresAtMin: 320, deadlineMin: 310, leadTimeMin: 0, penaltyPerUnit: 12, description: 'Volume maior e margem menor. Atrasos reduzem a reputação.' },
+];
+
+function makeInitialOffers(): ContractOffer[] {
+  return initialOffers.map((offer, index) => ({ ...offer, id: `PROP-${index + 1}` }));
+}
+
+export function createInitialManagementState(): ManagementState {
+  const state: ManagementState = {
+    cash: 18000,
+    rawMaterial: 118,
+    finishedGoods: 0,
+    expansionLevel: 0,
+    expansionRemainingMin: 0,
+    expansionTargetLevel: 0,
+    facilities: [],
+    offers: makeInitialOffers(),
+    contracts: [],
+    route: [],
+    trip: { active: false, stopIndex: 0, remainingMin: 0, phase: 'travel', currentStop: null, deliveredAtStops: 0, operatingCost: 0 },
+    vehicleAvailable: true,
+    workerFatigue: 16,
+    workerMorale: 64,
+    adminBacklog: 0,
+    reputation: 60,
+    productivityMultiplier: 1,
+    nextFacilityId: 1,
+    nextOfferId: 5,
+    lastOfferRefreshMin: 0,
+    rawMaterialLowEmitted: false,
+    rawMaterialEmptyEmitted: false,
+    shiftCount: 1,
+    activeShift: 1,
+    employees: [
+      { id: 'EMP-001', name: 'Marcos', role: 'operator', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'marcos', experienceYears: 5.2, knowledge: 74, skill: 78, reliability: 78, initiative: 58, loyalty: 70, promotionLevel: 0, overtimeUntilMin: -1, certifications: ['Operação industrial'], warnings: [], hrCaseOpen: false },
+      { id: 'EMP-002', name: 'Clara', role: 'operator', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'clara', experienceYears: 3.6, knowledge: 62, skill: 68, reliability: 84, initiative: 82, loyalty: 76, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false },
+      { id: 'EMP-003', name: 'Tiago', role: 'operator', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'tiago', experienceYears: 1.4, knowledge: 42, skill: 48, reliability: 68, initiative: 54, loyalty: 64, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false },
+    ],
+    ledger: [],
+    nextEmployeeId: 4,
+    nextLedgerId: 1,
+    lastPayrollShift: 0,
+    operatorsOnDuty: 3,
+    mechanicsOnDuty: 0,
+    supervisorsOnDuty: 0,
+    managersOnDuty: 0,
+    cleanersOnDuty: 0,
+    staffingMultiplier: 1,
+    totalPayroll: 0,
+    totalFgts: 0,
+    totalRevenue: 0,
+    totalExpenses: 0,
+    totalSeverancePaid: 0,
+    currentTimeMin: 0,
+    companyDay: 1,
+    totalElapsedMin: 0,
+    lastDayDurationMin: 480,
+    candidates: [],
+    nextCandidateId: 1,
+    trainingAssignments: [],
+    researchPoints: 0,
+    activeResearch: null,
+    researchProgress: 0,
+    completedResearch: [],
+    averageSkill: 65,
+    averageKnowledge: 59,
+    overtimeUntilMin: -1,
+    overtimeCostToday: 0,
+    bonusPaidToday: 0,
+    trainingCostToday: 0,
+    promotionsToday: 0,
+    hiresToday: 0,
+    departuresToday: 0,
+    lastTurnoverCheckShift: 0,
+    lastCandidateRefreshMin: 0,
+    lastTaxDay: 0,
+    qualityInspections: 0,
+    defectsCaught: 0,
+    currentProduct: 'basic_component',
+    finishedGoodsByProduct: { basic_component: 0, reinforced_panel: 0, precision_assembly: 0 },
+    productionSetupRemainingMin: 0,
+    pendingNightMaintenance: [],
+    maintenanceFallback: { press: 'stop', assembly: 'stop', packaging: 'stop' },
+    supervisorAlertFlags: [],
+  };
+  postAccounting(state, 'capital', 'Capital inicial da empresa', 18000, 0);
+  refreshCandidates(state, 0);
+  return state;
+}
+
+export function getFacilityDefinition(type: FacilityType): FacilityDefinition {
+  return FACILITY_DEFINITIONS.find((item) => item.type === type)!;
+}
+
+export function startFacilityConstruction(state: ManagementState, type: FacilityType): boolean {
+  const def = getFacilityDefinition(type);
+  const count = state.facilities.filter((facility) => facility.type === type).length;
+  const repeatable = type === 'vending' || type === 'warehouse' || type === 'loading_dock';
+  if (!repeatable && count > 0) return false;
+  if (repeatable && count >= 2) return false;
+  const requiredExpansion = count > 0 ? 2 : def.expansionRequired;
+  if (state.expansionLevel < requiredExpansion || state.cash < def.cost) return false;
+  postAccounting(state, 'investment', `Construção: ${def.name}`, -def.cost);
+  const facility: FacilityState = {
+    id: `FAC-${state.nextFacilityId++}`,
+    type,
+    name: def.name,
+    level: 1,
+    condition: 100,
+    constructionRemainingMin: def.buildMinutes,
+    repairRemainingMin: 0,
+    issue: null,
+    issueSeverity: 0,
+  };
+  state.facilities.push(facility);
+  return true;
+}
+
+export function expandFactory(state: ManagementState): boolean {
+  if (state.expansionLevel + (state.expansionRemainingMin > 0 ? 1 : 0) >= 2 || state.expansionRemainingMin > 0) return false;
+  const nextLevel = state.expansionLevel + 1;
+  const cost = nextLevel === 1 ? 9200 : 14800;
+  if (state.cash < cost) return false;
+  postAccounting(state, 'investment', `Obra de expansão industrial · módulo ${nextLevel}`, -cost);
+  state.expansionTargetLevel = nextLevel;
+  state.expansionRemainingMin = nextLevel === 1 ? 180 : 300;
+  return true;
+}
+
+export function signContract(state: ManagementState, offerId: string, elapsedMin: number): ContractState | null {
+  const index = state.offers.findIndex((offer) => offer.id === offerId);
+  if (index < 0) return null;
+  const offer = state.offers[index];
+  const totalCost = offer.kind === 'purchase' ? offer.units * offer.unitPrice : 0;
+  if (state.cash < totalCost) return null;
+  if (totalCost > 0) postAccounting(state, 'purchase', `Contrato de compra firmado: ${offer.title}`, -totalCost, elapsedMin);
+  const contract: ContractState = {
+    ...offer,
+    status: 'active',
+    acceptedAtMin: state.totalElapsedMin + elapsedMin,
+    deadlineMin: state.totalElapsedMin + elapsedMin + offer.deadlineMin,
+    deliveredUnits: 0,
+    paymentTotal: 0,
+    extensionUsed: false,
+  };
+  state.contracts.push(contract);
+  state.offers.splice(index, 1);
+  if (offer.kind === 'purchase') state.adminBacklog += 8;
+  else state.adminBacklog += 12;
+  return contract;
+}
+
+export function declineContract(state: ManagementState, offerId: string): void {
+  state.offers = state.offers.filter((offer) => offer.id !== offerId);
+}
+
+export function toggleRouteStop(state: ManagementState, stopId: LogisticsStopId): void {
+  if (state.trip.active) return;
+  const index = state.route.indexOf(stopId);
+  if (index >= 0) state.route.splice(index, 1);
+  else state.route.push(stopId);
+}
+
+export function moveRouteStop(state: ManagementState, index: number, direction: -1 | 1): void {
+  if (state.trip.active) return;
+  const next = index + direction;
+  if (index < 0 || next < 0 || index >= state.route.length || next >= state.route.length) return;
+  const current = state.route[index];
+  state.route[index] = state.route[next];
+  state.route[next] = current;
+}
+
+function hasOperationalDock(state: ManagementState): boolean {
+  return state.facilities.some((facility) => facility.type === 'loading_dock'
+    && facility.constructionRemainingMin <= 0 && facility.repairRemainingMin <= 0 && !facility.issue);
+}
+
+function travelMinutesBetween(fromId: LogisticsStopId | null, toId: LogisticsStopId | null, state: ManagementState): number {
+  const from = fromId ? LOGISTICS_STOPS.find((stop) => stop.id === fromId) : null;
+  const to = toId ? LOGISTICS_STOPS.find((stop) => stop.id === toId) : null;
+  const distance = Math.hypot((to?.routeX ?? 0) - (from?.routeX ?? 0), (to?.routeY ?? 0) - (from?.routeY ?? 0));
+  const dockReduction = hasOperationalDock(state) ? 8 : 0;
+  return Math.max(12, Math.round(distance * 1.5) - dockReduction);
+}
+
+export function estimateLogisticsRoute(state: ManagementState): { durationMin: number; operatingCost: number } {
+  if (state.route.length === 0) return { durationMin: 0, operatingCost: 0 };
+  let durationMin = 0;
+  let previous: LogisticsStopId | null = null;
+  for (const stopId of state.route) {
+    durationMin += travelMinutesBetween(previous, stopId, state);
+    durationMin += LOGISTICS_STOPS.find((stop) => stop.id === stopId)?.serviceMinutes ?? 0;
+    previous = stopId;
+  }
+  durationMin += travelMinutesBetween(previous, null, state);
+  const operatingCost = Math.round(durationMin * 1.65 + state.route.length * 45);
+  return { durationMin: Math.round(durationMin), operatingCost };
+}
+
+export function dispatchVehicle(state: ManagementState): boolean {
+  if (state.trip.active || state.route.length === 0) return false;
+  const estimate = estimateLogisticsRoute(state);
+  if (state.cash < estimate.operatingCost) return false;
+  const first = LOGISTICS_STOPS.find((stop) => stop.id === state.route[0]);
+  if (!first) return false;
+  state.trip = {
+    active: true,
+    stopIndex: 0,
+    remainingMin: travelMinutesBetween(null, first.id, state),
+    phase: 'travel',
+    currentStop: null,
+    deliveredAtStops: 0,
+    operatingCost: estimate.operatingCost,
+  };
+  postAccounting(state, 'logistics', 'Custo de despacho e operação do veículo', -estimate.operatingCost);
+  state.vehicleAvailable = false;
+  return true;
+}
+
+function emitManagementEvent(
+  emit: (event: Omit<TimelineEvent, 'id'>) => void,
+  timeMin: number,
+  category: TimelineEvent['category'],
+  title: string,
+  description: string
+): void {
+  emit({ timeMin, category, title, description });
+}
+
+function processLogisticsStop(state: ManagementState, stopId: LogisticsStopId, elapsedMin: number, emit: (event: Omit<TimelineEvent, 'id'>) => void): void {
+  const stop = LOGISTICS_STOPS.find((item) => item.id === stopId);
+  if (!stop) return;
+  let moved = 0;
+  if (stop.role === 'supplier') {
+    for (const contract of state.contracts) {
+      if (contract.status !== 'active' || contract.kind !== 'purchase' || contract.routeStop !== stopId) continue;
+      const quantity = contract.units - contract.deliveredUnits;
+      if (quantity <= 0) continue;
+      const warehouse = state.facilities.some((facility) => facility.type === 'warehouse' && facility.constructionRemainingMin <= 0);
+      const capacity = warehouse ? 320 : 210;
+      const received = Math.max(0, Math.min(quantity, capacity - state.rawMaterial));
+      state.rawMaterial += received;
+      if (received > 0) { state.rawMaterialLowEmitted = false; state.rawMaterialEmptyEmitted = false; }
+      contract.deliveredUnits += received;
+      moved += received;
+      if (contract.deliveredUnits >= contract.units) contract.status = 'completed';
+    }
+    emitManagementEvent(emit, elapsedMin, 'logistics', moved > 0 ? `Coleta recebida em ${stop.name}` : `Veículo passou por ${stop.name}`, moved > 0 ? `${moved} unidades de matéria-prima entraram no estoque.` : 'Não havia compra ativa para retirada neste fornecedor.');
+  } else {
+    for (const contract of state.contracts) {
+      if (contract.status !== 'active' || contract.kind !== 'sale' || contract.routeStop !== stopId) continue;
+      const remaining = contract.units - contract.deliveredUnits;
+      const productStock = state.finishedGoodsByProduct[contract.productId] ?? 0;
+      const shipped = Math.max(0, Math.min(remaining, productStock));
+      if (shipped <= 0) continue;
+      state.finishedGoods -= shipped;
+      state.finishedGoodsByProduct[contract.productId] = Math.max(0, productStock - shipped);
+      contract.deliveredUnits += shipped;
+      const late = state.totalElapsedMin + elapsedMin > contract.deadlineMin;
+      const gross = shipped * contract.unitPrice;
+      const penalty = late ? shipped * contract.penaltyPerUnit : 0;
+      const payment = Math.max(0, gross - penalty);
+      if (payment > 0) postAccounting(state, 'revenue', `Recebimento de contrato: ${contract.partner}`, payment, elapsedMin);
+      contract.paymentTotal += payment;
+      moved += shipped;
+      if (contract.deliveredUnits >= contract.units) {
+        contract.status = 'completed';
+        state.reputation = Math.min(100, state.reputation + (late ? 1 : 4));
+      }
+    }
+    emitManagementEvent(emit, elapsedMin, 'logistics', moved > 0 ? `Entrega realizada em ${stop.name}` : `Parada em ${stop.name} sem carga`, moved > 0 ? `${moved} caixas entregues. O pagamento foi creditado, descontadas eventuais penalidades.` : 'Não havia produto acabado disponível ou contrato ativo para este cliente.');
+  }
+  state.trip.deliveredAtStops += moved;
+}
+
+function advanceTrip(state: ManagementState, dt: number, elapsedMin: number, emit: (event: Omit<TimelineEvent, 'id'>) => void): void {
+  const trip = state.trip;
+  if (!trip.active) return;
+  let remaining = dt;
+  let safety = 0;
+  while (remaining > 0.0001 && trip.active && safety++ < 8) {
+    if (trip.remainingMin > remaining) {
+      trip.remainingMin -= remaining;
+      remaining = 0;
+      break;
+    }
+    remaining -= trip.remainingMin;
+    trip.remainingMin = 0;
+    if (trip.phase === 'travel') {
+      const stopId = state.route[trip.stopIndex];
+      if (!stopId) {
+        trip.phase = 'return';
+        trip.currentStop = null;
+        trip.remainingMin = travelMinutesBetween(state.route[trip.stopIndex - 1] ?? null, null, state);
+        continue;
+      }
+      trip.currentStop = stopId;
+      processLogisticsStop(state, stopId, elapsedMin - remaining, emit);
+      const stop = LOGISTICS_STOPS.find((item) => item.id === stopId)!;
+      trip.phase = 'service';
+      trip.remainingMin = stop.serviceMinutes;
+    } else if (trip.phase === 'service') {
+      trip.stopIndex += 1;
+      if (trip.stopIndex >= state.route.length) {
+        trip.phase = 'return';
+        trip.currentStop = null;
+        trip.remainingMin = travelMinutesBetween(state.route[trip.stopIndex - 1] ?? null, null, state);
+      } else {
+        const previousId = state.route[trip.stopIndex - 1];
+        const nextId = state.route[trip.stopIndex];
+        trip.phase = 'travel';
+        trip.remainingMin = travelMinutesBetween(previousId, nextId, state);
+        trip.currentStop = null;
+      }
+    } else {
+      trip.active = false;
+      trip.remainingMin = 0;
+      trip.currentStop = null;
+      state.vehicleAvailable = true;
+      emitManagementEvent(emit, elapsedMin - remaining, 'logistics', 'Veículo retornou à fábrica', `${trip.deliveredAtStops} unidades movimentadas. Combustível e operação custaram R$ ${trip.operatingCost.toLocaleString('pt-BR')}. O veículo está disponível novamente.`);
+    }
+  }
+}
+
+function employeeName(state: ManagementState, employeeId: string): string { return state.employees.find((employee) => employee.id === employeeId)?.name ?? 'Funcionário'; }
+
+export function updateManagement(
+  state: ManagementState,
+  elapsedMin: number,
+  dt: number,
+  emit: (event: Omit<TimelineEvent, 'id'>) => void
+): void {
+  const absoluteTimeMin = state.totalElapsedMin + elapsedMin;
+  state.currentTimeMin = absoluteTimeMin;
+  if (state.expansionRemainingMin > 0) {
+    state.expansionRemainingMin = Math.max(0, state.expansionRemainingMin - dt);
+    if (state.expansionRemainingMin === 0) {
+      state.expansionLevel = state.expansionTargetLevel;
+      emitManagementEvent(emit, elapsedMin, 'management', `Expansão do módulo ${state.expansionLevel} concluída`, 'O novo terreno foi liberado para construção de setores e instalações.');
+    }
+  }
+  if (state.productionSetupRemainingMin > 0) state.productionSetupRemainingMin = Math.max(0, state.productionSetupRemainingMin - dt);
+  const previousShift = state.activeShift;
+  state.activeShift = getActiveShift(elapsedMin, state.shiftCount);
+  if (state.activeShift !== previousShift) {
+    emitManagementEvent(emit, elapsedMin, 'management', `Início do turno ${state.activeShift}`, `A nova equipe assumiu. A escala deste horário passa a comandar a produtividade e os custos de pessoal.`);
+  }
+
+  const completedShift = Math.min(state.shiftCount, Math.floor(elapsedMin / 480));
+  while (state.lastPayrollShift < completedShift) {
+    const payrollShift = state.lastPayrollShift + 1;
+    const roster = state.employees.filter((employee) => employee.active && employee.shift === payrollShift);
+    let payroll = 0;
+    let fgts = 0;
+    for (const employee of roster) {
+      payroll += employee.salaryPerShift;
+      employee.shiftsWorked += 1;
+      const deposit = Math.ceil(employee.salaryPerShift * 0.08);
+      employee.fgtsBalance += deposit;
+      fgts += deposit;
+    }
+    if (payroll > 0) postAccounting(state, 'payroll', `Folha de pagamento · turno ${payrollShift} (${roster.length} funcionário(s))`, -payroll, elapsedMin);
+    if (fgts > 0) { postAccounting(state, 'fgts', `Depósito de FGTS · turno ${payrollShift}`, -fgts, elapsedMin); state.totalFgts += fgts; }
+    state.totalPayroll += payroll;
+    const utilities = 260 + state.facilities.length * 28;
+    postAccounting(state, 'utilities', `Energia, água e operação · turno ${payrollShift}`, -utilities, elapsedMin);
+    if (payroll > 0) emitManagementEvent(emit, elapsedMin, 'management', `Folha do turno ${payrollShift} processada`, `Salários: R$ ${payroll.toLocaleString('pt-BR')}; FGTS: R$ ${fgts.toLocaleString('pt-BR')}.`);
+    const operatorCount = roster.filter((employee) => employee.role === 'operator').length;
+    if (operatorCount < 3) emitManagementEvent(emit, elapsedMin, 'factory_hidden', `Equipe incompleta no turno ${payrollShift}`, `A escala tem ${operatorCount} de 3 operadores necessários. A linha trabalhou com capacidade reduzida.`);
+    state.lastPayrollShift = payrollShift;
+  }
+
+  // Evolução profissional, desgaste e rotatividade ao fechamento de cada turno.
+  const completedForDevelopment = Math.floor(elapsedMin / 480);
+  while (state.lastTurnoverCheckShift < completedForDevelopment) {
+    state.lastTurnoverCheckShift += 1;
+    const employeesThisShift = state.employees.filter((employee) => employee.active && employee.shift === state.lastTurnoverCheckShift);
+    for (const employee of employeesThisShift) {
+      employee.experienceYears = Math.round((employee.experienceYears + 0.025) * 1000) / 1000;
+      employee.skill = Math.min(100, employee.skill + 0.25);
+      employee.knowledge = Math.min(100, employee.knowledge + 0.15);
+      const retention = state.workerMorale * 0.32 + employee.loyalty * 0.42 + (state.facilities.some((facility) => facility.type === 'hr_office' && facility.constructionRemainingMin <= 0 && !facility.issue) ? 13 : 0) + (state.facilities.some((facility) => facility.type === 'recreation_area' && facility.constructionRemainingMin <= 0 && !facility.issue) ? 8 : 0);
+      const risk = Math.max(0, 58 - retention) / 100;
+      const deterministic = ((employee.id.charCodeAt(employee.id.length - 1) * 17 + state.companyDay * 23 + state.lastTurnoverCheckShift * 11) % 100) / 100;
+      if (risk > 0.12 && deterministic < risk * 0.48) {
+        employee.active = false;
+        state.departuresToday += 1;
+        emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} pediu desligamento`, 'A baixa satisfação e a falta de perspectiva pesaram na decisão. Será necessário repor a vaga.');
+      }
+    }
+  }
+
+  const onDuty = state.employees.filter((employee) => {
+    if (!employee.active) return false;
+    const shiftStart = (employee.shift - 1) * 480;
+    const shiftEnd = employee.shift * 480;
+    const absoluteShiftEnd = state.totalElapsedMin + shiftEnd;
+    const inRegularShift = elapsedMin >= shiftStart && elapsedMin < shiftEnd;
+    const inAuthorizedOvertime = employee.overtimeUntilMin >= absoluteTimeMin && absoluteTimeMin >= absoluteShiftEnd && absoluteTimeMin <= absoluteShiftEnd + 120;
+    return inRegularShift || inAuthorizedOvertime;
+  });
+  const supervisorsAvailable = onDuty.filter((employee) => employee.role === 'supervisor' && employee.breakBehavior !== 'coffee_break' && employee.breakBehavior !== 'chatting' && employee.breakBehavior !== 'bathroom');
+  const attentiveSupervisor = supervisorsAvailable.some((employee) => employee.initiative >= 70 && employee.reliability >= 50);
+  // Funcionários sem avatar operacional próprio também fazem pausas visíveis e retiram capacidade do setor.
+  for (const employee of onDuty) {
+    if (employee.linkedWorkerId) continue;
+    if (employee.breakBehavior === undefined) employee.breakBehavior = 'working';
+    if (employee.nextBreakAtMin === undefined) employee.nextBreakAtMin = absoluteTimeMin + 82 + ((employee.id.charCodeAt(employee.id.length - 1) * 17) % 43);
+    if (employee.breakBehavior !== 'working') {
+      if (attentiveSupervisor && absoluteTimeMin - (employee.breakStartedAtMin ?? absoluteTimeMin) >= 9) {
+        employee.breakBehavior = 'working';
+        employee.nextBreakAtMin = absoluteTimeMin + 112;
+        warnEmployee(state, employee.id, elapsedMin, 'Retorno ao posto solicitado pelo supervisor');
+        emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} retornou ao posto`, 'O supervisor percebeu a ausência e solicitou o retorno ao trabalho.');
+      }
+    } else if (absoluteTimeMin >= employee.nextBreakAtMin && state.workerFatigue > 18) {
+      const seed = employee.id.charCodeAt(employee.id.length - 1) + Math.floor(absoluteTimeMin / 90);
+      employee.breakBehavior = seed % 3 === 0 ? 'bathroom' : seed % 3 === 1 ? 'coffee_break' : 'chatting';
+      employee.breakStartedAtMin = absoluteTimeMin;
+      employee.nextBreakAtMin = absoluteTimeMin + 112 + (seed % 38);
+      const reason = employee.breakBehavior === 'bathroom' ? 'foi ao banheiro' : employee.breakBehavior === 'coffee_break' ? 'saiu para tomar café' : 'parou para conversar';
+      emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} ${reason}`, 'O posto fica temporariamente sem cobertura até o retorno do funcionário ou a intervenção de um supervisor.');
+    }
+  }
+  const trainingIds = new Set(state.trainingAssignments.map((assignment) => assignment.employeeId));
+  const productiveDuty = onDuty.filter((employee) => !trainingIds.has(employee.id) && (employee.breakBehavior ?? 'working') === 'working');
+  state.operatorsOnDuty = productiveDuty.filter((employee) => employee.role === 'operator').length;
+  state.mechanicsOnDuty = productiveDuty.filter((employee) => employee.role === 'mechanic').length;
+  state.supervisorsOnDuty = productiveDuty.filter((employee) => employee.role === 'supervisor').length;
+  state.managersOnDuty = productiveDuty.filter((employee) => employee.role === 'manager').length;
+  state.cleanersOnDuty = productiveDuty.filter((employee) => employee.role === 'cleaner').length;
+  const activeOperators = productiveDuty.filter((employee) => employee.role === 'operator');
+  state.averageSkill = activeOperators.length ? activeOperators.reduce((sum, employee) => sum + employee.skill, 0) / activeOperators.length : 0;
+  state.averageKnowledge = activeOperators.length ? activeOperators.reduce((sum, employee) => sum + employee.knowledge, 0) / activeOperators.length : 0;
+  const hrOnDuty = productiveDuty.filter((employee) => employee.role === 'hr').length;
+  const salesOnDuty = productiveDuty.filter((employee) => employee.role === 'sales').length;
+  const researchersOnDuty = productiveDuty.filter((employee) => employee.role === 'researcher').length;
+  const qualityOnDuty = productiveDuty.filter((employee) => employee.role === 'quality').length;
+  const marketersOnDuty = productiveDuty.filter((employee) => employee.role === 'marketer').length;
+  const engineersOnDuty = productiveDuty.filter((employee) => employee.role === 'engineer').length;
+  const trainersOnDuty = productiveDuty.filter((employee) => employee.role === 'trainer').length;
+  state.qualityInspections += qualityOnDuty * dt * 0.08;
+  const operatorCoverage = Math.min(1, state.operatorsOnDuty / 3);
+  state.staffingMultiplier = 0.32 + operatorCoverage * 0.68;
+
+  for (const facility of state.facilities) {
+    if (facility.constructionRemainingMin > 0) {
+      facility.constructionRemainingMin = Math.max(0, facility.constructionRemainingMin - dt);
+      if (facility.constructionRemainingMin === 0) {
+        emitManagementEvent(emit, elapsedMin, 'management', `${facility.name} concluído`, 'A instalação entrou em operação e seus efeitos começam a valer.');
+      }
+    }
+  }
+
+  for (const facility of state.facilities) {
+    if (facility.repairRemainingMin > 0) {
+      facility.repairRemainingMin = Math.max(0, facility.repairRemainingMin - dt * (1 + state.mechanicsOnDuty * 0.28));
+      if (facility.repairRemainingMin === 0) {
+        facility.issue = null;
+        facility.issueSeverity = -1;
+        facility.condition = Math.min(100, facility.condition + 18);
+        state.workerMorale = Math.min(100, state.workerMorale + 2);
+        emitManagementEvent(emit, elapsedMin, 'management', `Reparo concluído: ${facility.name}`, 'A instalação voltou a operar e seus efeitos foram restabelecidos.');
+      }
+    }
+  }
+
+  const activeFacilities = state.facilities.filter((facility) => facility.constructionRemainingMin <= 0 && !facility.issue && facility.repairRemainingMin <= 0);
+  const has = (type: FacilityType) => activeFacilities.some((facility) => facility.type === type);
+  const recovery = (has('locker_room') ? 0.006 : 0)
+    + (has('cafeteria') ? 0.014 : 0)
+    + (has('rest_area') ? 0.023 : 0)
+    + (has('vending') ? 0.004 : 0)
+    + (has('recreation_area') ? 0.014 : 0);
+  state.workerFatigue = Math.max(0, Math.min(100, state.workerFatigue + dt * (0.034 - recovery - state.cleanersOnDuty * 0.002)));
+  const moraleChange = (has('cafeteria') ? 0.012 : 0) + (has('rest_area') ? 0.008 : 0) + (has('locker_room') ? 0.003 : 0) + (has('vending') ? 0.002 : 0) + (has('recreation_area') ? 0.016 : 0) + state.supervisorsOnDuty * 0.003 + state.cleanersOnDuty * 0.002 - (state.workerFatigue > 60 ? 0.014 : 0.002);
+  state.workerMorale = Math.max(15, Math.min(100, state.workerMorale + dt * moraleChange));
+
+  const adminPresent = has('admin_office');
+  const hrPresent = has('hr_office');
+  const salesPresent = has('sales_office');
+  const researchPresent = has('research_office');
+  const qualityPresent = has('quality_lab');
+  const marketingPresent = has('marketing_office');
+  const rdPresent = has('rd_lab');
+  const trainingPresent = has('training_center');
+  const activeContracts = state.contracts.filter((contract) => contract.status === 'active').length;
+  for (const employee of state.employees) { if (employee.active && !employee.hrCaseOpen && ((employee.warnings ?? []).filter((time) => absoluteTimeMin >= time && absoluteTimeMin - time <= 10080).length >= 2 || employee.loyalty < 36)) employee.hrCaseOpen = true; }
+  state.adminBacklog = Math.max(0, Math.min(100, state.adminBacklog + dt * (activeContracts * 0.045 + (state.offers.length > 2 ? 0.012 : 0.004) - (adminPresent ? 0.06 : 0.001) - state.managersOnDuty * 0.045 - (hrPresent ? hrOnDuty * 0.012 : 0))));
+  if (salesPresent && salesOnDuty > 0 && absoluteTimeMin - state.lastOfferRefreshMin >= 90 && state.offers.filter((offer) => offer.kind === 'sale').length < 2) {
+    const offerId = `PROP-${state.nextOfferId++}`;
+    state.offers.push({ id: offerId, kind: 'sale', partner: salesOnDuty > 1 ? 'Grupo Industrial Horizonte' : 'Oficina Horizonte', title: 'Pedido comercial negociado', routeStop: 'client_aurora', units: 18 + salesOnDuty * 5, productId: state.currentProduct, unitPrice: 108 + Math.round(state.reputation * 0.08), expiresAtMin: absoluteTimeMin + 115, deadlineMin: 150, leadTimeMin: 0, penaltyPerUnit: 14, description: 'O time comercial encontrou uma oportunidade de volume moderado e prazo negociável.' });
+    state.lastOfferRefreshMin = absoluteTimeMin;
+    emitManagementEvent(emit, elapsedMin, 'contract', 'Nova oportunidade comercial', 'A divisão de vendas trouxe um cliente interessado em um lote adicional.');
+  }
+  if (marketingPresent && marketersOnDuty > 0) state.reputation = Math.min(100, state.reputation + dt * 0.004 * marketersOnDuty);
+  if (researchPresent && researchersOnDuty > 0) state.researchPoints += dt * (0.12 + researchersOnDuty * 0.16);
+  if (rdPresent && engineersOnDuty > 0) state.researchPoints += dt * engineersOnDuty * 0.10;
+  if (state.activeResearch && state.researchPoints >= 100) {
+    const project = state.activeResearch;
+    state.researchPoints -= 100;
+    state.completedResearch.push(project);
+    state.activeResearch = null;
+    state.researchProgress = 100;
+    const names: Record<ResearchProjectId, string> = { cycle_optimization: 'Otimização de ciclos', defect_prevention: 'Prevenção de defeitos', preventive_maintenance: 'Manutenção preventiva', material_efficiency: 'Eficiência de materiais' };
+    emitManagementEvent(emit, elapsedMin, 'management', `Pesquisa concluída: ${names[project]}`, 'A melhoria foi incorporada à operação e passa a produzir efeito permanente.');
+  }
+  if (state.activeResearch) state.researchProgress = Math.min(100, state.researchPoints);
+  // Cursos seguem consumindo o tempo do turno; funcionário em aula sai temporariamente da linha.
+  for (const assignment of [...state.trainingAssignments]) {
+    assignment.remainingMin = Math.max(0, assignment.remainingMin - dt * (1 + (trainingPresent ? 0.20 : 0) + trainersOnDuty * 0.14 + hrOnDuty * 0.05));
+    if (assignment.remainingMin <= 0) {
+      const employee = state.employees.find((item) => item.id === assignment.employeeId && item.active);
+      if (employee) {
+        employee.skill = Math.min(100, employee.skill + assignment.skillGain + (hrOnDuty > 0 ? 2 : 0));
+        employee.knowledge = Math.min(100, employee.knowledge + assignment.knowledgeGain + (trainingPresent ? 3 : 0));
+        employee.certifications.push(assignment.certification);
+        employee.loyalty = Math.min(100, employee.loyalty + 3);
+      }
+      state.trainingAssignments = state.trainingAssignments.filter((item) => item.id !== assignment.id);
+      emitManagementEvent(emit, elapsedMin, 'management', `Curso concluído: ${assignment.courseName}`, `${employeeName(state, assignment.employeeId)} recebeu certificação e melhorou sua qualificação.`);
+    }
+  }
+
+  let facilityBonus = 0;
+  for (const facility of activeFacilities) {
+    facilityBonus += getFacilityDefinition(facility.type).productivityBonus;
+    if (state.cleanersOnDuty > 0) facility.condition = Math.min(100, facility.condition + dt * state.cleanersOnDuty * 0.0015);
+  }
+  facilityBonus += Math.min(0.05, state.supervisorsOnDuty * 0.022) + Math.min(0.035, state.mechanicsOnDuty * 0.012);
+  if (hrPresent && hrOnDuty) facilityBonus += Math.min(0.025, hrOnDuty * 0.012);
+  if (qualityPresent && qualityOnDuty) facilityBonus += Math.min(0.03, qualityOnDuty * 0.012);
+  if (rdPresent && engineersOnDuty) facilityBonus += Math.min(0.035, engineersOnDuty * 0.016);
+  if (state.completedResearch.includes('cycle_optimization')) facilityBonus += 0.035;
+  if (state.completedResearch.includes('material_efficiency')) facilityBonus += 0.015;
+  const fatiguePenalty = state.workerFatigue * 0.0011;
+  const moraleBonus = (state.workerMorale - 55) * 0.0012;
+  const adminPenalty = state.adminBacklog > 70 ? 0.035 : state.adminBacklog > 45 ? 0.015 : 0;
+  const competenceFactor = 0.72 + Math.max(0, state.averageSkill) * 0.0028;
+  const knowledgeFactor = 0.88 + Math.max(0, state.averageKnowledge) * 0.0014;
+  const overtimePenalty = state.overtimeUntilMin >= absoluteTimeMin ? 0.025 : 0;
+  state.productivityMultiplier = Math.max(0.25, Math.min(1.42, (1 + facilityBonus - fatiguePenalty + moraleBonus - adminPenalty - overtimePenalty) * state.staffingMultiplier * competenceFactor * knowledgeFactor));
+
+  // Problemas próprios das instalações: surgem uma vez por turno e têm solução operacional.
+  for (const facility of state.facilities) {
+    if (facility.constructionRemainingMin > 0 || facility.issue || facility.issueSeverity < 0) continue;
+    let threshold = Number.POSITIVE_INFINITY;
+    let issue = '';
+    if (facility.type === 'cafeteria') { threshold = 172; issue = 'Entrega de alimentos atrasada'; }
+    if (facility.type === 'vending') { threshold = 236; issue = 'Máquina de lanches travou'; }
+    if (facility.type === 'rest_area') { threshold = 290; issue = 'Ar-condicionado perdeu rendimento'; }
+    if (facility.type === 'locker_room') { threshold = 330; issue = 'Vazamento no vestiário'; }
+    if (facility.type === 'warehouse') { threshold = 250; issue = 'Corredor do almoxarifado obstruído'; }
+    if (facility.type === 'loading_dock') { threshold = 210; issue = 'Niveladora da doca está lenta'; }
+    if (facility.type === 'admin_office' && state.adminBacklog >= 42) { threshold = 0; issue = 'Pilha de documentos aguardando conferência'; }
+    if (facility.type === 'hr_office') { threshold = 355; issue = 'Cadastro de treinamento desatualizado'; }
+    if (facility.type === 'sales_office') { threshold = 280; issue = 'Proposta comercial aguardando aprovação'; }
+    if (facility.type === 'research_office') { threshold = 390; issue = 'Equipamento de medição precisa de calibração'; }
+    if (facility.type === 'quality_lab') { threshold = 310; issue = 'Instrumento de inspeção fora de calibração'; }
+    if (facility.type === 'marketing_office') { threshold = 420; issue = 'Campanha perdeu alcance'; }
+    if (facility.type === 'rd_lab') { threshold = 450; issue = 'Bancada de testes indisponível'; }
+    if (facility.type === 'training_center') { threshold = 430; issue = 'Material didático incompleto'; }
+    if (facility.type === 'recreation_area') { threshold = 360; issue = 'Área de lazer precisa de manutenção'; }
+    if (elapsedMin >= threshold) {
+      facility.issue = issue;
+      facility.issueSeverity = 1;
+      facility.condition = Math.max(35, facility.condition - Math.max(5, 14 - state.cleanersOnDuty * 2));
+      emitManagementEvent(emit, elapsedMin, 'factory_hidden', `Problema em ${facility.name.toLowerCase()}`, `${issue}. O efeito da instalação está reduzido até uma intervenção.`);
+    }
+  }
+
+  if (state.rawMaterial <= 18 && state.rawMaterial > 0 && !state.rawMaterialLowEmitted) {
+    state.rawMaterialLowEmitted = true;
+    emitManagementEvent(emit, elapsedMin, 'clue', 'Estoque de chapas está baixo', 'O almoxarifado ainda tem material, mas a produção pode parar antes do fim do turno.');
+  }
+  if (state.rawMaterial <= 0 && !state.rawMaterialEmptyEmitted) {
+    state.rawMaterialEmptyEmitted = true;
+    emitManagementEvent(emit, elapsedMin, 'factory_hidden', 'Prensa parada por falta de matéria-prima', 'A linha perdeu alimentação. Uma compra assinada só chega quando o veículo passar pelo fornecedor.');
+  }
+
+  for (const offer of [...state.offers]) {
+    if (absoluteTimeMin > offer.expiresAtMin) {
+      state.offers = state.offers.filter((item) => item.id !== offer.id);
+      emitManagementEvent(emit, elapsedMin, 'contract', `Proposta expirou: ${offer.partner}`, `A oportunidade "${offer.title}" saiu da mesa.`);
+    }
+  }
+
+  for (const contract of state.contracts) {
+    if (contract.status !== 'active' || absoluteTimeMin <= contract.deadlineMin) continue;
+    if (contract.kind === 'sale') {
+      const undelivered = contract.units - contract.deliveredUnits;
+      if (undelivered > 0) {
+        const penalty = undelivered * contract.penaltyPerUnit;
+        postAccounting(state, 'penalty', `Multa por contrato não cumprido: ${contract.partner}`, -penalty, elapsedMin);
+        state.reputation = Math.max(0, state.reputation - 8);
+        contract.status = 'failed';
+        emitManagementEvent(emit, elapsedMin, 'contract', `Contrato perdido: ${contract.partner}`, `${undelivered} caixas ficaram sem entrega. Penalidade de R$ ${penalty.toLocaleString('pt-BR')}.`);
+      }
+    } else {
+      contract.status = 'failed';
+      state.reputation = Math.max(0, state.reputation - 4);
+      emitManagementEvent(emit, elapsedMin, 'contract', `Coleta atrasada: ${contract.partner}`, 'O lote comprado não foi retirado dentro do prazo combinado.');
+    }
+  }
+
+  if (absoluteTimeMin - state.lastCandidateRefreshMin >= 150) refreshCandidates(state, absoluteTimeMin);
+
+  // Novas propostas entram ao longo do turno, sem inundar o jogador de notificações.
+  if (absoluteTimeMin - state.lastOfferRefreshMin >= 145 && state.offers.length < 2) {
+    const next = state.nextOfferId++;
+    const offer: ContractOffer = next % 2 === 1
+      ? { id: `PROP-${next}`, kind: 'sale', partner: 'Oficina Horizonte', title: 'Reposição de componentes', routeStop: 'client_aurora', units: 22, productId: 'basic_component', unitPrice: 112, expiresAtMin: absoluteTimeMin + 110, deadlineMin: 135, leadTimeMin: 0, penaltyPerUnit: 16, description: 'Lote menor, preço alto e exigência de entrega pontual.' }
+      : { id: `PROP-${next}`, kind: 'purchase', partner: 'Metalúrgica Vale', title: 'Compra spot de chapas', routeStop: 'supplier_steel', units: 60, productId: 'basic_component', unitPrice: 23, expiresAtMin: absoluteTimeMin + 110, deadlineMin: 120, leadTimeMin: 0, penaltyPerUnit: 0, description: 'Reposição rápida, sujeita à retirada pela sua logística.' };
+    state.offers.push(offer);
+    state.lastOfferRefreshMin = absoluteTimeMin;
+    emitManagementEvent(emit, elapsedMin, 'contract', `Nova proposta de ${offer.kind === 'sale' ? 'venda' : 'compra'}`, `${offer.partner} enviou: ${offer.title}.`);
+  }
+
+  advanceTrip(state, dt, elapsedMin, emit);
+}
+
+export function changeProductionProduct(state: ManagementState, productId: ProductId, elapsedMin: number): boolean {
+  if (state.productionSetupRemainingMin > 0 || state.currentProduct === productId) return false;
+  if (!PRODUCT_DEFINITIONS.some((item) => item.id === productId) || state.cash < 260) return false;
+  postAccounting(state, 'investment', `Preparação da linha: ${getProductDefinition(productId).name}`, -260, elapsedMin);
+  state.currentProduct = productId;
+  state.productionSetupRemainingMin = 42;
+  return true;
+}
+
+export function requestContractExtension(state: ManagementState, contractId: string, elapsedMin: number): boolean {
+  const contract = state.contracts.find((item) => item.id === contractId && item.status === 'active');
+  if (!contract || contract.extensionUsed) return false;
+  const fee = Math.ceil(contract.units * contract.unitPrice * 0.035);
+  if (state.cash < fee) return false;
+  postAccounting(state, 'penalty', `Negociação de prazo: ${contract.partner}`, -fee, elapsedMin);
+  contract.deadlineMin += 150;
+  contract.extensionUsed = true;
+  if (contract.kind === 'sale') contract.unitPrice = Math.max(1, Math.floor(contract.unitPrice * 0.97));
+  state.reputation = Math.max(0, state.reputation - 1);
+  return true;
+}
+
+export function scheduleNightMaintenance(state: ManagementState, machineId: MachineId, provider: MaintenanceProvider, fallback: MaintenanceFallback, elapsedMin: number): boolean {
+  if (state.pendingNightMaintenance.some((job) => job.machineId === machineId)) return false;
+  const mechanic = state.employees.some((employee) => employee.active && employee.shift === state.activeShift && employee.role === 'mechanic');
+  const hasBackup = state.facilities.some((facility) => facility.type === 'spare_machine' && facility.constructionRemainingMin <= 0 && facility.repairRemainingMin <= 0 && !facility.issue);
+  if (fallback === 'backup' && !hasBackup) return false;
+  const durationMin = provider === 'outsourced' ? 210 : mechanic ? 360 : 560;
+  const cost = provider === 'outsourced' ? 980 : mechanic ? 340 : 620;
+  if (state.cash < cost) return false;
+  postAccounting(state, 'maintenance', `${provider === 'outsourced' ? 'Empresa terceirizada' : 'Equipe interna'} · manutenção noturna da ${machineId}`, -cost, elapsedMin);
+  state.pendingNightMaintenance.push({ machineId, provider, fallback, durationMin, cost, scheduledAtMin: state.totalElapsedMin + elapsedMin });
+  state.maintenanceFallback[machineId] = fallback;
+  return true;
+}
+
+export function resolveFacilityIssue(state: ManagementState, facilityId: string): boolean {
+  const facility = state.facilities.find((item) => item.id === facilityId);
+  if (!facility?.issue) return false;
+  const cost = 180 + Math.round(facility.issueSeverity * 120);
+  if (state.cash < cost) return false;
+  if (facility.repairRemainingMin > 0) return false;
+  postAccounting(state, 'maintenance', `Reparo da instalação: ${facility.name}`, -cost);
+  facility.repairRemainingMin = 18;
+  return true;
+}
+
+
+export function startTraining(state: ManagementState, employeeId: string, courseId: TrainingCourseId, elapsedMin: number): TrainingAssignment | null {
+  const employee = state.employees.find((item) => item.id === employeeId && item.active);
+  const course = TRAINING_COURSES.find((item) => item.id === courseId);
+  if (!employee || !course || state.trainingAssignments.some((item) => item.employeeId === employeeId)) return null;
+  const hasCenter = state.facilities.some((facility) => facility.type === 'training_center' && facility.constructionRemainingMin <= 0 && !facility.issue && facility.repairRemainingMin <= 0);
+  const activeSlots = hasCenter ? 3 : 1;
+  if (state.trainingAssignments.length >= activeSlots) return null;
+  const multiplier = hasCenter ? 0.82 : 1.25;
+  const cost = Math.ceil(course.cost * (hasCenter ? 1 : 1.25));
+  if (state.cash < cost) return null;
+  postAccounting(state, 'training', `Curso: ${course.name} · ${employee.name}`, -cost, elapsedMin);
+  const assignment: TrainingAssignment = {
+    id: `TRN-${state.companyDay}-${state.trainingAssignments.length + 1}-${employee.id}`,
+    employeeId, courseId, courseName: course.name, durationMin: Math.round(course.durationMin * multiplier), remainingMin: Math.round(course.durationMin * multiplier), cost, skillGain: course.skillGain, knowledgeGain: course.knowledgeGain, certification: course.certification, startedAtMin: elapsedMin,
+  };
+  state.trainingAssignments.push(assignment);
+  state.trainingCostToday += cost;
+  return assignment;
+}
+
+export function promoteEmployee(state: ManagementState, employeeId: string, elapsedMin: number): boolean {
+  const employee = state.employees.find((item) => item.id === employeeId && item.active);
+  if (!employee || employee.promotionLevel >= 3 || employee.skill < 62 + employee.promotionLevel * 8 || employee.experienceYears < 1 + employee.promotionLevel) return false;
+  const raise = Math.ceil(employee.salaryPerShift * 0.10);
+  employee.salaryPerShift += raise;
+  employee.promotionLevel += 1;
+  employee.loyalty = Math.min(100, employee.loyalty + 8);
+  state.promotionsToday += 1;
+  postAccounting(state, 'promotion', `Promoção de ${employee.name} · nível ${employee.promotionLevel}`, -Math.ceil(raise * 0.5), elapsedMin);
+  return true;
+}
+
+export function payTeamBonus(state: ManagementState, elapsedMin: number, amountPerEmployee = 65): number {
+  const staff = state.employees.filter((employee) => employee.active && employee.shift === state.activeShift);
+  if (!staff.length) return 0;
+  const total = staff.length * amountPerEmployee;
+  if (state.cash < total) return 0;
+  postAccounting(state, 'bonus', `Bonificação do turno ${state.activeShift}`, -total, elapsedMin);
+  staff.forEach((employee) => { employee.loyalty = Math.min(100, employee.loyalty + 7); });
+  state.workerMorale = Math.min(100, state.workerMorale + 12);
+  state.bonusPaidToday += total;
+  return total;
+}
+
+export function authorizeOvertime(state: ManagementState, elapsedMin: number): number {
+  const absoluteTimeMin = state.totalElapsedMin + elapsedMin;
+  const shiftEnd = state.totalElapsedMin + state.activeShift * 480;
+  const minutesToShiftEnd = shiftEnd - absoluteTimeMin;
+  if (state.overtimeUntilMin > absoluteTimeMin || minutesToShiftEnd <= 0 || minutesToShiftEnd > 120) return 0;
+  const staff = state.employees.filter((employee) => employee.active && employee.shift === state.activeShift);
+  if (!staff.length) return 0;
+  const total = staff.reduce((sum, employee) => sum + employee.salaryPerShift * 0.375, 0);
+  if (state.cash < total) return 0;
+  // As duas horas extras começam após o fim normal do turno, não no instante da autorização.
+  state.overtimeUntilMin = shiftEnd + 120;
+  staff.forEach((employee) => { employee.overtimeUntilMin = state.overtimeUntilMin; });
+  postAccounting(state, 'overtime', `Hora extra · 2 horas · turno ${state.activeShift}`, -total, elapsedMin);
+  state.overtimeCostToday += total;
+  state.workerFatigue = Math.min(100, state.workerFatigue + 9);
+  state.workerMorale = Math.max(0, state.workerMorale - 2);
+  return total;
+}
+
+export function startResearch(state: ManagementState, project: ResearchProjectId): boolean {
+  const hasResearch = state.facilities.some((facility) => facility.type === 'research_office' && facility.constructionRemainingMin <= 0 && !facility.issue);
+  const hasRd = state.facilities.some((facility) => facility.type === 'rd_lab' && facility.constructionRemainingMin <= 0 && !facility.issue);
+  if (!hasResearch || !hasRd || state.activeResearch || state.completedResearch.includes(project)) return false;
+  state.activeResearch = project;
+  state.researchProgress = 0;
+  return true;
+}
+
+export function advanceToNextCompanyDay(state: ManagementState, previousDayDurationMin = state.lastDayDurationMin): void {
+  state.totalElapsedMin += previousDayDurationMin;
+  state.lastDayDurationMin = previousDayDurationMin;
+  state.companyDay += 1;
+  state.workerFatigue = Math.max(8, state.workerFatigue - (state.facilities.some((facility) => facility.type === 'rest_area' && facility.constructionRemainingMin <= 0 && !facility.issue) ? 48 : 34));
+  state.workerMorale = Math.min(100, state.workerMorale + (state.facilities.some((facility) => facility.type === 'recreation_area' && facility.constructionRemainingMin <= 0 && !facility.issue) ? 7 : 3));
+  state.currentTimeMin = state.totalElapsedMin;
+  state.activeShift = 1;
+  state.lastPayrollShift = 0;
+  state.lastTurnoverCheckShift = 0;
+  state.lastCandidateRefreshMin = state.totalElapsedMin;
+  state.overtimeUntilMin = -1;
+  state.overtimeCostToday = 0;
+  state.bonusPaidToday = 0;
+  state.trainingCostToday = 0;
+  state.promotionsToday = 0;
+  state.hiresToday = 0;
+  state.departuresToday = 0;
+  state.qualityInspections = 0;
+  state.defectsCaught = 0;
+  state.rawMaterialLowEmitted = false;
+  state.rawMaterialEmptyEmitted = false;
+  state.offers = [];
+  state.lastOfferRefreshMin = state.totalElapsedMin;
+  state.supervisorAlertFlags = [];
+  refreshCandidates(state, state.totalElapsedMin);
+}
+
+export function getManagementSnapshot(state: ManagementState): ManagementState {
+  return {
+    ...state,
+    facilities: state.facilities.map((item) => ({ ...item })),
+    offers: state.offers.map((item) => ({ ...item })),
+    contracts: state.contracts.map((item) => ({ ...item })),
+    route: [...state.route],
+    trip: { ...state.trip },
+    employees: state.employees.map((item) => ({ ...item, certifications: [...item.certifications], warnings: [...(item.warnings ?? [])] })),
+    candidates: state.candidates.map((item) => ({ ...item, interviewed: [...item.interviewed], revealed: { ...item.revealed } })),
+    trainingAssignments: state.trainingAssignments.map((item) => ({ ...item })),
+    pendingNightMaintenance: state.pendingNightMaintenance.map((item) => ({ ...item })),
+    maintenanceFallback: { ...state.maintenanceFallback },
+    finishedGoodsByProduct: { ...state.finishedGoodsByProduct },
+    supervisorAlertFlags: [...state.supervisorAlertFlags],
+    completedResearch: [...state.completedResearch],
+    ledger: state.ledger.map((item) => ({ ...item })),
+  };
+}

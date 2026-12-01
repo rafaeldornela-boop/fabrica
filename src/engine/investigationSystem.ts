@@ -1,11 +1,14 @@
 import { formatShiftTime } from './formatters';
 import {
+  FactoryIssues,
   IncidentState,
   InvestigationFinding,
   InvestigationTool,
   MachineId,
   MachineState,
   OrderState,
+  WorkerId,
+  WorkerState,
 } from './types';
 
 export const INVESTIGATION_DURATIONS_MIN: Record<InvestigationTool, number> = {
@@ -82,6 +85,8 @@ export interface SnapshotContext {
   defectivePacked: number;
   orders: OrderState[];
   elapsedMin: number;
+  factoryIssues: FactoryIssues;
+  workers?: Record<WorkerId, WorkerState>;
 }
 
 export function buildFindingSnapshot(
@@ -90,29 +95,92 @@ export function buildFindingSnapshot(
   tool: InvestigationTool
 ): InvestigationFinding {
   const m = ctx.machines[machineId];
-  const { incident, elapsedMin } = ctx;
+  let finding: InvestigationFinding;
 
   if (machineId === 'press') {
-    return buildPressFinding(m, incident, elapsedMin, tool);
+    finding = buildPressFinding(m, ctx.incident, ctx.elapsedMin, tool);
+  } else if (machineId === 'assembly') {
+    finding = buildAssemblyFinding(m, ctx.incident, ctx.assemblyBufferCount, ctx.elapsedMin, tool);
+    const leak = ctx.factoryIssues.assemblyLeak;
+    if (ctx.factoryIssues.assemblyLeakSignalEmitted) {
+      if (tool === 'talk') {
+        finding.summary = leak >= 34
+          ? '"A pinça está demorando para voltar e às vezes perde força no fechamento. Eu consigo compensar, mas o ritmo caiu."'
+          : '"Notei que o braço está voltando um pouco mais devagar. Pode ser só uma variação de pressão."';
+      }
+      if (tool === 'observe') {
+        finding.title = leak >= 34 ? 'Observação direta — Retorno pneumático irregular' : 'Observação direta — Pequena hesitação no retorno';
+        finding.summary = leak >= 34
+          ? 'O braço da pinça hesita antes de retornar e o próximo ciclo demora a começar.'
+          : 'O movimento segue normal na maior parte do tempo, mas o retorno do braço não é sempre uniforme.';
+      }
+      if (tool === 'inspect') {
+        finding.summary = `Leitura do conjunto em ${Math.round(m.temperature)} °C e ${m.vibration.toFixed(1)} mm/s. O retorno pneumático está menos estável sob carga.`;
+      }
+      if (tool === 'quality' && leak >= 34) {
+        finding.title = 'Amostragem de conjuntos — Variação no fechamento';
+        finding.summary = 'Alguns conjuntos recentes apresentam encaixe irregular, mesmo quando as peças chegam alinhadas da esteira.';
+        finding.details.push(`Falhas acumuladas na estação: ${m.defectsGenerated}. A amostra indica variação no processo de montagem, mas não confirma a origem.`);
+      }
+      finding.details.push('Clara está acompanhando o retorno do atuador entre os ciclos; ainda não há confirmação da origem da perda de força.');
+    }
+  } else {
+    finding = buildPackagingFinding(m, ctx.incident, ctx.belt2Count + ctx.packagingBufferCount, ctx.defectivePacked, ctx.orders, ctx.elapsedMin, tool);
+    const bearing = ctx.factoryIssues.packagingBearingWear;
+    const tape = ctx.factoryIssues.tapeRemaining;
+    if (ctx.factoryIssues.packagingBearingSignalEmitted) {
+      if (tool === 'talk') {
+        finding.summary = bearing >= 38
+          ? '"O cabeçote começou a roncar mais forte e a máquina está vibrando no fim da selagem. Não sei se é o eixo ou alguma peça solta."'
+          : '"Tem um ruído diferente no fim do ciclo. Some rápido, mas está aparecendo com mais frequência."';
+      }
+      if (tool === 'observe') {
+        finding.title = bearing >= 38 ? 'Observação direta — Vibração no conjunto de selagem' : 'Observação direta — Ruído intermitente';
+        finding.summary = bearing >= 38
+          ? 'O cabeçote vibra discretamente ao pressionar a fita e demora um pouco mais para concluir o movimento.'
+          : 'Um ronco curto aparece no final de alguns ciclos, embora a selagem continue acontecendo.';
+      }
+      if (tool === 'inspect') {
+        finding.summary = `Conjunto a ${Math.round(m.temperature)} °C e ${m.vibration.toFixed(1)} mm/s. A vibração está acima do comportamento habitual da estação.`;
+      }
+      if (tool === 'quality' && ctx.factoryIssues.packagingSealDefects > 0) {
+        finding.title = 'Conferência de caixas — Aderência irregular';
+        finding.summary = 'Algumas caixas apresentam pontos em que a fita não aderiu por igual. O defeito aparece na selagem, não no conjunto recebido da montagem.';
+        finding.details.push(`Caixas com falha de selagem registradas: ${ctx.factoryIssues.packagingSealDefects}.`);
+      }
+      finding.details.push('O som parece vir da região do eixo de selagem, mas a inspeção ainda não confirma qual componente está causando o ruído.');
+    }
+    if (ctx.factoryIssues.tapeLowEmitted || ctx.factoryIssues.tapeOutEmitted) {
+      if (tape <= 0 && tool === 'observe') {
+        finding.title = 'Observação direta — Aplicador sem fita';
+        finding.summary = 'A bobina chegou ao fim. O aplicador está sem material e a empacotadora não consegue fechar novas caixas.';
+      }
+      if (tape <= 0 && tool === 'talk') {
+        finding.summary = '"O rolo acabou. A máquina está pronta, mas não tem como selar as caixas até colocar outro."';
+      }
+      if (tool === 'talk') {
+        finding.details.push(tape > 0
+          ? `Tiago estima que o rolo atual aguente mais ${tape} caixas e já deixou um reserva próximo à máquina.`
+          : 'Tiago informou que o rolo acabou e que a máquina só volta a selar depois da reposição.');
+      } else if (tool === 'observe') {
+        finding.details.push(tape > 0
+          ? 'O rolo de fita está visivelmente menor; há uma caixa de reserva ao lado da empacotadora.'
+          : 'O aplicador está sem fita e a caixa de material reserva está ao alcance do operador.');
+      } else if (tool === 'history') {
+        finding.details.push(`Material restante no momento do registro: ${tape} caixas estimadas.`);
+      }
+    }
   }
-  if (machineId === 'assembly') {
-    return buildAssemblyFinding(
-      m,
-      incident,
-      ctx.assemblyBufferCount,
-      elapsedMin,
-      tool
-    );
+  if (tool === 'talk') {
+    const worker = ctx.workers?.[m.workerId];
+    if (worker && worker.rememberedObservations.length > 0) {
+      const memory = worker.rememberedObservations.slice(-2);
+      finding.details.push(`${worker.name} também comentou: ${memory.join(' ')}`);
+      if (worker.communication < 0.62) finding.details.push('O operador não conseguiu explicar com clareza quando o comportamento começou.');
+      if (worker.reliability < 0.7) finding.details.push('O relato precisa ser conferido com outra fonte antes de uma intervenção definitiva.');
+    }
   }
-  return buildPackagingFinding(
-    m,
-    incident,
-    ctx.belt2Count + ctx.packagingBufferCount,
-    ctx.defectivePacked,
-    ctx.orders,
-    elapsedMin,
-    tool
-  );
+  return finding;
 }
 
 function buildPressFinding(
@@ -471,7 +539,7 @@ function buildPackagingFinding(
 ): InvestigationFinding {
   const nextOrder =
     orders.find((o) => o.completedAtMin === null) ?? orders[orders.length - 1];
-  const starved = m.status === 'STARVED' && upstreamQueue === 0;
+  const starved = (m.status === 'STARVED' || m.status === 'NO_MATERIAL') && upstreamQueue === 0;
 
   switch (tool) {
     case 'observe':

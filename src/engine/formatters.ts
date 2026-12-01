@@ -3,11 +3,12 @@ import { InterventionType, InvestigationTool, MachineStatus } from './types';
 export const SHIFT_START_HOUR = 8;
 
 export function formatShiftTime(elapsedMin: number): string {
-  const clamped = Math.max(0, Math.min(480, Math.floor(elapsedMin + 0.0001)));
-  const totalMinutes = SHIFT_START_HOUR * 60 + clamped;
-  const hours = Math.floor(totalMinutes / 60);
+  const totalMinutes = SHIFT_START_HOUR * 60 + Math.max(0, Math.floor(elapsedMin + 0.0001));
+  const day = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
   const mins = totalMinutes % 60;
-  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  const clock = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+  return day > 0 ? `D+${day} ${clock}` : clock;
 }
 
 export function formatDurationMin(minutes: number): string {
@@ -21,6 +22,8 @@ export function formatMachineStatus(status: MachineStatus): string {
       return 'Em operação';
     case 'STARVED':
       return 'Aguardando peça';
+    case 'NO_MATERIAL':
+      return 'Sem material';
     case 'BLOCKED':
       return 'Saída cheia';
     case 'ADJUSTING':
@@ -35,6 +38,7 @@ export function getStatusTone(status: MachineStatus): 'ok' | 'warn' | 'down' {
     case 'RUNNING':
       return 'ok';
     case 'STARVED':
+    case 'NO_MATERIAL':
     case 'BLOCKED':
     case 'ADJUSTING':
       return 'warn';
@@ -79,6 +83,8 @@ export function getInterventionLabel(type: InterventionType): string {
       return 'Parar para manutenção';
     case 'quick_adjust':
       return 'Fazer ajuste rápido';
+    case 'replace_tape':
+      return 'Trocar rolo de fita';
     case 'continue':
       return 'Continuar produzindo';
   }

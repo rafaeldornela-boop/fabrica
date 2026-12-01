@@ -8,6 +8,7 @@ import { ShiftReport, TimelineEvent } from '../engine/types';
 interface ShiftReportModalProps {
   report: ShiftReport;
   onRestart: () => void;
+  onNewCompany: () => void;
 }
 
 function getCategoryLabel(cat: TimelineEvent['category']): {
@@ -25,12 +26,19 @@ function getCategoryLabel(cat: TimelineEvent['category']): {
       return { label: 'Intervenção', color: 'text-[#f3f6fa]' };
     case 'order':
       return { label: 'Pedido', color: 'text-[#42ba84]' };
+    case 'management':
+      return { label: 'Gestão', color: 'text-[#c3a3ee]' };
+    case 'contract':
+      return { label: 'Contrato', color: 'text-[#70d4a6]' };
+    case 'logistics':
+      return { label: 'Logística', color: 'text-[#72b9dc]' };
   }
 }
 
 export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
   report,
   onRestart,
+  onNewCompany,
 }) => {
   const allOrdersOnTime = report.orders.every((o) => o.onTime);
 
@@ -47,7 +55,7 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
         <div className="px-5 sm:px-7 py-5 border-b border-[#94a3b8]/16 flex flex-wrap items-center justify-between gap-4 shrink-0">
           <div>
             <div className="font-mono tabular-nums text-xs text-[#eba030] tracking-wide">
-              16:00 · Encerramento do turno de 8 horas
+              {formatShiftTime(report.managementSummary.shiftCount * 480)} · Encerramento de {report.managementSummary.shiftCount} turno(s)
             </div>
             <h2
               id="shift-report-title"
@@ -57,14 +65,14 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
             </h2>
           </div>
 
-          <button
+          <div className="flex flex-wrap gap-2"><button
             type="button"
             data-start="true"
             onClick={onRestart}
             className="min-h-[44px] px-5 py-2.5 bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] font-semibold text-sm rounded-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            Iniciar novo turno
-          </button>
+            Começar próximo dia
+          </button><button type="button" onClick={onNewCompany} className="min-h-[44px] px-4 py-2.5 bg-[#253448] hover:bg-[#334761] text-[#dce7f3] font-semibold text-xs rounded-sm transition-colors cursor-pointer whitespace-nowrap shrink-0">Nova empresa</button></div>
         </div>
 
         {/* Conteúdo rolável */}
@@ -118,6 +126,37 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
                 </div>
               </div>
             </div>
+          </section>
+
+          <section className="grid grid-cols-2 gap-3" aria-label="Tempo dedicado à gestão">
+            <div className="bg-[#182130] border border-[#94a3b8]/14 rounded-sm p-3.5">
+              <div className="text-xs text-[#9aa8bb]">Tempo investigando</div>
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-[#4ab2d4]">{report.investigationTimeMin.toFixed(1)} min</div>
+            </div>
+            <div className="bg-[#182130] border border-[#94a3b8]/14 rounded-sm p-3.5">
+              <div className="text-xs text-[#9aa8bb]">Tempo em intervenções</div>
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-[#eba030]">{report.interventionTimeMin.toFixed(1)} min</div>
+            </div>
+          </section>
+
+          <section aria-label="Resumo gerencial" className="border border-[#94a3b8]/16 bg-[#182130] rounded-sm p-4">
+            <h3 className="text-sm font-semibold text-[#eaf0f7]">Resultado da gestão</h3>
+            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div><div className="text-[10px] text-[#8fa0b4]">Caixa final</div><div className="mt-1 text-sm font-mono font-bold text-[#eaf0f7]">R$ {report.managementSummary.cashEnd.toLocaleString('pt-BR')}</div></div>
+              <div><div className="text-[10px] text-[#8fa0b4]">Reputação</div><div className="mt-1 text-sm font-mono font-bold text-[#70d4a6]">{report.managementSummary.reputation}/100</div></div>
+              <div><div className="text-[10px] text-[#8fa0b4]">Contratos concluídos</div><div className="mt-1 text-sm font-mono font-bold text-[#eaf0f7]">{report.managementSummary.completedContracts}</div></div>
+              <div><div className="text-[10px] text-[#8fa0b4]">Contratos perdidos</div><div className="mt-1 text-sm font-mono font-bold text-[#f28a7e]">{report.managementSummary.failedContracts}</div></div>
+            </div>
+            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-[#94a3b8]/12 pt-3 text-[10px] text-[#9aaabe]"><span>Dia {report.managementSummary.companyDay}</span><span>Habilidade média {report.managementSummary.averageSkill}%</span><span>Conhecimento médio {report.managementSummary.averageKnowledge}%</span><span>Pesquisa {report.managementSummary.researchPoints} pts</span><span>Horas extras: R$ {report.managementSummary.overtimeCost.toLocaleString('pt-BR')}</span><span>Bônus: R$ {report.managementSummary.bonuses.toLocaleString('pt-BR')}</span><span>Treinamentos: R$ {report.managementSummary.trainingCost.toLocaleString('pt-BR')}</span><span>Defeitos barrados: {report.managementSummary.defectsCaught}</span><span>Admissões: {report.managementSummary.hires}</span><span>Saídas: {report.managementSummary.departures}</span></div>
+            <div className="mt-3 text-[11px] leading-relaxed text-[#9aaabe]">Estoque final: {report.managementSummary.rawMaterial} unidades de matéria-prima e {report.managementSummary.finishedGoods} caixas prontas. Moral: {report.managementSummary.workerMorale}% · fadiga: {report.managementSummary.workerFatigue}%.</div>
+            {report.managementSummary.facilities.length > 0 && <div className="mt-2 text-[11px] text-[#c2d0de]">Instalações concluídas: {report.managementSummary.facilities.join(' · ')}.</div>}
+            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-[#94a3b8]/12 pt-3">
+              <div><div className="text-[10px] text-[#8fa0b4]">Funcionários</div><div className="mt-1 text-sm font-mono font-bold text-[#eaf0f7]">{report.managementSummary.employees}</div></div>
+              <div><div className="text-[10px] text-[#8fa0b4]">Folha</div><div className="mt-1 text-sm font-mono font-bold text-[#e7b45e]">R$ {report.managementSummary.totalPayroll.toLocaleString('pt-BR')}</div></div>
+              <div><div className="text-[10px] text-[#8fa0b4]">Receitas</div><div className="mt-1 text-sm font-mono font-bold text-[#70d4a6]">R$ {report.managementSummary.totalRevenue.toLocaleString('pt-BR')}</div></div>
+              <div><div className="text-[10px] text-[#8fa0b4]">Despesas</div><div className="mt-1 text-sm font-mono font-bold text-[#f28a7e]">R$ {report.managementSummary.totalExpenses.toLocaleString('pt-BR')}</div></div>
+            </div>
+            {report.managementSummary.severancePaid > 0 && <div className="mt-2 text-[11px] text-[#f0a08e]">Rescisões sem justa causa: R$ {report.managementSummary.severancePaid.toLocaleString('pt-BR')}.</div>}
           </section>
 
           {/* Pedidos e prazos */}
