@@ -55,6 +55,7 @@ import {
   startProductResearch as startManagementProductResearch,
   startEquipmentTechResearch as startManagementEquipmentTechResearch,
   buySparePart as buyManagementSparePart,
+  buyWarehouseSupply as buyManagementWarehouseSupply,
   buySpecialTool as buyManagementSpecialTool,
   syncDutyCounts,
 } from './factoryManagement';
@@ -122,6 +123,22 @@ import {
   stepQualityInspectors,
 } from './qualitySystem';
 import {
+  WAREHOUSE_ZONE_COORDS,
+  consumeReservedOrAvailable,
+  createWarehouseRequest,
+  ensureWarehouseState,
+  getWarehouseItemDef,
+  hasStorekeeperOnDuty,
+  isSparePartItem,
+  reprioritizeWarehouseRequest,
+  resolveWarehouseAlert,
+  returnWarehouseItems,
+  schedulePhysicalInventoryAudit,
+  stepWarehouseSystem,
+  syncWarehouseMirrors,
+} from './warehouseSystem';
+import { stepAutonomousHierarchy } from './automationHierarchy';
+import {
   ActiveInvestigation,
   AuxMachineType,
   BeltItem,
@@ -169,6 +186,9 @@ import {
   SpontaneousFaultKind,
   TimelineEvent,
   VisualPulse,
+  WarehouseItemId,
+  WarehouseRequest,
+  WarehouseRequestPriority,
   WorkerId,
   WorkerState,
 } from './types';
@@ -266,6 +286,7 @@ export class SimulationEngine {
   private lastSpontaneousFaultAtMin = -999;
   private lastAutoCallAtByTarget: Record<string, number> = {};
   private lastSupervisorAuditAtMin = -999;
+  private lastAutomationCheckAtMin = -999;
   private mechanicRelapseQueue: Array<{
     targetKind: 'main' | 'aux';
     machineId?: MachineId;
@@ -359,6 +380,7 @@ export class SimulationEngine {
     this.faultVisualCooldown = 0;
     this.lastAutoCallAtByTarget = {};
     this.lastSupervisorAuditAtMin = -999;
+    this.lastAutomationCheckAtMin = -999;
     this.mechanicRelapseQueue = [];
   }
 
@@ -406,7 +428,15 @@ export class SimulationEngine {
   public hireEmployee(role: EmployeeRole, shift: 1 | 2 | 3, candidateId?: string): boolean {
     const employee = hireManagementEmployee(this.management, role, shift, this.clock.elapsedMin, candidateId);
     if (!employee) return false;
-    this.emitTimelineEvent({ timeMin: this.clock.elapsedMin, category: 'management', title: `Contratação: ${employee.name}`, description: `${employee.role === 'operator' ? 'Operador' : employee.role === 'mechanic' ? 'Mecânico' : employee.role === 'supervisor' ? 'Supervisor' : employee.role === 'manager' ? 'Gerente' : 'Faxineiro'} contratado para o turno ${shift}. O salário será lançado no fechamento do turno.` });
+    const roleLabel =
+      employee.role === 'operator' ? 'Operador'
+      : employee.role === 'mechanic' ? 'Mecânico'
+      : employee.role === 'supervisor' ? 'Supervisor'
+      : employee.role === 'manager' ? 'Gerente'
+      : employee.role === 'storekeeper' ? 'Almoxarife'
+      : employee.role === 'quality' ? 'Inspetor de qualidade'
+      : 'Colaborador';
+    this.emitTimelineEvent({ timeMin: this.clock.elapsedMin, category: 'management', title: `Contratação: ${employee.name}`, description: `${roleLabel} contratado para o turno ${shift}. O salário será lançado no fechamento do turno.` });
     return true;
   }
 
@@ -489,6 +519,7 @@ export class SimulationEngine {
       marketer: 'Analista de marketing',
       engineer: 'Engenheiro de processos',
       trainer: 'Instrutor',
+      storekeeper: 'Almoxarife',
     };
     this.emitTimelineEvent({
       timeMin: this.clock.elapsedMin,
@@ -2095,25 +2126,57 @@ export class SimulationEngine {
         }
       }
 
+      const storekeeperActive = hasStorekeeperOnDuty(this.management, absNow);
+      const pickupPoint = storekeeperActive
+        ? WAREHOUSE_ZONE_COORDS.picking_counter
+        : PARTS_BENCH_COORDS;
+
+      if (storekeeperActive && !ticket.workaroundApproved) {
+        const reqPriority: WarehouseRequestPriority =
+          ticket.isMachineStopped || ticket.priority === 'emergency' ? 1 : 3;
+        for (const rp of ticket.requiredParts) {
+          createWarehouseRequest(this.management, {
+            kind: 'maintenance_part',
+            priority: reqPriority,
+            itemId: rp.partId,
+            quantity: rp.qty,
+            originLabel: ticket.targetCode,
+            requesterEmployeeId: mech.id,
+            requesterName: mech.name,
+            ticketId: ticket.id,
+            machineId: ticket.machineId,
+            elapsedMin: this.clock.elapsedMin,
+          });
+        }
+      }
+
       ticket.stage = 'fetching_parts';
       ticket.stageElapsedMin = 0;
       ticket.stageDurationMin = 1.5;
-      mech.mechanicTargetX = PARTS_BENCH_COORDS.x;
-      mech.mechanicTargetY = PARTS_BENCH_COORDS.y;
-      mech.mechanicActionLabel = `Indo à bancada · ${ticket.targetCode}`;
-      ticket.visibleAction = 'Indo ao almoxarifado separar peças e ferramentas';
+      mech.mechanicTargetX = pickupPoint.x;
+      mech.mechanicTargetY = pickupPoint.y;
+      mech.mechanicActionLabel = storekeeperActive
+        ? `Indo ao almoxarifado · ${ticket.targetCode}`
+        : `Indo à bancada · ${ticket.targetCode}`;
+      ticket.visibleAction = storekeeperActive
+        ? 'Solicitando peças ao almoxarife no balcão'
+        : 'Indo ao almoxarifado separar peças e ferramentas';
       return;
     }
 
     if (ticket.stage === 'fetching_parts') {
-      mech.mechanicTargetX = PARTS_BENCH_COORDS.x;
-      mech.mechanicTargetY = PARTS_BENCH_COORDS.y;
-      mech.mechanicActionLabel = `Separando peças (${ticket.targetCode})`;
-      if (Math.hypot(PARTS_BENCH_COORDS.x - curX, PARTS_BENCH_COORDS.y - curY) > 0.65) {
+      const storekeeperActive = hasStorekeeperOnDuty(this.management, absNow);
+      const pickupPoint = storekeeperActive
+        ? WAREHOUSE_ZONE_COORDS.picking_counter
+        : PARTS_BENCH_COORDS;
+      mech.mechanicTargetX = pickupPoint.x;
+      mech.mechanicTargetY = pickupPoint.y;
+      mech.mechanicActionLabel = storekeeperActive
+        ? `No balcão do almoxarifado (${ticket.targetCode})`
+        : `Separando peças (${ticket.targetCode})`;
+      if (Math.hypot(pickupPoint.x - curX, pickupPoint.y - curY) > 0.65) {
         return;
       }
-      ticket.stageElapsedMin += dt;
-      if (ticket.stageElapsedMin < ticket.stageDurationMin) return;
 
       const capability = isMechanicCapableForTicket(mech, ticket, this.management.ownedSpecialTools);
       if (!capability.ok && !ticket.workaroundApproved) {
@@ -2133,6 +2196,147 @@ export class SimulationEngine {
         return;
       }
 
+      if (storekeeperActive && !ticket.workaroundApproved && !ticket.isFakingWork) {
+        const wh = ensureWarehouseState(this.management);
+        let ticketReqs = wh.requests.filter(
+          (r) => r.ticketId === ticket.id && r.status !== 'cancelled' && r.status !== 'delivered'
+        );
+        if (ticketReqs.length === 0 && ticket.requiredParts.length > 0) {
+          const reqPriority: WarehouseRequestPriority =
+            ticket.isMachineStopped || ticket.priority === 'emergency' ? 1 : 3;
+          for (const rp of ticket.requiredParts) {
+            createWarehouseRequest(this.management, {
+              kind: 'maintenance_part',
+              priority: reqPriority,
+              itemId: rp.partId,
+              quantity: rp.qty,
+              originLabel: ticket.targetCode,
+              requesterEmployeeId: mech.id,
+              requesterName: mech.name,
+              ticketId: ticket.id,
+              machineId: ticket.machineId,
+              elapsedMin: this.clock.elapsedMin,
+            });
+          }
+          ticketReqs = wh.requests.filter(
+            (r) => r.ticketId === ticket.id && r.status !== 'cancelled' && r.status !== 'delivered'
+          );
+        }
+
+        // Trata erro do almoxarife (entregou peça errada)
+        const wrongReq = ticketReqs.find((r) => r.status === 'error_wrong_part');
+        if (wrongReq) {
+          wrongReq.status = 'queued';
+          wrongReq.priority = 1;
+          wrongReq.needsRetryAfterError = true;
+          wrongReq.stageElapsedMin = 0;
+          ticket.notes.push(
+            `No balcão, ${mech.name} recusou item incorreto e solicitou a peça certa com prioridade.`
+          );
+          ticket.visibleAction = 'Peça separada errada — aguardando troca no almoxarifado';
+          mech.mechanicActionLabel = `Conferindo troca de peça (${ticket.targetCode})`;
+          return;
+        }
+
+        const backorderedReq = ticketReqs.find((r) => r.status === 'backordered');
+        if (backorderedReq) {
+          ticket.stage = 'awaiting_parts';
+          ticket.isMachineStopped = true;
+          const itemDef = getWarehouseItemDef(backorderedReq.itemId);
+          ticket.visibleAction = `Falta peça no almoxarifado: ${itemDef.shortName}`;
+          mech.mechanicActionLabel = `Sem peça: ${itemDef.shortName}`;
+          this.setTargetMachineStatusForTicket(ticket, 'MAINTENANCE');
+          ticket.notes.push(`Almoxarifado sem saldo de ${itemDef.shortName} para ${ticket.id}.`);
+          this.emitTimelineEvent({
+            timeMin: this.clock.elapsedMin,
+            category: 'management',
+            machineId: ticket.machineId,
+            title: `Falta de peça para ${ticket.targetCode}`,
+            description: `Chamado ${ticket.id} aguardando compra/recebimento de ${itemDef.shortName}.`,
+          });
+          return;
+        }
+
+        const allReady = ticketReqs.every((r) => r.status === 'ready_for_pickup');
+        if (!allReady) {
+          ticket.visibleAction = 'Aguardando almoxarife separar peça';
+          mech.mechanicActionLabel = `Aguardando separação (${ticket.targetCode})`;
+          return;
+        }
+
+        // Consome peças reservadas no balcão
+        for (const r of ticketReqs) {
+          const consumedQty = consumeReservedOrAvailable(
+            this.management,
+            r.itemId,
+            r.quantity,
+            mech.name,
+            ticket.targetCode,
+            this.clock.elapsedMin,
+            true,
+            mech.id
+          );
+          if (consumedQty > 0 && isSparePartItem(r.itemId)) {
+            ticket.partsConsumed.push({ partId: r.itemId, qty: consumedQty });
+          }
+          r.status = 'delivered';
+          r.completedAtMin = absNow;
+        }
+      } else {
+        ticket.stageElapsedMin += dt;
+        if (ticket.stageElapsedMin < ticket.stageDurationMin) return;
+
+        if (ticket.isFakingWork) {
+          ticket.stage = 'repairing';
+          ticket.stageElapsedMin = 0;
+          ticket.stageDurationMin = 10;
+          ticket.repairStepIndex = 0;
+          mech.mechanicTargetX = targetCoords.x;
+          mech.mechanicTargetY = targetCoords.y;
+          mech.mechanicActionLabel = `Atendendo ${ticket.targetCode}`;
+          ticket.visibleAction = 'Limpando proteção externa sem desmontar conjunto';
+          return;
+        }
+
+        syncWarehouseMirrors(this.management);
+        const stockCheck = hasRequiredParts(this.management.spareParts, ticket.requiredParts);
+        if (!stockCheck.ok && !ticket.workaroundApproved) {
+          ticket.stage = 'awaiting_parts';
+          ticket.isMachineStopped = true;
+          const missingNames = stockCheck.missing.map((id) => getSparePartDefinition(id).shortName).join(', ');
+          ticket.visibleAction = `Falta peça em estoque: ${missingNames}`;
+          mech.mechanicActionLabel = `Sem peça: ${missingNames}`;
+          this.setTargetMachineStatusForTicket(ticket, 'MAINTENANCE');
+          ticket.notes.push(`Falta ${missingNames} no almoxarifado para concluir ${ticket.id}.`);
+          this.emitTimelineEvent({
+            timeMin: this.clock.elapsedMin,
+            category: 'management',
+            machineId: ticket.machineId,
+            title: `Falta de peça para ${ticket.targetCode}`,
+            description: `Chamado ${ticket.id} parado aguardando compra de ${missingNames} (ou medida alternativa).`,
+          });
+          return;
+        }
+
+        if (!ticket.workaroundApproved) {
+          for (const rp of ticket.requiredParts) {
+            const consumedQty = consumeReservedOrAvailable(
+              this.management,
+              rp.partId,
+              rp.qty,
+              mech.name,
+              ticket.targetCode,
+              this.clock.elapsedMin,
+              false,
+              mech.id
+            );
+            if (consumedQty > 0) {
+              ticket.partsConsumed.push({ partId: rp.partId, qty: consumedQty });
+            }
+          }
+        }
+      }
+
       if (ticket.isFakingWork) {
         ticket.stage = 'repairing';
         ticket.stageElapsedMin = 0;
@@ -2143,30 +2347,6 @@ export class SimulationEngine {
         mech.mechanicActionLabel = `Atendendo ${ticket.targetCode}`;
         ticket.visibleAction = 'Limpando proteção externa sem desmontar conjunto';
         return;
-      }
-
-      const stockCheck = hasRequiredParts(this.management.spareParts, ticket.requiredParts);
-      if (!stockCheck.ok && !ticket.workaroundApproved) {
-        ticket.stage = 'awaiting_parts';
-        ticket.isMachineStopped = true;
-        const missingNames = stockCheck.missing.map((id) => getSparePartDefinition(id).shortName).join(', ');
-        ticket.visibleAction = `Falta peça em estoque: ${missingNames}`;
-        mech.mechanicActionLabel = `Sem peça: ${missingNames}`;
-        this.setTargetMachineStatusForTicket(ticket, 'MAINTENANCE');
-        ticket.notes.push(`Falta ${missingNames} no almoxarifado para concluir ${ticket.id}.`);
-        this.emitTimelineEvent({
-          timeMin: this.clock.elapsedMin,
-          category: 'management',
-          machineId: ticket.machineId,
-          title: `Falta de peça para ${ticket.targetCode}`,
-          description: `Chamado ${ticket.id} parado aguardando compra de ${missingNames} (ou medida alternativa).`,
-        });
-        return;
-      }
-
-      if (!ticket.workaroundApproved) {
-        const consumed = consumePartsFromStock(this.management.spareParts, ticket.requiredParts);
-        ticket.partsConsumed.push(...consumed);
       }
 
       const reqSpec = resolveFaultRequirements({
@@ -2187,13 +2367,27 @@ export class SimulationEngine {
     }
 
     if (ticket.stage === 'awaiting_parts' || ticket.stage === 'awaiting_qualification') {
-      mech.mechanicTargetX = PARTS_BENCH_COORDS.x;
-      mech.mechanicTargetY = PARTS_BENCH_COORDS.y;
+      const storekeeperActive = hasStorekeeperOnDuty(this.management, absNow);
+      const pickupPoint = storekeeperActive
+        ? WAREHOUSE_ZONE_COORDS.picking_counter
+        : PARTS_BENCH_COORDS;
+      mech.mechanicTargetX = pickupPoint.x;
+      mech.mechanicTargetY = pickupPoint.y;
+      syncWarehouseMirrors(this.management);
       if (ticket.stage === 'awaiting_parts' && hasRequiredParts(this.management.spareParts, ticket.requiredParts).ok) {
+        const wh = ensureWarehouseState(this.management);
+        for (const r of wh.requests) {
+          if (r.ticketId === ticket.id && r.status === 'backordered') {
+            r.status = 'queued';
+            r.errorNote = null;
+          }
+        }
         ticket.stage = 'fetching_parts';
         ticket.stageElapsedMin = 0;
         ticket.stageDurationMin = 1.2;
-        ticket.visibleAction = 'Peça reposta — separando componente';
+        ticket.visibleAction = storekeeperActive
+          ? 'Peça recebida — solicitando separação ao almoxarife'
+          : 'Peça reposta — separando componente';
       } else if (
         ticket.stage === 'awaiting_qualification' &&
         isMechanicCapableForTicket(mech, ticket, this.management.ownedSpecialTools).ok
@@ -2280,7 +2474,7 @@ export class SimulationEngine {
       ticket.stageElapsedMin += dt;
       if (ticket.stageElapsedMin < ticket.stageDurationMin) return;
 
-      if (ticket.wrongDiagnosis) {
+      if (ticket.wrongDiagnosis && !ticket.workaroundApproved) {
         const catchChance = 0.55 + profile.roundDetectionSkill * 0.25;
         const roll = ((Math.floor(absNow * 23) + mech.skill) % 100) / 100;
         if (roll < catchChance) {
@@ -2393,6 +2587,21 @@ export class SimulationEngine {
       return;
     }
 
+    const activeSupervisors = this.management.employees.filter(
+      (e) =>
+        e.active &&
+        e.role === 'supervisor' &&
+        e.shift === this.management.activeShift &&
+        isEmployeeAvailableForDuty(e) &&
+        (e.breakBehavior ?? 'working') === 'working'
+    );
+    const isSupervisorNear = (tx: number, ty: number, radius = 4.2): boolean =>
+      activeSupervisors.some((sup) => {
+        const sx = sup.worldX ?? 5.2;
+        const sy = sup.worldY ?? 5.35;
+        return Math.hypot(sx - tx, sy - ty) <= radius;
+      });
+
     for (const ticket of this.management.maintenanceTickets) {
       if (
         ticket.isFakingWork &&
@@ -2400,8 +2609,11 @@ export class SimulationEngine {
         !ticket.supervisorChecked &&
         ticket.assignedMechanicId
       ) {
-        this.verifyMechanicService(ticket.assignedMechanicId);
-        return;
+        const coords = ticket.machineId ? getStationCoords(ticket.machineId) : PARTS_BENCH_COORDS;
+        if (isSupervisorNear(coords.x, coords.y, 4.2)) {
+          this.verifyMechanicService(ticket.assignedMechanicId);
+          return;
+        }
       }
     }
 
@@ -2415,7 +2627,12 @@ export class SimulationEngine {
           absNow - l.completedAtMin >= 3
       );
     if (suspiciousLog) {
-      this.verifyMechanicService(suspiciousLog.responsibleEmployeeId ?? suspiciousLog.ticketId);
+      const targetCoords = suspiciousLog.machineId
+        ? getStationCoords(suspiciousLog.machineId)
+        : PARTS_BENCH_COORDS;
+      if (isSupervisorNear(targetCoords.x, targetCoords.y, 4.2)) {
+        this.verifyMechanicService(suspiciousLog.responsibleEmployeeId ?? suspiciousLog.ticketId);
+      }
     }
   }
 
@@ -2879,27 +3096,80 @@ export class SimulationEngine {
   }
 
   public buySparePart(partId: SparePartId): boolean {
-    const ok = buyManagementSparePart(this.management, partId, this.clock.elapsedMin);
+    const waitingTicket = this.management.maintenanceTickets.find(
+      (t) =>
+        t.stage === 'awaiting_parts' &&
+        t.requiredParts.some((rp) => rp.partId === partId)
+    );
+    const ok = buyManagementSparePart(
+      this.management,
+      partId,
+      this.clock.elapsedMin,
+      waitingTicket?.id
+    );
     if (ok) {
       const def = getSparePartDefinition(partId);
       this.emitTimelineEvent({
         timeMin: this.clock.elapsedMin,
         category: 'management',
-        title: `Peça comprada: ${def.shortName} (×${def.packQty})`,
-        description: `Estoque atualizado para ${this.management.spareParts[partId]} unidade(s) no almoxarifado de manutenção.`,
+        title: `Pedido de peça enviado: ${def.shortName} (×${def.packQty})`,
+        description: `Compra em trânsito para o almoxarifado; entrará em estoque após recebimento e conferência.`,
       });
-      // Retoma chamados aguardando essa peça
-      for (const ticket of this.management.maintenanceTickets) {
-        if (ticket.stage === 'awaiting_parts' && hasRequiredParts(this.management.spareParts, ticket.requiredParts).ok) {
-          ticket.stage = 'fetching_parts';
-          ticket.stageElapsedMin = 0;
-          ticket.stageDurationMin = 1.5;
-          ticket.visibleAction = 'Peça recebida — separando na bancada';
-        }
-      }
-      this.dispatchMechanics();
     }
     return ok;
+  }
+
+  public buyWarehouseSupply(itemId: WarehouseItemId, packCount = 1): boolean {
+    const ok = buyManagementWarehouseSupply(
+      this.management,
+      itemId,
+      packCount,
+      this.clock.elapsedMin
+    );
+    if (ok) {
+      const def = getWarehouseItemDef(itemId);
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        title: `Compra para almoxarifado: ${def.shortName} (×${def.packQty * Math.max(1, Math.round(packCount))})`,
+        description: `Material em trânsito; passará por recebimento e conferência física antes da liberação.`,
+      });
+    }
+    return ok;
+  }
+
+  public requestWarehouseInventoryAudit(): WarehouseRequest | null {
+    const req = schedulePhysicalInventoryAudit(
+      this.management,
+      'Gerência',
+      this.clock.elapsedMin
+    );
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'management',
+      title: 'Inventário físico solicitado',
+      description: 'Pedido de conferência física adicionado à fila do almoxarifado.',
+    });
+    return req;
+  }
+
+  public resolveWarehouseAlert(
+    alertId: string,
+    action: 'order_replacement' | 'reconcile_ledger' | 'quarantine_damaged' | 'acknowledge'
+  ): boolean {
+    return resolveWarehouseAlert(
+      this.management,
+      alertId,
+      action,
+      this.clock.elapsedMin
+    );
+  }
+
+  public reprioritizeWarehouseRequest(
+    requestId: string,
+    priority: WarehouseRequestPriority = 1
+  ): boolean {
+    return reprioritizeWarehouseRequest(this.management, requestId, priority);
   }
 
   public buySpecialTool(toolId: SpecialToolId): boolean {
@@ -3135,9 +3405,38 @@ export class SimulationEngine {
     return true;
   }
 
+  private releaseReservedPartsForTicket(ticketId: string, reasonLabel: string): void {
+    const wh = ensureWarehouseState(this.management);
+    for (const req of wh.requests) {
+      if (req.ticketId !== ticketId) continue;
+      if ((req.status === 'ready_for_pickup' || req.status === 'separating') && wh.items[req.itemId]) {
+        const qtyToReturn =
+          req.deliveredQuantity > 0
+            ? req.deliveredQuantity
+            : Math.min(req.quantity, wh.items[req.itemId].reserved);
+        if (qtyToReturn > 0) {
+          returnWarehouseItems(
+            this.management,
+            req.itemId,
+            qtyToReturn,
+            'Sistema / Manutenção',
+            reasonLabel,
+            this.clock.elapsedMin,
+            true
+          );
+        }
+      }
+      if (req.status !== 'delivered' && req.status !== 'cancelled') {
+        req.status = 'cancelled';
+        req.completedAtMin = this.getAbsoluteNowMin();
+      }
+    }
+  }
+
   public approveTemporaryWorkaround(ticketId: string): boolean {
     const ticket = this.management.maintenanceTickets.find((t) => t.id === ticketId);
     if (!ticket || ticket.stage !== 'awaiting_parts' || !ticket.workaroundAvailable) return false;
+    this.releaseReservedPartsForTicket(ticket.id, ticket.targetCode);
     ticket.workaroundApproved = true;
     ticket.stage = 'repairing';
     ticket.stageElapsedMin = 0;
@@ -3185,6 +3484,7 @@ export class SimulationEngine {
       ticket.assignedMechanicId = null;
     }
 
+    this.releaseReservedPartsForTicket(ticket.id, ticket.targetCode);
     ticket.stage = 'outsourced_pending';
     ticket.isMachineStopped = true;
     ticket.isFakingWork = false;
@@ -3745,13 +4045,60 @@ export class SimulationEngine {
         this.emitTimelineEvent({ timeMin: this.clock.elapsedMin, category: 'management', title: `${this.workers[workerId].name} saiu do posto`, description: desc });
       }
       if (wasBreak && !isBreak && current !== 'resting' && current !== 'day_off' && current !== 'refusing') {
-        this.emitTimelineEvent({ timeMin: this.clock.elapsedMin, category: 'management', title: `${this.workers[workerId].name} foi chamado pelo supervisor`, description: 'O supervisor percebeu a ausência e pediu o retorno ao posto.' });
-        const employee = this.management.employees.find((item) => item.active && item.linkedWorkerId === workerId);
-        if (employee) warnManagementEmployee(this.management, employee.id, this.clock.elapsedMin, 'Retorno ao posto solicitado pelo supervisor');
+        // Retorno natural de pausa não gera advertência fantasma nem inventa ação de supervisor à distância;
+        // abordagens reais de ausência são registradas fisicamente por stepSupervisors.
       }
     }
 
     this.stepMaintenanceSystem(dt);
+    stepWarehouseSystem({
+      management: this.management,
+      dt,
+      elapsedMin: this.clock.elapsedMin,
+      absNow,
+      emit: (ev) => this.emitTimelineEvent(ev),
+      onInboundDamagedDetected: (order) => {
+        const hasQA = this.management.employees.some(
+          (e) =>
+            e.active &&
+            e.role === 'quality' &&
+            e.shift === this.management.activeShift &&
+            !e.onDayOff
+        );
+        if (hasQA) {
+          const def = getWarehouseItemDef(order.itemId);
+          reportQualityAnomalyToQA(this.management, {
+            area: 'general_warehouse',
+            callerEmployeeId: 'warehouse_receiving',
+            callerName: order.checkedByName ?? 'Almoxarifado',
+            message: `Carga ${order.id} (${def.shortName}) com ${order.damagedQty} ${def.unitLabel} avariada(s) no recebimento.`,
+            urgent: true,
+            absNow,
+          });
+        }
+      },
+      onSparePartsArrived: (partId) => {
+        let resumedAny = false;
+        for (const ticket of this.management.maintenanceTickets) {
+          if (
+            ticket.stage === 'awaiting_parts' &&
+            ticket.requiredParts.some((rp) => rp.partId === partId) &&
+            hasRequiredParts(this.management.spareParts, ticket.requiredParts).ok
+          ) {
+            ticket.stage = 'fetching_parts';
+            ticket.stageElapsedMin = 0;
+            ticket.stageDurationMin = 1.5;
+            ticket.visibleAction = hasStorekeeperOnDuty(this.management, absNow)
+              ? 'Peça armazenada — aguardando separação no almoxarifado'
+              : 'Peça recebida — separando na bancada';
+            resumedAny = true;
+          }
+        }
+        if (resumedAny) {
+          this.dispatchMechanics();
+        }
+      },
+    });
     stepPhysicalLogistics(
       this.management,
       dt,
@@ -3773,14 +4120,70 @@ export class SimulationEngine {
           w.y = emp.worldY;
           w.targetX = emp.logisticsTargetX ?? emp.worldX;
           w.targetY = emp.logisticsTargetY ?? emp.worldY;
+          if (emp.facingAngle !== undefined) w.facingAngle = emp.facingAngle;
+          if (emp.walkCycle !== undefined) w.walkCycle = emp.walkCycle;
         }
       }
     }
     stepQualityInspectors(this.buildQAContext(dt, absNow));
     stepSupervisors(this.buildSupervisorContext(dt, absNow));
+    if (absNow - this.lastAutomationCheckAtMin >= 1.5) {
+      this.lastAutomationCheckAtMin = absNow;
+      stepAutonomousHierarchy({
+        management: this.management,
+        machines: this.machines,
+        factoryIssues: this.factoryIssues,
+        elapsedMin: this.clock.elapsedMin,
+        absNow,
+        assignEmployeeToMachine: (empId, mId) => this.assignEmployeeToMachine(empId, mId),
+        guideCommissioning: (mId) => this.guideCommissioningWithoutStep(mId),
+        buySparePart: (partId) => this.buySparePart(partId),
+        buyWarehouseSupply: (itemId, packs) => this.buyWarehouseSupply(itemId, packs),
+        resolveFacilityIssue: (facId) => this.resolveFacilityIssue(facId),
+        chargeQualityCost: (description, amount) => {
+          if (amount > 0) {
+            postAccounting(
+              this.management,
+              'penalty',
+              description,
+              -Math.abs(amount),
+              this.clock.elapsedMin
+            );
+          }
+        },
+        emit: (ev) => this.emitTimelineEvent(ev),
+      });
+    }
     this.updateNonLinkedEmployeePositions(dt, absNow);
     this.updateEmployeeBubbles(absNow);
     this.checkSupervisorAlerts();
+  }
+
+  private guideCommissioningWithoutStep(machineId: MachineId): boolean {
+    const machine = this.machines[machineId];
+    if (!machine || !machine.activeCommissioningItemId || !machine.commissioningStalled) return false;
+    const itemId = machine.activeCommissioningItemId;
+    machine.commissioningStalled = false;
+    machine.commissioningStallReason = null;
+    this.commissioningGuidedIds.add(`${machineId}:${itemId}`);
+    machine.downtimeRemainingMin = Math.max(0.5, machine.downtimeRemainingMin * 0.78);
+    const assignedEmp = this.getAssignedEmployeeForMachine(machineId);
+    const worker = assignedEmp?.linkedWorkerId ? this.workers[assignedEmp.linkedWorkerId] : undefined;
+    if (assignedEmp) {
+      if (assignedEmp.competencies) {
+        assignedEmp.competencies.operation = clampCompetency(assignedEmp.competencies.operation + 3);
+        assignedEmp.competencies.technical_knowledge = clampCompetency(
+          assignedEmp.competencies.technical_knowledge + 3
+        );
+        syncLegacySkillFields(assignedEmp);
+      }
+      assignedEmp.lastDialogue = '"O pessoal deu uma força no ajuste e a linha já destravou."';
+    }
+    if (worker) {
+      worker.competence = Math.min(1, worker.competence + 0.02);
+      worker.lastDialogue = '"O pessoal deu uma força no ajuste e a linha já destravou."';
+    }
+    return true;
   }
 
   private getEmployeeHomeTarget(emp: EmployeeState, index: number): { x: number; y: number } {
@@ -3833,6 +4236,12 @@ export class SimulationEngine {
         }
         return { x: QA_BENCH_COORDS.x + (index % 2) * 0.35, y: QA_BENCH_COORDS.y };
       }
+      case 'storekeeper': {
+        if (emp.storekeeperState) {
+          return { x: emp.storekeeperState.targetX, y: emp.storekeeperState.targetY };
+        }
+        return { x: WAREHOUSE_ZONE_COORDS.picking_counter.x, y: WAREHOUSE_ZONE_COORDS.picking_counter.y };
+      }
       case 'manager':
       case 'hr':
       case 'sales':
@@ -3850,7 +4259,11 @@ export class SimulationEngine {
       (e) => e.active && !e.linkedWorkerId && e.shift === activeShift
     );
     staff.forEach((emp, idx) => {
-      if (this.management.forklift.operatorEmployeeId === emp.id) {
+      if (
+        this.management.forklift.operatorEmployeeId === emp.id &&
+        this.management.forklift.phase !== 'boarding' &&
+        this.management.forklift.phase !== 'idle'
+      ) {
         emp.worldX = this.management.forklift.x;
         emp.worldY = this.management.forklift.y;
         return;
@@ -3875,9 +4288,11 @@ export class SimulationEngine {
           ? 1.95
           : emp.role === 'supervisor'
             ? 1.85
-            : emp.role === 'quality'
-              ? 1.75
-              : 1.55;
+            : emp.role === 'storekeeper'
+              ? 1.78
+              : emp.role === 'quality'
+                ? 1.75
+                : 1.55;
       if (dist > 0.04) {
         const step = Math.min(dist, moveSpeed * dt);
         emp.worldX += (dx / dist) * step;
@@ -3935,6 +4350,10 @@ export class SimulationEngine {
     const absNow = this.getAbsoluteNowMin();
     const emp = this.getAssignedEmployeeForMachine(machineId);
     if (!emp || !isEmployeeAvailableForDuty(emp)) {
+      return { speedMultiplier: 0.38, errorMultiplier: 1.46 };
+    }
+    // Operador deslocado para transporte físico (empilhadeira ou manual) está fisicamente ausente da máquina
+    if (emp.activeLogisticsTaskId) {
       return { speedMultiplier: 0.38, errorMultiplier: 1.46 };
     }
     if (emp.refusingUntilMin > absNow || emp.breakBehavior === 'training') {
@@ -4255,7 +4674,45 @@ export class SimulationEngine {
     }
     if (this.management.logisticsZones.lineInputRaw <= 0.05) {
       press.status = 'NO_MATERIAL';
+      if (
+        hasStorekeeperOnDuty(this.management, this.getAbsoluteNowMin()) &&
+        this.management.logisticsZones.warehouseRaw >= 1
+      ) {
+        createWarehouseRequest(this.management, {
+          kind: 'production_material',
+          priority: 2,
+          itemId: 'raw_material',
+          quantity: Math.min(24, Math.floor(this.management.logisticsZones.warehouseRaw)),
+          originLabel: 'Prensa P-01',
+          requesterName: this.getStationEmployeeName('press'),
+          machineId: 'press',
+          elapsedMin: this.clock.elapsedMin,
+        });
+      }
       return;
+    }
+    if (
+      this.management.logisticsZones.lineInputRaw < 14 &&
+      this.management.logisticsZones.warehouseRaw >= 6 &&
+      hasStorekeeperOnDuty(this.management, this.getAbsoluteNowMin()) &&
+      !this.management.logisticsTasks.some(
+        (t) =>
+          t.origin === 'general_warehouse' &&
+          t.destination === 'production_line' &&
+          t.status !== 'completed' &&
+          t.status !== 'cancelled'
+      )
+    ) {
+      createWarehouseRequest(this.management, {
+        kind: 'production_material',
+        priority: 2,
+        itemId: 'raw_material',
+        quantity: Math.min(20, Math.floor(this.management.logisticsZones.warehouseRaw)),
+        originLabel: 'Prensa P-01',
+        requesterName: this.getStationEmployeeName('press'),
+        machineId: 'press',
+        elapsedMin: this.clock.elapsedMin,
+      });
     }
     if (totalDownstream >= 12) {
       press.status = 'BLOCKED';
@@ -4813,6 +5270,15 @@ export class SimulationEngine {
         pack.status = 'NO_MATERIAL';
         if (this.tapeChangeRemainingMin <= 0) {
           this.factoryIssues.spareTapeRolls = Math.max(0, this.factoryIssues.spareTapeRolls - 1);
+          consumeReservedOrAvailable(
+            this.management,
+            'tape_roll',
+            1,
+            packOpName,
+            'Embalagem E-03',
+            this.clock.elapsedMin,
+            false
+          );
           this.factoryIssues.tapeRemaining = this.factoryIssues.tapeCapacity;
           this.factoryIssues.tapeOutEmitted = false;
           pack.maintenanceHistory.push({ timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`, note: `${packOpName} instalou um rolo de reserva. Restam ${this.factoryIssues.spareTapeRolls}.`, kind: 'shift_auto' });
@@ -4821,6 +5287,32 @@ export class SimulationEngine {
       } else {
         pack.status = 'NO_MATERIAL';
       }
+      return;
+    }
+
+    const wh = ensureWarehouseState(this.management);
+    if (wh.productionPackagingBuffer <= 10 && wh.items.packaging_box.available > 0) {
+      if (hasStorekeeperOnDuty(this.management, this.getAbsoluteNowMin())) {
+        createWarehouseRequest(this.management, {
+          kind: 'production_material',
+          priority: wh.productionPackagingBuffer <= 3 ? 2 : 3,
+          itemId: 'packaging_box',
+          quantity: Math.min(20, wh.items.packaging_box.available),
+          originLabel: 'Embalagem E-03',
+          requesterName: this.getStationEmployeeName('packaging'),
+          machineId: 'packaging',
+          elapsedMin: this.clock.elapsedMin,
+        });
+      } else {
+        const pull = Math.min(14, wh.items.packaging_box.available);
+        wh.items.packaging_box.available -= pull;
+        wh.items.packaging_box.physical = Math.max(0, wh.items.packaging_box.physical - pull);
+        wh.items.packaging_box.systemRecorded = Math.max(0, wh.items.packaging_box.systemRecorded - pull);
+        wh.productionPackagingBuffer += pull;
+      }
+    }
+    if (wh.productionPackagingBuffer <= 0 && wh.items.packaging_box.available <= 0) {
+      pack.status = 'NO_MATERIAL';
       return;
     }
 
@@ -4888,6 +5380,14 @@ export class SimulationEngine {
       pack.totalProcessed += 1;
       this.recordMachineProduction(pack);
       this.factoryIssues.tapeRemaining = Math.max(0, this.factoryIssues.tapeRemaining - 1);
+      const whBox = ensureWarehouseState(this.management);
+      if (whBox.productionPackagingBuffer > 0) {
+        whBox.productionPackagingBuffer -= 1;
+      } else if (whBox.items.packaging_box.available > 0) {
+        whBox.items.packaging_box.available -= 1;
+        whBox.items.packaging_box.physical = Math.max(0, whBox.items.packaging_box.physical - 1);
+        whBox.items.packaging_box.systemRecorded = Math.max(0, whBox.items.packaging_box.systemRecorded - 1);
+      }
       const fatigueError = Math.max(0, (this.management.workerFatigue - 12) / 1400);
       const operatorError = (0.012 + fatigueError) * packOp.errorMultiplier * Math.max(0.25, 1 - packUpg.errorReduction);
       const faultDefect = pack.spontaneousFault ? pack.spontaneousFault.severity * 0.035 : 0;

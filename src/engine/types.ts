@@ -25,7 +25,7 @@ export type GamePhase = 'title' | 'playing' | 'gameover';
 export type FacilityType = 'locker_room' | 'cafeteria' | 'rest_area' | 'vending' | 'admin_office' | 'warehouse' | 'loading_dock' | 'hr_office' | 'sales_office' | 'research_office' | 'quality_lab' | 'marketing_office' | 'rd_lab' | 'training_center' | 'recreation_area' | 'spare_machine' | 'production_hall';
 export type ContractKind = 'purchase' | 'sale';
 export type ContractStatus = 'offered' | 'active' | 'completed' | 'expired' | 'failed';
-export type EmployeeRole = 'operator' | 'mechanic' | 'supervisor' | 'manager' | 'cleaner' | 'hr' | 'sales' | 'researcher' | 'quality' | 'marketer' | 'engineer' | 'trainer';
+export type EmployeeRole = 'operator' | 'mechanic' | 'supervisor' | 'manager' | 'cleaner' | 'hr' | 'sales' | 'researcher' | 'quality' | 'marketer' | 'engineer' | 'trainer' | 'storekeeper';
 export type AccountingCategory = 'capital' | 'revenue' | 'payroll' | 'fgts' | 'severance' | 'investment' | 'purchase' | 'logistics' | 'maintenance' | 'penalty' | 'utilities' | 'recruitment' | 'overtime' | 'bonus' | 'training' | 'promotion' | 'marketing' | 'tax';
 export type LogisticsStopId = 'supplier_steel' | 'supplier_supplies' | 'client_aurora' | 'client_rede';
 export type ProductId = 'basic_component' | 'reinforced_panel' | 'precision_assembly' | 'automotive_module' | 'smart_enclosure';
@@ -34,7 +34,7 @@ export type MaintenanceFallback = 'stop' | 'manual' | 'backup';
 export interface NightMaintenanceJob { machineId: MachineId; provider: MaintenanceProvider; fallback: MaintenanceFallback; durationMin: number; cost: number; scheduledAtMin: number; }
 
 export type InterviewTopic = 'experience' | 'problem_solving' | 'teamwork' | 'pressure';
-export type TrainingCourseId = 'machine_operation' | 'quality_basics' | 'maintenance_safety' | 'leadership' | 'process_improvement' | 'painting_finishing' | 'forklift_operation';
+export type TrainingCourseId = 'machine_operation' | 'quality_basics' | 'maintenance_safety' | 'leadership' | 'process_improvement' | 'painting_finishing' | 'forklift_operation' | 'warehouse_logistics';
 export type ResearchProjectId = 'cycle_optimization' | 'defect_prevention' | 'preventive_maintenance' | 'material_efficiency';
 export type ProductResearchId = 'prod_automotive_module' | 'prod_smart_enclosure';
 export type EquipmentTechId = 'tech_electrostatic_painting' | 'tech_robotic_finishing';
@@ -120,7 +120,8 @@ export type EmployeeActivityType =
   | 'research'
   | 'cleaning'
   | 'safety_prevention'
-  | 'commissioning';
+  | 'commissioning'
+  | 'warehouse';
 
 export type EmployeeWorkStatus = 'working' | 'incident' | 'medical_leave' | 'returning';
 
@@ -689,6 +690,7 @@ export type LogisticsMaterialKind =
 
 export type LogisticsTaskStatus =
   | 'queued'
+  | 'assigned'
   | 'moving_to_origin'
   | 'loading'
   | 'transporting'
@@ -748,7 +750,7 @@ export interface ForkliftState {
   carryingMaterial: LogisticsMaterialKind | null;
   carryingQuantity: number;
   carryingProductId?: ProductId;
-  phase: 'idle' | 'to_origin' | 'loading' | 'to_destination' | 'unloading' | 'returning_park';
+  phase: 'idle' | 'boarding' | 'to_origin' | 'loading' | 'to_destination' | 'unloading' | 'returning_park';
   parkX: number;
   parkY: number;
 }
@@ -814,7 +816,7 @@ export interface SupervisorAdvisory {
   supervisorName: string;
   timeMin: number;
   timeLabel: string;
-  category: 'machine' | 'people' | 'logistics' | 'maintenance' | 'quality';
+  category: 'machine' | 'people' | 'logistics' | 'maintenance' | 'quality' | 'warehouse';
   severity: 'info' | 'attention' | 'urgent';
   message: string;
   recommendedAction: string;
@@ -1230,6 +1232,216 @@ export interface EmployeeState {
   logisticsTargetY?: number;
   logisticsTransportCompleted?: number;
   qaState?: QARoutineState | null;
+  storekeeperState?: StorekeeperRoutineState | null;
+  carryingWarehouseItemId?: WarehouseItemId | null;
+  carryingWarehouseQty?: number;
+}
+
+export type WarehouseItemId =
+  | SparePartId
+  | 'raw_material'
+  | 'packaging_box'
+  | 'tape_roll';
+
+export type WarehouseItemCategory =
+  | 'spare_part'
+  | 'raw_material'
+  | 'packaging'
+  | 'consumable';
+
+export type WarehouseZoneSlot =
+  | 'receiving_bay'
+  | 'rack_parts'
+  | 'rack_supplies'
+  | 'pallet_raw'
+  | 'picking_counter'
+  | 'outbound_staging'
+  | 'parts_bench';
+
+export interface WarehouseItemState {
+  id: WarehouseItemId;
+  name: string;
+  shortName: string;
+  category: WarehouseItemCategory;
+  unitLabel: string;
+  physical: number;
+  available: number;
+  reserved: number;
+  damaged: number;
+  inspecting: number;
+  inTransit: number;
+  expired: number;
+  misplaced: number;
+  /** Quantidade registrada no fichário/sistema do almoxarifado (pode divergir do físico). */
+  systemRecorded: number;
+  criticalThreshold: number;
+  preferredZone: WarehouseZoneSlot;
+  actualZone: WarehouseZoneSlot;
+  perishable: boolean;
+  lastCheckedAtMin: number;
+}
+
+export type WarehouseInboundStatus =
+  | 'in_transit'
+  | 'arrived_dock'
+  | 'checking'
+  | 'discrepancy_hold'
+  | 'awaiting_putaway'
+  | 'stored'
+  | 'rejected';
+
+export type WarehouseDiscrepancyKind = 'none' | 'shortage' | 'damaged' | 'wrong_item';
+
+export interface WarehouseInboundOrder {
+  id: string;
+  itemId: WarehouseItemId;
+  orderedQty: number;
+  shippedQty: number;
+  damagedQty: number;
+  receivedGoodQty: number;
+  originKind: 'spare_part_order' | 'supply_order' | 'truck_delivery';
+  sourceLabel: string;
+  status: WarehouseInboundStatus;
+  createdAtMin: number;
+  transitRemainingMin: number;
+  checkRemainingMin: number;
+  putawayRemainingMin: number;
+  trueDiscrepancyKind: WarehouseDiscrepancyKind;
+  discrepancyNote: string | null;
+  assignedStorekeeperId: string | null;
+  checkedByName?: string;
+  fakeChecked?: boolean;
+  qaNotified?: boolean;
+  linkedTicketId?: string;
+}
+
+export type WarehouseRequestPriority = 1 | 2 | 3 | 4 | 5;
+
+export type WarehouseRequestKind =
+  | 'maintenance_part'
+  | 'production_material'
+  | 'inventory_check'
+  | 'reorganize_bin'
+  | 'return_part';
+
+export type WarehouseRequestStatus =
+  | 'queued'
+  | 'searching'
+  | 'separating'
+  | 'ready_for_pickup'
+  | 'delivering'
+  | 'delivered'
+  | 'backordered'
+  | 'error_wrong_part'
+  | 'cancelled';
+
+export interface WarehouseRequest {
+  id: string;
+  kind: WarehouseRequestKind;
+  priority: WarehouseRequestPriority;
+  itemId: WarehouseItemId;
+  quantity: number;
+  deliveredItemId?: WarehouseItemId;
+  deliveredQuantity: number;
+  originLabel: string;
+  requesterEmployeeId?: string;
+  requesterName: string;
+  ticketId?: string;
+  machineId?: MachineId;
+  status: WarehouseRequestStatus;
+  assignedStorekeeperId: string | null;
+  createdAtMin: number;
+  stageElapsedMin: number;
+  stageDurationMin: number;
+  completedAtMin: number | null;
+  errorNote: string | null;
+  supervisorPrioritized?: boolean;
+  needsRetryAfterError?: boolean;
+}
+
+export type WarehouseHistoryType =
+  | 'recebimento'
+  | 'conferencia'
+  | 'armazenamento'
+  | 'retirada'
+  | 'devolucao'
+  | 'consumo'
+  | 'divergencia'
+  | 'dano'
+  | 'inventario'
+  | 'erro';
+
+export interface WarehouseHistoryEntry {
+  id: string;
+  timeMin: number;
+  dateLabel: string;
+  type: WarehouseHistoryType;
+  responsibleId?: string;
+  responsibleName: string;
+  itemId: WarehouseItemId;
+  itemName: string;
+  quantity: number;
+  origin: string;
+  destination: string;
+  note: string;
+}
+
+export interface WarehouseAlert {
+  id: string;
+  timeMin: number;
+  dateLabel: string;
+  severity: 'info' | 'attention' | 'urgent';
+  kind: 'shortage' | 'damaged_inbound' | 'misplaced' | 'divergence' | 'queue' | 'expired' | 'storekeeper_error';
+  itemId?: WarehouseItemId;
+  orderId?: string;
+  requestId?: string;
+  reporterEmployeeId?: string;
+  reporterName: string;
+  message: string;
+  resolved: boolean;
+  resolutionNote?: string;
+}
+
+export type StorekeeperPhase =
+  | 'idle_patrol'
+  | 'walking_to_dock'
+  | 'checking_inbound'
+  | 'putting_away'
+  | 'searching_shelf'
+  | 'separating'
+  | 'delivering'
+  | 'inventory_count'
+  | 'organizing';
+
+export interface StorekeeperRoutineState {
+  phase: StorekeeperPhase;
+  targetZone: WarehouseZoneSlot;
+  targetX: number;
+  targetY: number;
+  visibleAction: string;
+  activeOrderId: string | null;
+  activeRequestId: string | null;
+  phaseElapsedMin: number;
+  phaseDurationMin: number;
+  carryingItemId: WarehouseItemId | null;
+  carryingQty: number;
+  searchExtended?: boolean;
+  lastCheckAtMin: number;
+}
+
+export interface WarehouseState {
+  items: Record<WarehouseItemId, WarehouseItemState>;
+  inboundOrders: WarehouseInboundOrder[];
+  requests: WarehouseRequest[];
+  history: WarehouseHistoryEntry[];
+  alerts: WarehouseAlert[];
+  nextOrderSeq: number;
+  nextRequestSeq: number;
+  nextHistorySeq: number;
+  nextAlertSeq: number;
+  productionPackagingBuffer: number;
+  aisleCongested: boolean;
+  lastInventoryAuditAtMin: number;
 }
 
 export interface AccountingEntry {
@@ -1239,6 +1451,16 @@ export interface AccountingEntry {
   description: string;
   amount: number;
   balanceAfter: number;
+}
+
+export interface AutoHandledSummary {
+  routineRestocks: number;
+  autoAssignments: number;
+  commissioningGuides: number;
+  facilityRepairs: number;
+  qaResolutions: number;
+  warehouseCleanups: number;
+  employeeMediations: number;
 }
 
 export interface ManagementState {
@@ -1344,6 +1566,8 @@ export interface ManagementState {
   qaEscalations: QASupervisorEscalation[];
   qaMetrics: QualityControlMetrics;
   nextQASeq: number;
+  warehouse: WarehouseState;
+  autoHandledSummary?: AutoHandledSummary;
 }
 
 export interface SimulationSnapshot {

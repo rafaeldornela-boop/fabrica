@@ -26,13 +26,17 @@ export function createResponsiveCamera(
   const usableW = Math.max(240, canvasWidth - drawerRightReservePx);
   const usableH = Math.max(220, canvasHeight - drawerBottomReservePx);
 
-  // Diorama ocupa mundo [0..12] x [0..10.8]
-  const baseScale = Math.min(usableW / 690, usableH / 480);
-  const scale = Math.max(0.48, Math.min(1.55, baseScale)) * zoomMultiplier;
+  const isPortrait = usableW < usableH;
+  const baseScale = isPortrait
+    ? Math.min(usableW / 470, usableH / 560)
+    : Math.min(usableW / 630, usableH / 445);
+  const minScale = isPortrait ? 0.76 : 0.66;
+  const maxScale = isPortrait ? 1.85 : 1.66;
+  const scale = Math.max(minScale, Math.min(maxScale, baseScale)) * zoomMultiplier;
 
-  const unitW = 64 * scale;
-  const unitH = 32 * scale;
-  const unitZ = 34 * scale;
+  const unitW = 66 * scale;
+  const unitH = 33 * scale;
+  const unitZ = 35 * scale;
 
   const centerOffsetIsoX = (focusWx - focusWy) * (unitW * 0.5);
   const centerOffsetIsoY = (focusWx + focusWy) * (unitH * 0.5);

@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FactoryCanvas } from './canvas/FactoryCanvas';
 import { SelectedEntity } from './canvas/factoryRenderer';
 import { ContextualSheet, ManagementTabId } from './components/ContextualSheet';
-import { EyeIcon, RecenterIcon, SlidersIcon } from './components/Icons';
+import { AlertTriangleIcon, EyeIcon, RecenterIcon, SlidersIcon } from './components/Icons';
 import { ManagementPanel } from './components/ManagementPanel';
 import { ShiftReportModal } from './components/ShiftReportModal';
 import { StartScreen } from './components/StartScreen';
 import { TopClockBar } from './components/TopClockBar';
 import { industrialAudio } from './engine/audio';
+import { getPlayerAttentionItems } from './engine/automationHierarchy';
 import { SimulationEngine } from './engine/simulation';
 import {
   AuxMachineType,
@@ -34,6 +35,7 @@ import {
   SpecialToolId,
   SpeedMultiplier,
   TrainingCourseId,
+  WarehouseItemId,
   WorkerId,
 } from './engine/types';
 
@@ -657,6 +659,42 @@ export default function App() {
     [engine]
   );
 
+  const handleBuyWarehouseSupply = useCallback(
+    (itemId: WarehouseItemId, packCount = 1) => {
+      industrialAudio.playSelect();
+      engine.buyWarehouseSupply(itemId, packCount);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleRequestWarehouseInventoryAudit = useCallback(() => {
+    industrialAudio.playSelect();
+    engine.requestWarehouseInventoryAudit();
+    setSnapshot(engine.getSnapshot());
+  }, [engine]);
+
+  const handleResolveWarehouseAlert = useCallback(
+    (
+      alertId: string,
+      action: 'order_replacement' | 'reconcile_ledger' | 'quarantine_damaged' | 'acknowledge'
+    ) => {
+      industrialAudio.playIntervention();
+      engine.resolveWarehouseAlert(alertId, action);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleReprioritizeWarehouseRequest = useCallback(
+    (requestId: string, priority: 1 | 2 | 3 | 4 | 5) => {
+      industrialAudio.playSelect();
+      engine.reprioritizeWarehouseRequest(requestId, priority);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
   const handleBuySpecialTool = useCallback(
     (toolId: SpecialToolId) => {
       industrialAudio.playIntervention();
@@ -766,20 +804,16 @@ export default function App() {
     return null;
   }, [snapshot.activeInvestigation]);
 
-  const managementAttentionCount = useMemo(() => {
-    const facilityIssues = snapshot.management.facilities.filter(
-      (f) => Boolean(f.issue) && f.repairRemainingMin <= 0
-    ).length;
-    const missingOps = Math.max(0, 3 - snapshot.management.operatorsOnDuty);
-    const blockedMaint = snapshot.management.maintenanceTickets.filter(
-      (t) => t.stage === 'awaiting_parts' || t.stage === 'awaiting_qualification'
-    ).length;
-    return facilityIssues + missingOps + blockedMaint;
-  }, [
-    snapshot.management.facilities,
-    snapshot.management.operatorsOnDuty,
-    snapshot.management.maintenanceTickets,
-  ]);
+  const attentionItems = useMemo(
+    () =>
+      getPlayerAttentionItems(
+        snapshot.management,
+        snapshot.machines,
+        snapshot.elapsedMin
+      ),
+    [snapshot.management, snapshot.machines, snapshot.elapsedMin]
+  );
+  const managementAttentionCount = attentionItems.length;
 
   const showFloatingBgInvestigation =
     snapshot.activeInvestigation !== null &&
@@ -871,59 +905,32 @@ export default function App() {
                   </button>
                 )}
 
-                {(() => {
-                  const openSupAdv = (snapshot.management.supervisorAdvisories ?? []).filter(
-                    (a) => a.status === 'open'
-                  );
-                  const latestAdv = openSupAdv[openSupAdv.length - 1];
-                  if (!latestAdv) return null;
+                {attentionItems.length > 0 && (() => {
+                  const topAlert = attentionItems[0];
+                  const isUrgent = topAlert.severity === 'urgent';
                   return (
                     <button
                       type="button"
-                      data-testid="supervisor-advisory-shortcut"
-                      onClick={() =>
-                        handleSelectEntity({
-                          kind: 'employee',
-                          employeeId: latestAdv.supervisorId,
-                        })
-                      }
-                      aria-label={`Abrir aviso do supervisor ${latestAdv.supervisorName}`}
-                      className="min-h-[48px] max-w-[230px] px-3 rounded-xl bg-[#132030]/95 border border-[#4ab2d4]/60 text-[#dbeafe] flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                      data-testid="critical-attention-btn"
+                      onClick={() => handleSelectEntity(topAlert.targetEntity)}
+                      aria-label={`Decisão pendente: ${topAlert.title}`}
+                      title={`${topAlert.title} — ${topAlert.recommendedAction}`}
+                      className={`min-h-[44px] max-w-[230px] px-3 rounded-xl border flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer ${
+                        isUrgent
+                          ? 'bg-[#281316]/95 border-[#ef4444]/65 text-[#fee2e2] hover:bg-[#381a1e]'
+                          : 'bg-[#261d10]/95 border-[#eba030]/65 text-[#fef3c7] hover:bg-[#332716]'
+                      }`}
                     >
-                      <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#4ab2d4] text-[#0c151c] font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
-                        {openSupAdv.length}
+                      <AlertTriangleIcon
+                        className={`w-4 h-4 shrink-0 ${
+                          isUrgent ? 'text-[#f87171]' : 'text-[#eba030]'
+                        }`}
+                      />
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#ef4444] text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {attentionItems.length}
                       </span>
-                      <span className="text-xs font-semibold truncate">
-                        {latestAdv.supervisorName}
-                      </span>
-                    </button>
-                  );
-                })()}
-
-                {(() => {
-                  const openQA = (snapshot.management.qaInspections ?? []).filter(
-                    (rec) => rec.status === 'open' || rec.status === 'awaiting_supervisor'
-                  );
-                  const latestQA = openQA[openQA.length - 1];
-                  if (!latestQA) return null;
-                  return (
-                    <button
-                      type="button"
-                      data-testid="qa-alert-shortcut"
-                      onClick={() =>
-                        handleSelectEntity({
-                          kind: 'employee',
-                          employeeId: latestQA.inspectorId,
-                        })
-                      }
-                      aria-label={`Abrir ocorrência de qualidade registrada por ${latestQA.inspectorName}`}
-                      className="min-h-[48px] max-w-[230px] px-3 rounded-xl bg-[#112328]/95 border border-[#34d399]/60 text-[#d1fae5] flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
-                    >
-                      <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#34d399] text-[#0c151c] font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
-                        {openQA.length}
-                      </span>
-                      <span className="text-xs font-semibold truncate">
-                        QA · {latestQA.areaLabel}
+                      <span className="text-xs font-semibold truncate whitespace-nowrap">
+                        {topAlert.title}
                       </span>
                     </button>
                   );
@@ -988,6 +995,10 @@ export default function App() {
               onBuyAuxMachine={handleBuyAuxMachine}
               onMaintainAuxMachine={handleMaintainAuxMachine}
               onBuySparePart={handleBuySparePart}
+              onBuyWarehouseSupply={handleBuyWarehouseSupply}
+              onRequestWarehouseInventoryAudit={handleRequestWarehouseInventoryAudit}
+              onResolveWarehouseAlert={handleResolveWarehouseAlert}
+              onReprioritizeWarehouseRequest={handleReprioritizeWarehouseRequest}
               onBuySpecialTool={handleBuySpecialTool}
               onCreateMaintenanceCall={handleCreateMaintenanceCall}
               onAssignTicket={handleAssignTicket}
@@ -1050,6 +1061,12 @@ export default function App() {
               onBuyAuxMachine={handleBuyAuxMachine}
               onMaintainAuxMachine={handleMaintainAuxMachine}
               onBuySparePart={handleBuySparePart}
+              onBuyWarehouseSupply={handleBuyWarehouseSupply}
+              onRequestWarehouseInventoryAudit={handleRequestWarehouseInventoryAudit}
+              onOpenWarehouse={() => {
+                setManagementOpen(false);
+                setSelectedEntity({ kind: 'raw_stock' });
+              }}
               onBuySpecialTool={handleBuySpecialTool}
               onCreateMaintenanceCall={handleCreateMaintenanceCall}
               onAssignTicket={handleAssignTicket}

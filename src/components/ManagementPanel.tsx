@@ -60,6 +60,7 @@ import {
   SparePartId,
   SpecialToolId,
   TrainingCourseId,
+  WarehouseItemId,
 } from '../engine/types';
 import {
   getEmployeeBehaviorLabel,
@@ -131,6 +132,9 @@ interface ManagementPanelProps {
   ) => void;
   onMaintainAuxMachine: (auxId: string) => void;
   onBuySparePart: (partId: SparePartId) => void;
+  onBuyWarehouseSupply: (itemId: WarehouseItemId, packCount?: number) => void;
+  onRequestWarehouseInventoryAudit: () => void;
+  onOpenWarehouse: () => void;
   onBuySpecialTool: (toolId: SpecialToolId) => void;
   onCreateMaintenanceCall: (params: {
     machineId?: MachineId;
@@ -200,6 +204,9 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
   onBuyAuxMachine,
   onMaintainAuxMachine,
   onBuySparePart,
+  onBuyWarehouseSupply,
+  onRequestWarehouseInventoryAudit,
+  onOpenWarehouse,
   onBuySpecialTool,
   onCreateMaintenanceCall,
   onAssignTicket,
@@ -1848,17 +1855,39 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   data-testid="spare-parts-warehouse"
                   className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-[#eef3f8]">
-                      Almoxarifado de Peças
-                    </h3>
-                    <span className="text-[11px] text-[#94a6ba]">
-                      Reposição imediata na bancada técnica
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#eef3f8]">
+                        Almoxarifado de Peças
+                      </h3>
+                      <span className="text-[11px] text-[#94a6ba]">
+                        Pedidos entram em trânsito e passam por recebimento e conferência
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={onRequestWarehouseInventoryAudit}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[#1b2938] hover:bg-[#24364a] border border-[#94a3b8]/20 text-[11px] font-semibold text-[#cbd5e1] cursor-pointer"
+                      >
+                        Inventário físico
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenWarehouse}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[#1d393d] hover:bg-[#274d52] border border-[#2dd4bf]/35 text-[11px] font-bold text-[#ccfbf1] cursor-pointer"
+                      >
+                        Abrir Almoxarifado
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {SPARE_PARTS_CATALOG.map((part) => {
-                      const stockQty = management.spareParts[part.id] ?? 0;
+                      const whItem = management.warehouse?.items[part.id];
+                      const stockQty = whItem?.available ?? (management.spareParts[part.id] ?? 0);
+                      const inTransit = whItem?.inTransit ?? 0;
+                      const inspecting = whItem?.inspecting ?? 0;
+                      const reserved = whItem?.reserved ?? 0;
                       const lowStock = stockQty <= 1;
                       return (
                         <div
@@ -1867,7 +1896,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                           className="rounded-md border border-[#94a3b8]/14 bg-[#101722] p-2.5 flex items-center justify-between gap-2"
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-xs font-semibold text-[#e6edf5] truncate">
                                 {part.name}
                               </span>
@@ -1878,8 +1907,18 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                     : 'bg-[#1a2938] text-[#70d4a6]'
                                 }`}
                               >
-                                {stockQty} un.
+                                {stockQty} disp.
                               </span>
+                              {reserved > 0 && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#18293a] text-[#7dd3fc]">
+                                  {reserved} res.
+                                </span>
+                              )}
+                              {inTransit + inspecting > 0 && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#2d2415] text-[#fde68a]">
+                                  {inTransit + inspecting} chegando
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-[#8fa1b5] truncate">
                               {part.description}
@@ -1888,11 +1927,11 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                           <button
                             type="button"
                             data-testid={`buy-part-${part.id}`}
-                            disabled={management.cash < part.unitCost}
+                            disabled={management.cash < part.unitCost * part.packQty}
                             onClick={() => onBuySparePart(part.id)}
                             className="shrink-0 min-h-[40px] px-2.5 rounded-lg bg-[#29394d] hover:bg-[#364b65] disabled:opacity-35 text-[#f3f6fa] text-[11px] font-bold cursor-pointer"
                           >
-                            +{part.packQty} · {money(part.unitCost)}
+                            +{part.packQty} · {money(part.unitCost * part.packQty)}
                           </button>
                         </div>
                       );
@@ -2751,13 +2790,22 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                 data-testid="physical-logistics-overview"
                 className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2"
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-[#eef3f8]">Empilhadeira e estoque físico</span>
-                  <span className="text-[11px] font-mono text-[#4ab2d4]">
-                    {management.forklift?.operatorName
-                      ? `Conduzida por ${management.forklift.operatorName}`
-                      : 'Disponível no corredor'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-mono text-[#4ab2d4]">
+                      {management.forklift?.operatorName
+                        ? `Conduzida por ${management.forklift.operatorName}`
+                        : 'Disponível no corredor'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenWarehouse}
+                      className="min-h-[30px] px-2.5 rounded bg-[#1d393d] hover:bg-[#274d52] border border-[#2dd4bf]/35 text-[10px] font-bold text-[#ccfbf1] cursor-pointer"
+                    >
+                      Ver Almoxarifado
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                   <div className="rounded bg-[#101722] px-2 py-1.5">
@@ -2797,6 +2845,44 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                     </div>
                   </div>
                 </div>
+                {management.warehouse && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-[#101722] px-2.5 py-2 text-[10px]">
+                    <div className="flex flex-wrap gap-x-3 text-[#cbd5e1] font-mono">
+                      <span>
+                        Caixas papelão: {Math.round(management.warehouse.items.packaging_box.physical)}
+                      </span>
+                      <span>
+                        Fita: {Math.round(management.warehouse.items.tape_roll.physical)}
+                      </span>
+                      <span>
+                        Remessas chegando:{' '}
+                        {
+                          management.warehouse.inboundOrders.filter(
+                            (o) => o.status !== 'stored' && o.status !== 'rejected'
+                          ).length
+                        }
+                      </span>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        disabled={management.cash < 192}
+                        onClick={() => onBuyWarehouseSupply('packaging_box', 1)}
+                        className="min-h-[28px] px-2 rounded bg-[#29394d] hover:bg-[#364b65] disabled:opacity-35 text-[#f3f6fa] font-bold cursor-pointer"
+                      >
+                        +60 caixas
+                      </button>
+                      <button
+                        type="button"
+                        disabled={management.cash < 880}
+                        onClick={() => onBuyWarehouseSupply('raw_material', 1)}
+                        className="min-h-[28px] px-2 rounded bg-[#29394d] hover:bg-[#364b65] disabled:opacity-35 text-[#f3f6fa] font-bold cursor-pointer"
+                      >
+                        +40 MP
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {(() => {
                   const openTasks = (management.logisticsTasks ?? []).filter(
                     (t) => t.status !== 'completed' && t.status !== 'cancelled'

@@ -1,5 +1,9 @@
 import { isEmployeeAvailableForDuty, resolveEmployeeCapability } from './employeeEngine';
 import {
+  appendWarehouseHistory,
+  syncWarehouseMirrors,
+} from './warehouseSystem';
+import {
   EmployeeState,
   ForkliftState,
   LogisticsMaterialKind,
@@ -397,37 +401,63 @@ export function generateDemandLogisticsTasks(
   }
 
   // 3. Almoxarifado geral -> Linha de produção (Prensa P-01)
-  if (
-    z.lineInputRaw < 24 &&
-    z.warehouseRaw >= 1 &&
-    !hasOpenTaskForRoute(state, 'general_warehouse', 'production_line', 'raw_material')
-  ) {
-    const needed = Math.min(Math.ceil(36 - z.lineInputRaw), Math.ceil(z.warehouseRaw), 26);
-    if (needed >= 1) {
+  if (z.lineInputRaw < 18 && z.warehouseRaw >= 1) {
+    const needed = Math.min(Math.ceil(44 - z.lineInputRaw), Math.ceil(z.warehouseRaw), 26);
+    const desiredPriority: LogisticsTaskPriority = z.lineInputRaw <= 10 ? 'urgent' : 'high';
+    const existingQueued = state.logisticsTasks.find(
+      (t) =>
+        t.status === 'queued' &&
+        t.origin === 'general_warehouse' &&
+        t.destination === 'production_line' &&
+        t.material === 'raw_material'
+    );
+    if (existingQueued) {
+      if (priorityRank(desiredPriority) > priorityRank(existingQueued.priority)) {
+        existingQueued.priority = desiredPriority;
+      }
+      existingQueued.quantity = Math.max(existingQueued.quantity, needed);
+    } else if (
+      needed >= 1 &&
+      !hasOpenTaskForRoute(state, 'general_warehouse', 'production_line', 'raw_material')
+    ) {
       createLogisticsTask(state, {
         origin: 'general_warehouse',
         destination: 'production_line',
         material: 'raw_material',
         quantity: needed,
-        priority: z.lineInputRaw <= 10 ? 'urgent' : 'high',
+        priority: desiredPriority,
         absNow,
       });
     }
   }
 
   // 4. Saída da embalagem -> Expedição
-  if (
-    z.packagingOutputBoxes >= 4 &&
-    !hasOpenTaskForRoute(state, 'production_output', 'expedition', 'finished_goods')
-  ) {
-    createLogisticsTask(state, {
-      origin: 'production_output',
-      destination: 'expedition',
-      material: 'finished_goods',
-      quantity: Math.min(Math.floor(z.packagingOutputBoxes), 20),
-      priority: z.packagingOutputBoxes >= 14 ? 'urgent' : z.packagingOutputBoxes >= 9 ? 'high' : 'normal',
-      absNow,
-    });
+  if (z.packagingOutputBoxes >= 4) {
+    const desiredQty = Math.min(Math.floor(z.packagingOutputBoxes), 20);
+    const desiredPriority: LogisticsTaskPriority =
+      z.packagingOutputBoxes >= 14 ? 'urgent' : z.packagingOutputBoxes >= 9 ? 'high' : 'normal';
+    const existingQueued = state.logisticsTasks.find(
+      (t) =>
+        t.status === 'queued' &&
+        t.origin === 'production_output' &&
+        t.destination === 'expedition' &&
+        t.material === 'finished_goods'
+    );
+    if (existingQueued) {
+      if (priorityRank(desiredPriority) > priorityRank(existingQueued.priority)) {
+        existingQueued.priority = desiredPriority;
+      }
+      existingQueued.quantity = Math.max(existingQueued.quantity, desiredQty);
+    } else if (!hasOpenTaskForRoute(state, 'production_output', 'expedition', 'finished_goods')) {
+      createLogisticsTask(state, {
+        origin: 'production_output',
+        destination: 'expedition',
+        material: 'finished_goods',
+        quantity: desiredQty,
+        priority: desiredPriority,
+        absNow,
+      });
+    }
   }
 
   // 5. Pulmão intermediário cheio -> Almoxarifado geral
@@ -497,14 +527,15 @@ export function pickLogisticsCarrier(
 
   const forkliftFree = state.forklift.available && !state.forklift.activeTaskId;
 
-  // 1) Preferir operadores sem máquina fixa (equipe de apoio/logística do próprio cargo Operador)
+  // 1) Preferir operadores sem máquina fixa (equipe de apoio/logística do próprio cargo Operador).
+  // Só interrompe um operador fixo de máquina se a tarefa for urgente/alta ou priorizada pelo supervisor.
   const unassigned = candidates.filter((emp) => emp.assignedMachineId === null);
   const pool =
     unassigned.length > 0
       ? unassigned
       : task.priority === 'urgent' || task.priority === 'high' || task.prioritizedBySupervisor
         ? candidates
-        : candidates.filter((emp) => emp.assignedMachineId === 'packaging' || emp.assignedMachineId === 'press');
+        : [];
 
   if (pool.length === 0) return null;
 
@@ -532,20 +563,31 @@ export function pickLogisticsCarrier(
   return best ? { employee: best.emp, mode: best.mode } : null;
 }
 
+export function resetForkliftToIdle(state: ManagementState): void {
+  state.forklift.available = true;
+  state.forklift.operatorEmployeeId = null;
+  state.forklift.operatorName = null;
+  state.forklift.activeTaskId = null;
+  state.forklift.carryingMaterial = null;
+  state.forklift.carryingQuantity = 0;
+  state.forklift.carryingProductId = undefined;
+  state.forklift.phase = 'idle';
+  state.forklift.targetX = state.forklift.x;
+  state.forklift.targetY = state.forklift.y;
+  state.forklift.forkZ = 0.08;
+}
+
 export function releaseEmployeeFromLogistics(
   state: ManagementState,
   employee: EmployeeState
 ): void {
-  if (state.forklift.operatorEmployeeId === employee.id) {
-    state.forklift.available = true;
-    state.forklift.operatorEmployeeId = null;
-    state.forklift.operatorName = null;
-    state.forklift.activeTaskId = null;
-    state.forklift.carryingMaterial = null;
-    state.forklift.carryingQuantity = 0;
-    state.forklift.phase = 'returning_park';
-    state.forklift.targetX = state.forklift.parkX;
-    state.forklift.targetY = state.forklift.parkY;
+  if (
+    state.forklift.operatorEmployeeId === employee.id ||
+    (employee.activeLogisticsTaskId &&
+      state.forklift.activeTaskId === employee.activeLogisticsTaskId)
+  ) {
+    // Operador estaciona e desce no ponto atual; empilhadeira nunca anda sozinha sem operador.
+    resetForkliftToIdle(state);
   }
   employee.activeLogisticsTaskId = null;
   employee.logisticsActionLabel = null;
@@ -555,11 +597,48 @@ export function releaseEmployeeFromLogistics(
   employee.logisticsTargetY = undefined;
 }
 
+/**
+ * Interrompe com segurança uma tarefa de logística em andamento:
+ * devolve carga carregada à origem sem perda de estoque, libera a empilhadeira mesmo
+ * se o funcionário já tiver sido desligado, e retorna a tarefa à fila.
+ */
+export function abortLogisticsTaskAndReturnCargo(
+  state: ManagementState,
+  task: LogisticsTask,
+  employee?: EmployeeState | null
+): void {
+  if (task.loadedQuantity > 0) {
+    adjustZoneStock(state.logisticsZones, task.origin, task.material, task.loadedQuantity);
+    task.loadedQuantity = 0;
+  }
+  if (
+    state.forklift.activeTaskId === task.id ||
+    (employee && state.forklift.operatorEmployeeId === employee.id)
+  ) {
+    resetForkliftToIdle(state);
+  }
+  if (employee) {
+    employee.activeLogisticsTaskId = null;
+    employee.logisticsActionLabel = null;
+    employee.carryingMaterial = null;
+    employee.carryingQuantity = 0;
+    employee.logisticsTargetX = undefined;
+    employee.logisticsTargetY = undefined;
+  }
+  task.assignedEmployeeId = null;
+  task.assignedEmployeeName = undefined;
+  if (task.status !== 'completed' && task.status !== 'cancelled') {
+    task.status = 'queued';
+  }
+  task.stageElapsedMin = 0;
+}
+
 export function assignLogisticsTaskToCarrier(
   state: ManagementState,
   task: LogisticsTask,
   carrier: { employee: EmployeeState; mode: LogisticsTransportMode },
-  absNow: number
+  absNow: number,
+  workerCoordsByLinkedId?: Partial<Record<string, { x: number; y: number }>>
 ): void {
   const { employee, mode } = carrier;
   const profile = computeCarrierProfile(employee, mode);
@@ -568,30 +647,51 @@ export function assignLogisticsTaskToCarrier(
   task.mode = mode;
   task.assignedEmployeeId = employee.id;
   task.assignedEmployeeName = employee.name;
-  task.quantity = Math.max(1, Math.min(task.quantity, profile.capacity));
-  task.status = 'moving_to_origin';
   task.startedAtMin = absNow;
   task.stageElapsedMin = 0;
   task.stageDurationMin = profile.loadDurationMin;
 
   employee.activeLogisticsTaskId = task.id;
-  employee.logisticsTargetX = originCoords.x;
-  employee.logisticsTargetY = originCoords.y;
-  employee.logisticsActionLabel =
-    mode === 'forklift'
-      ? `Empilhadeira indo para ${getZoneLabel(task.origin)}`
-      : `Indo buscar ${getMaterialLabel(task.material)} em ${getZoneLabel(task.origin)}`;
 
   if (mode === 'forklift') {
+    const linked = employee.linkedWorkerId ? workerCoordsByLinkedId?.[employee.linkedWorkerId] : undefined;
+    const empX = linked?.x ?? employee.worldX ?? state.forklift.x;
+    const empY = linked?.y ?? employee.worldY ?? state.forklift.y;
+    employee.worldX = empX;
+    employee.worldY = empY;
+
     state.forklift.available = false;
     state.forklift.operatorEmployeeId = employee.id;
     state.forklift.operatorName = employee.name;
     state.forklift.activeTaskId = task.id;
-    state.forklift.phase = 'to_origin';
-    state.forklift.targetX = originCoords.x;
-    state.forklift.targetY = originCoords.y;
-    employee.worldX = state.forklift.x;
-    employee.worldY = state.forklift.y;
+
+    const distToForklift = Math.hypot(state.forklift.x - empX, state.forklift.y - empY);
+    if (distToForklift <= 0.45) {
+      // Já está junto à empilhadeira: embarca imediatamente sem teleporte
+      task.status = 'moving_to_origin';
+      state.forklift.phase = 'to_origin';
+      state.forklift.targetX = originCoords.x;
+      state.forklift.targetY = originCoords.y;
+      employee.worldX = state.forklift.x;
+      employee.worldY = state.forklift.y;
+      employee.logisticsTargetX = originCoords.x;
+      employee.logisticsTargetY = originCoords.y;
+      employee.logisticsActionLabel = `Empilhadeira indo para ${getZoneLabel(task.origin)}`;
+    } else {
+      // Caminha fisicamente até a empilhadeira estacionada antes de assumir a direção
+      task.status = 'assigned';
+      state.forklift.phase = 'boarding';
+      state.forklift.targetX = state.forklift.x;
+      state.forklift.targetY = state.forklift.y;
+      employee.logisticsTargetX = state.forklift.x;
+      employee.logisticsTargetY = state.forklift.y;
+      employee.logisticsActionLabel = 'Indo até a empilhadeira';
+    }
+  } else {
+    task.status = 'moving_to_origin';
+    employee.logisticsTargetX = originCoords.x;
+    employee.logisticsTargetY = originCoords.y;
+    employee.logisticsActionLabel = `Indo buscar ${getMaterialLabel(task.material)} em ${getZoneLabel(task.origin)}`;
   }
 }
 
@@ -610,7 +710,8 @@ export function prioritizeLogisticsBySupervisor(
   if (!urgentCandidate) {
     const activeBottleneck = state.logisticsTasks.find(
       (t) =>
-        (t.status === 'moving_to_origin' ||
+        (t.status === 'assigned' ||
+          t.status === 'moving_to_origin' ||
           t.status === 'loading' ||
           t.status === 'transporting' ||
           t.status === 'unloading') &&
@@ -694,12 +795,13 @@ export function stepPhysicalLogistics(
     }
     const carrier = pickLogisticsCarrier(state, task, absNow);
     if (!carrier) continue;
-    assignLogisticsTaskToCarrier(state, task, carrier, absNow);
+    assignLogisticsTaskToCarrier(state, task, carrier, absNow, workerCoordsByLinkedId);
   }
 
   // 2) Avançar tarefas em andamento
   const activeTasks = state.logisticsTasks.filter(
     (t) =>
+      t.status === 'assigned' ||
       t.status === 'moving_to_origin' ||
       t.status === 'loading' ||
       t.status === 'transporting' ||
@@ -716,16 +818,8 @@ export function stepPhysicalLogistics(
       (emp.breakBehavior ?? 'working') !== 'working';
 
     if (unavailable) {
-      // Se já carregou material e abandonou, devolve à origem para evitar sumiço
-      if (task.loadedQuantity > 0) {
-        adjustZoneStock(state.logisticsZones, task.origin, task.material, task.loadedQuantity);
-        task.loadedQuantity = 0;
-      }
-      if (emp) releaseEmployeeFromLogistics(state, emp);
-      task.assignedEmployeeId = null;
-      task.assignedEmployeeName = undefined;
-      task.status = 'queued';
-      task.stageElapsedMin = 0;
+      // Devolve material à origem sem sumiço, libera empilhadeira mesmo se !emp e devolve tarefa à fila
+      abortLogisticsTaskAndReturnCargo(state, task, emp);
       continue;
     }
 
@@ -738,7 +832,33 @@ export function stepPhysicalLogistics(
       emp.condition.discomfort = Math.min(100, emp.condition.discomfort + dt * 0.12);
     }
 
-    if (task.status === 'moving_to_origin') {
+    if (task.status === 'assigned') {
+      // Operador caminha fisicamente até a empilhadeira antes de embarcar
+      const linked = emp.linkedWorkerId ? workerCoordsByLinkedId?.[emp.linkedWorkerId] : undefined;
+      const curX = linked?.x ?? emp.worldX ?? state.forklift.x;
+      const curY = linked?.y ?? emp.worldY ?? state.forklift.y;
+      const moved = movePointToward(curX, curY, state.forklift.x, state.forklift.y, 1.95 * dt);
+      emp.worldX = moved.x;
+      emp.worldY = moved.y;
+      if (Math.hypot(moved.dx, moved.dy) > 0.01) {
+        emp.facingAngle = Math.atan2(moved.dy, moved.dx);
+        emp.walkCycle = ((emp.walkCycle ?? 0) + 1.95 * dt * 3.8) % (Math.PI * 20);
+      }
+      emp.logisticsTargetX = state.forklift.x;
+      emp.logisticsTargetY = state.forklift.y;
+      state.forklift.phase = 'boarding';
+      if (moved.arrived) {
+        task.status = 'moving_to_origin';
+        state.forklift.phase = 'to_origin';
+        state.forklift.targetX = originCoords.x;
+        state.forklift.targetY = originCoords.y;
+        emp.worldX = state.forklift.x;
+        emp.worldY = state.forklift.y;
+        emp.logisticsTargetX = originCoords.x;
+        emp.logisticsTargetY = originCoords.y;
+        emp.logisticsActionLabel = `Empilhadeira indo para ${getZoneLabel(task.origin)}`;
+      }
+    } else if (task.status === 'moving_to_origin') {
       if (task.mode === 'forklift') {
         const moved = movePointToward(
           state.forklift.x,
@@ -769,6 +889,10 @@ export function stepPhysicalLogistics(
         const moved = movePointToward(curX, curY, originCoords.x, originCoords.y, profile.moveSpeed * dt);
         emp.worldX = moved.x;
         emp.worldY = moved.y;
+        if (Math.hypot(moved.dx, moved.dy) > 0.01) {
+          emp.facingAngle = Math.atan2(moved.dy, moved.dx);
+          emp.walkCycle = ((emp.walkCycle ?? 0) + profile.moveSpeed * dt * 3.8) % (Math.PI * 20);
+        }
         emp.logisticsTargetX = originCoords.x;
         emp.logisticsTargetY = originCoords.y;
         if (moved.arrived) {
@@ -787,7 +911,7 @@ export function stepPhysicalLogistics(
       }
       if (task.stageElapsedMin >= task.stageDurationMin) {
         const avail = getAvailableInZone(state.logisticsZones, task.origin, task.material);
-        const take = Math.min(task.quantity, Math.floor(avail + 0.0001));
+        const take = Math.min(task.quantity, profile.capacity, Math.floor(avail + 0.0001));
         if (take <= 0) {
           task.status = 'cancelled';
           task.completedAtMin = absNow;
@@ -849,6 +973,10 @@ export function stepPhysicalLogistics(
         const moved = movePointToward(curX, curY, destCoords.x, destCoords.y, profile.moveSpeed * dt);
         emp.worldX = moved.x;
         emp.worldY = moved.y;
+        if (Math.hypot(moved.dx, moved.dy) > 0.01) {
+          emp.facingAngle = Math.atan2(moved.dy, moved.dx);
+          emp.walkCycle = ((emp.walkCycle ?? 0) + profile.moveSpeed * dt * 3.8) % (Math.PI * 20);
+        }
         emp.logisticsTargetX = destCoords.x;
         emp.logisticsTargetY = destCoords.y;
         if (moved.arrived) {
@@ -867,12 +995,13 @@ export function stepPhysicalLogistics(
       }
       if (task.stageElapsedMin >= task.stageDurationMin) {
         // Entrega física real no destino
-        adjustZoneStock(state.logisticsZones, task.destination, task.material, task.loadedQuantity);
+        const delivered = task.loadedQuantity;
+        adjustZoneStock(state.logisticsZones, task.destination, task.material, delivered);
         if (task.destination === 'truck' && state.trip.active && state.trip.phase === 'loading') {
-          state.trip.loadedBoxes = (state.trip.loadedBoxes ?? 0) + task.loadedQuantity;
+          state.trip.loadedBoxes = (state.trip.loadedBoxes ?? 0) + delivered;
           const prod: ProductId = task.productId ?? state.currentProduct;
           state.trip.loadedByProduct = state.trip.loadedByProduct ?? {};
-          state.trip.loadedByProduct[prod] = (state.trip.loadedByProduct[prod] ?? 0) + task.loadedQuantity;
+          state.trip.loadedByProduct[prod] = (state.trip.loadedByProduct[prod] ?? 0) + delivered;
         }
         task.status = 'completed';
         task.completedAtMin = absNow;
@@ -883,37 +1012,67 @@ export function stepPhysicalLogistics(
           emit({
             timeMin: elapsedMin,
             category: 'logistics',
-            title: `Carga embarcada no caminhão (${task.loadedQuantity} un.)`,
-            description: `${emp.name} carregou ${task.loadedQuantity} caixas no caminhão ${task.mode === 'forklift' ? 'com a empilhadeira' : 'manualmente'}.`,
+            title: `Carga embarcada no caminhão (${delivered} un.)`,
+            description: `${emp.name} carregou ${delivered} caixas no caminhão ${task.mode === 'forklift' ? 'com a empilhadeira' : 'manualmente'}.`,
           });
         } else if (task.origin === 'receiving_dock' && task.destination === 'general_warehouse') {
+          syncWarehouseMirrors(state);
+          appendWarehouseHistory(state, elapsedMin, {
+            type: 'armazenamento',
+            responsibleId: emp.id,
+            responsibleName: emp.name,
+            itemId: 'raw_material',
+            quantity: delivered,
+            origin: 'Doca de recebimento',
+            destination: 'Pallets de matéria-prima (Almoxarifado)',
+            note: `${emp.name} (${task.mode === 'forklift' ? 'empilhadeira' : 'manual'}) armazenou ${delivered} un. no almoxarifado.`,
+          });
           emit({
             timeMin: elapsedMin,
             category: 'logistics',
-            title: `Descarga levada ao almoxarifado (${task.loadedQuantity} un.)`,
+            title: `Descarga levada ao almoxarifado (${delivered} un.)`,
             description: `${emp.name} transportou matéria-prima da doca para o almoxarifado geral.`,
+          });
+        } else if (task.origin === 'general_warehouse' && task.destination === 'production_line') {
+          syncWarehouseMirrors(state);
+          appendWarehouseHistory(state, elapsedMin, {
+            type: 'retirada',
+            responsibleId: emp.id,
+            responsibleName: emp.name,
+            itemId: 'raw_material',
+            quantity: delivered,
+            origin: 'Almoxarifado geral',
+            destination: 'Entrada da linha (P-01)',
+            note: `${emp.name} (${task.mode === 'forklift' ? 'empilhadeira' : 'manual'}) abasteceu a linha com ${delivered} un.`,
           });
         }
       }
     }
   }
 
-  // 3) Empilhadeira ociosa retorna suavemente para a baia de estacionamento
-  if (state.forklift.available && state.forklift.phase === 'returning_park') {
-    const moved = movePointToward(
-      state.forklift.x,
-      state.forklift.y,
-      state.forklift.parkX,
-      state.forklift.parkY,
-      2.2 * dt
+  // 3) Invariante de segurança: empilhadeira nunca fica travada sem tarefa ativa nem se move sem operador
+  if (!state.forklift.available) {
+    const activeForkliftTask = state.logisticsTasks.find(
+      (t) =>
+        t.id === state.forklift.activeTaskId &&
+        (t.status === 'assigned' ||
+          t.status === 'moving_to_origin' ||
+          t.status === 'loading' ||
+          t.status === 'transporting' ||
+          t.status === 'unloading')
     );
-    state.forklift.x = moved.x;
-    state.forklift.y = moved.y;
-    if (Math.abs(moved.dx) > 0.01) state.forklift.dirX = moved.dx >= 0 ? 1 : -1;
-    state.forklift.forkZ = 0.1;
-    if (moved.arrived) {
-      state.forklift.phase = 'idle';
-      state.forklift.dirX = 1;
+    const activeDriver = state.forklift.operatorEmployeeId
+      ? state.employees.find((e) => e.id === state.forklift.operatorEmployeeId && e.active)
+      : null;
+    if (!activeForkliftTask || !activeDriver) {
+      resetForkliftToIdle(state);
     }
+  } else if (state.forklift.phase !== 'idle') {
+    state.forklift.phase = 'idle';
+    state.forklift.operatorEmployeeId = null;
+    state.forklift.operatorName = null;
+    state.forklift.carryingMaterial = null;
+    state.forklift.carryingQuantity = 0;
   }
 }
+

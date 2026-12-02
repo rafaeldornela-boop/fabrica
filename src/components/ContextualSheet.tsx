@@ -49,6 +49,10 @@ import {
   QA_OUTCOME_LABELS,
 } from '../engine/qualitySystem';
 import {
+  WAREHOUSE_CATALOG,
+  WAREHOUSE_ZONE_LABELS,
+} from '../engine/warehouseSystem';
+import {
   AuxMachineType,
   EmployeeBehavior,
   EmployeeRole,
@@ -61,6 +65,11 @@ import {
   SparePartId,
   SpecialToolId,
   TrainingCourseId,
+  WarehouseHistoryType,
+  WarehouseInboundStatus,
+  WarehouseItemId,
+  WarehouseRequestPriority,
+  WarehouseRequestStatus,
   WorkerBehavior,
   WorkerId,
 } from '../engine/types';
@@ -135,6 +144,16 @@ interface ContextualSheetProps {
   ) => void;
   onMaintainAuxMachine: (auxId: string) => void;
   onBuySparePart: (partId: SparePartId) => void;
+  onBuyWarehouseSupply: (itemId: WarehouseItemId, packCount?: number) => void;
+  onRequestWarehouseInventoryAudit: () => void;
+  onResolveWarehouseAlert: (
+    alertId: string,
+    action: 'order_replacement' | 'reconcile_ledger' | 'quarantine_damaged' | 'acknowledge'
+  ) => void;
+  onReprioritizeWarehouseRequest: (
+    requestId: string,
+    priority: WarehouseRequestPriority
+  ) => void;
   onBuySpecialTool: (toolId: SpecialToolId) => void;
   onCreateMaintenanceCall: (params: {
     machineId?: MachineId;
@@ -268,6 +287,10 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onBuyAuxMachine,
   onMaintainAuxMachine,
   onBuySparePart,
+  onBuyWarehouseSupply,
+  onRequestWarehouseInventoryAudit,
+  onResolveWarehouseAlert,
+  onReprioritizeWarehouseRequest,
   onBuySpecialTool,
   onCreateMaintenanceCall,
   onAssignTicket,
@@ -336,7 +359,10 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
       aria-label="Painel contextual"
       data-testid="contextual-sheet"
       data-entity-kind={entity.kind}
-      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[432px] bg-[#121823]/97 border-t md:border border-[#94a3b8]/22 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(0,0,0,0.52)] flex flex-col max-h-[72vh] md:max-h-[84vh] overflow-x-hidden"
+      data-expanded={expandedDetails ? 'true' : 'false'}
+      className={`fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[432px] bg-[#121823]/97 border-t md:border border-[#94a3b8]/22 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(0,0,0,0.52)] flex flex-col overflow-x-hidden ${
+        expandedDetails ? 'max-h-[78vh] md:max-h-[85vh]' : 'max-h-[58vh] md:max-h-[82vh]'
+      }`}
     >
       {/* Alça visual de bottom sheet */}
       <div className="pt-2 pb-1 flex justify-center md:hidden shrink-0" aria-hidden="true">
@@ -393,6 +419,8 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
         <EmployeeSheetBody
           employeeId={resolvedEmployeeId}
           snapshot={snapshot}
+          expandedDetails={expandedDetails}
+          onToggleDetails={() => setExpandedDetails((v) => !v)}
           onCallEmployeeBack={onCallEmployeeBack}
           onAskSupervisorCallEmployeeBack={onAskSupervisorCallEmployeeBack}
           onGrantEmployeeBreak={onGrantEmployeeBreak}
@@ -418,6 +446,7 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           onResolveSupervisorAdvisory={onResolveSupervisorAdvisory}
           onResolveQAInspection={onResolveQAInspection}
           onInspectMachine={(mId) => onSelectEntity({ kind: 'machine', machineId: mId })}
+          onOpenWarehouse={() => onSelectEntity({ kind: 'raw_stock' })}
           onOpenHR={() => onOpenManagement('people')}
           onOpenMaintenancePanel={() => onOpenManagement('maintenance')}
           onClose={onClose}
@@ -427,6 +456,15 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
       {entity.kind === 'raw_stock' && (
         <RawStockSheetBody
           snapshot={snapshot}
+          expandedDetails={expandedDetails}
+          onToggleDetails={() => setExpandedDetails((v) => !v)}
+          onBuySparePart={onBuySparePart}
+          onBuyWarehouseSupply={onBuyWarehouseSupply}
+          onRequestWarehouseInventoryAudit={onRequestWarehouseInventoryAudit}
+          onResolveWarehouseAlert={onResolveWarehouseAlert}
+          onReprioritizeWarehouseRequest={onReprioritizeWarehouseRequest}
+          onInspectEmployee={(empId) => onSelectEntity({ kind: 'employee', employeeId: empId })}
+          onOpenPeople={() => onOpenManagement('people')}
           onOpenContracts={() => onOpenManagement('contracts')}
           onOpenLogistics={() => onOpenManagement('logistics')}
           onClose={onClose}
@@ -457,6 +495,7 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           facilityId={entity.facilityId}
           snapshot={snapshot}
           onResolveFacilityIssue={onResolveFacilityIssue}
+          onOpenWarehouse={() => onSelectEntity({ kind: 'raw_stock' })}
           onOpenStructure={() => onOpenManagement('structure')}
           onOpenProduction={() => onOpenManagement('production')}
           onClose={onClose}
@@ -593,6 +632,7 @@ const MachineSheetBody: React.FC<{
   onClose,
 }) => {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
 
   const activeTicket = snapshot.management.maintenanceTickets.find(
@@ -700,79 +740,53 @@ const MachineSheetBody: React.FC<{
         onClose={onClose}
       />
 
-      {/* RESUMO: Visível de imediato (operador, produção/meta, qualidade, desgaste) */}
+      {/* RESUMO: Visível de imediato (3 dados essenciais + ação contextual + botão Detalhes) */}
       <div className="px-3.5 py-2 border-b border-[#94a3b8]/12 space-y-2 shrink-0">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" data-testid="machine-summary-strip">
+        <div className="grid grid-cols-3 gap-1.5" data-testid="machine-summary-strip">
           <button
             type="button"
             data-testid="machine-operator-link"
             onClick={() => (assignedOp ? onInspectEmployee(assignedOp.id) : onOpenPeople())}
             className="rounded-lg bg-[#182231] hover:bg-[#202d40] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0 text-left transition-colors cursor-pointer"
           >
-            <div className="flex sm:block items-center justify-between gap-1.5 min-w-0">
-              <div className="text-[10px] text-[#8d9cb0] shrink-0">Operador</div>
-              <div className="flex items-center gap-1 sm:mt-0.5 min-w-0">
-                <UserHardhatIcon
-                  className={`w-3.5 h-3.5 shrink-0 ${assignedOp ? 'text-[#4ab2d4]' : 'text-[#f87171]'}`}
-                />
-                <span className="text-xs font-semibold text-[#f3f6fa] truncate">
-                  {operatorName}
-                </span>
-              </div>
+            <div className="text-[10px] text-[#8d9cb0]">Operador</div>
+            <div className="flex items-center gap-1 mt-0.5 min-w-0">
+              <UserHardhatIcon
+                className={`w-3.5 h-3.5 shrink-0 ${assignedOp ? 'text-[#4ab2d4]' : 'text-[#f87171]'}`}
+              />
+              <span className="text-xs font-semibold text-[#f3f6fa] truncate">
+                {operatorName}
+              </span>
             </div>
-            <div className={`text-[10px] truncate mt-0.5 sm:mt-0 ${assignedOp ? workerStatus.tone : 'text-[#eba030]'}`}>
-              {!assignedOp ? 'Designar na equipe' : workerStatus.label}
+            <div className={`text-[10px] truncate ${assignedOp ? workerStatus.tone : 'text-[#eba030]'}`}>
+              {!assignedOp ? 'Sem operador' : workerStatus.label}
             </div>
           </button>
 
           <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
-            <div className="flex sm:block items-baseline justify-between gap-1.5 min-w-0">
-              <div className="text-[10px] text-[#8d9cb0] shrink-0">Produção</div>
-              <div className="text-xs font-mono tabular-nums font-bold text-[#f3f6fa] sm:mt-0.5 truncate">
-                {machine.totalProcessed}/{currentShiftTargetUnits}
-              </div>
+            <div className="text-[10px] text-[#8d9cb0]">Produção</div>
+            <div className="text-xs font-mono tabular-nums font-bold text-[#f3f6fa] mt-0.5 truncate">
+              {machine.totalProcessed}/{currentShiftTargetUnits}
             </div>
-            <div className="text-[10px] font-mono tabular-nums text-[#70d4a6] truncate mt-0.5 sm:mt-0">
+            <div className="text-[10px] font-mono tabular-nums text-[#70d4a6] truncate">
               {machine.actualUnitsPerHour.toFixed(1)}/{machine.targetUnitsPerHour.toFixed(0)} un/h
             </div>
           </div>
 
           <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
-            <div className="flex sm:block items-baseline justify-between gap-1.5 min-w-0">
-              <div className="text-[10px] text-[#8d9cb0] shrink-0">Qualidade</div>
-              <div
-                className={`text-xs sm:text-sm font-mono tabular-nums font-bold sm:mt-0.5 ${
-                  qualityPct >= 90
-                    ? 'text-[#42ba84]'
-                    : qualityPct >= 75
-                      ? 'text-[#eba030]'
-                      : 'text-[#f87171]'
-                }`}
-              >
-                {qualityPct}%
-              </div>
+            <div className="text-[10px] text-[#8d9cb0]">Linha · Qual.</div>
+            <div
+              className={`text-xs font-mono tabular-nums font-bold mt-0.5 truncate ${
+                qualityPct >= 90
+                  ? 'text-[#42ba84]'
+                  : qualityPct >= 75
+                    ? 'text-[#eba030]'
+                    : 'text-[#f87171]'
+              }`}
+            >
+              {machine.defectsGenerated === 0 ? 'Conforme' : `${machine.defectsGenerated} avarias`}
             </div>
-            <div className="text-[10px] font-mono tabular-nums text-[#8d9cb0] truncate mt-0.5 sm:mt-0">
-              {machine.defectsGenerated} avarias
-            </div>
-          </div>
-
-          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
-            <div className="flex sm:block items-baseline justify-between gap-1.5 min-w-0">
-              <div className="text-[10px] text-[#8d9cb0] shrink-0">Desgaste</div>
-              <div
-                className={`text-xs sm:text-sm font-mono tabular-nums font-bold sm:mt-0.5 ${
-                  wearPct >= 55
-                    ? 'text-[#f87171]'
-                    : wearPct >= 28
-                      ? 'text-[#eba030]'
-                      : 'text-[#4ab2d4]'
-                }`}
-              >
-                {wearPct}%
-              </div>
-            </div>
-            <div className="text-[10px] font-mono tabular-nums text-[#8d9cb0] truncate mt-0.5 sm:mt-0">
+            <div className="text-[10px] font-mono tabular-nums text-[#8d9cb0] truncate">
               {machineId === 'press'
                 ? `MP ${queueCount}`
                 : machineId === 'packaging'
@@ -782,73 +796,208 @@ const MachineSheetBody: React.FC<{
           </div>
         </div>
 
-        {/* Navegação de abas compacta (Ver / Manut. / Evolução) */}
-        <div
-          className="grid grid-cols-3 gap-1 bg-[#192230] p-1 rounded-lg border border-[#94a3b8]/16"
-          role="tablist"
-        >
-          <button
-            type="button"
-            role="tab"
-            data-testid="machine-tab-investigate"
-            aria-selected={mode === 'investigate'}
-            onClick={() => onChangeMode('investigate')}
-            className={`min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-              mode === 'investigate'
-                ? 'bg-[#2a3b52] text-[#f8fafc]'
-                : 'text-[#9aa8bb] hover:text-[#e6edf5]'
-            }`}
+        {/* Navegação de abas (somente no modo Detalhes) */}
+        {expandedDetails && (
+          <div
+            className="grid grid-cols-3 gap-1 bg-[#192230] p-1 rounded-lg border border-[#94a3b8]/16"
+            role="tablist"
           >
-            <EyeIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Ver</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="machine-tab-investigate"
+              aria-selected={mode === 'investigate'}
+              onClick={() => onChangeMode('investigate')}
+              className={`min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                mode === 'investigate'
+                  ? 'bg-[#2a3b52] text-[#f8fafc]'
+                  : 'text-[#9aa8bb] hover:text-[#e6edf5]'
+              }`}
+            >
+              <EyeIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Ver</span>
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            data-testid="machine-tab-maintenance"
-            aria-selected={mode === 'maintenance'}
-            onClick={() => onChangeMode('maintenance')}
-            className={`relative min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-              mode === 'maintenance'
-                ? 'bg-[#eba030] text-[#111722]'
-                : 'text-[#9aa8bb] hover:text-[#e6edf5]'
-            }`}
-          >
-            <WrenchIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Manut.</span>
-            {commPenalties.pendingRequiredCount > 0 && (
-              <span
-                className={`px-1.5 py-0.5 rounded-sm font-mono text-[10px] font-bold leading-none ${
-                  mode === 'maintenance'
-                    ? 'bg-[#111722] text-[#eba030]'
-                    : 'bg-[#ef4444] text-white'
-                }`}
-              >
-                {commPenalties.pendingRequiredCount}
-              </span>
-            )}
-          </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="machine-tab-maintenance"
+              aria-selected={mode === 'maintenance'}
+              onClick={() => onChangeMode('maintenance')}
+              className={`relative min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                mode === 'maintenance'
+                  ? 'bg-[#eba030] text-[#111722]'
+                  : 'text-[#9aa8bb] hover:text-[#e6edf5]'
+              }`}
+            >
+              <WrenchIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Manut.</span>
+              {commPenalties.pendingRequiredCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-sm font-mono text-[10px] font-bold leading-none ${
+                    mode === 'maintenance'
+                      ? 'bg-[#111722] text-[#eba030]'
+                      : 'bg-[#ef4444] text-white'
+                  }`}
+                >
+                  {commPenalties.pendingRequiredCount}
+                </span>
+              )}
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            data-testid="machine-tab-evolution"
-            aria-selected={mode === 'evolution'}
-            onClick={() => onChangeMode('evolution')}
-            className={`min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-              mode === 'evolution'
-                ? 'bg-[#4ab2d4] text-[#0c151c]'
-                : 'text-[#9aa8bb] hover:text-[#e6edf5]'
-            }`}
-          >
-            <CogIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Evolução</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              role="tab"
+              data-testid="machine-tab-evolution"
+              aria-selected={mode === 'evolution'}
+              onClick={() => onChangeMode('evolution')}
+              className={`min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                mode === 'evolution'
+                  ? 'bg-[#4ab2d4] text-[#0c151c]'
+                  : 'text-[#9aa8bb] hover:text-[#e6edf5]'
+              }`}
+            >
+              <CogIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Evolução</span>
+            </button>
+          </div>
+        )}
       </div>
 
+      {!expandedDetails ? (
+        <div className="px-3.5 py-3 space-y-2.5 overflow-y-auto industrial-scroll" data-testid="machine-glance-summary">
+          {/* Diagnóstico / situação imediata */}
+          {isSelectedRunning && activeInv ? (
+            <div className="rounded-lg bg-[#182130] border border-[#eba030]/40 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[#fde68a]">{getToolLabel(activeInv.tool)}</span>
+                <span className="font-mono font-bold text-[#eba030]">
+                  {Math.max(0, Math.ceil(activeInv.durationMin - activeInv.elapsedMin))}m
+                </span>
+              </div>
+              <div className="h-1.5 w-full bg-[#0e141d] rounded-xs overflow-hidden">
+                <div
+                  className="h-full bg-[#eba030] origin-left"
+                  style={{
+                    transform: `scaleX(${Math.min(1, activeInv.elapsedMin / activeInv.durationMin)})`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : activeTicket ? (
+            <div className="rounded-lg bg-[#152030] border border-[#4ab2d4]/35 p-2.5 space-y-1">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-[#f3f6fa]">{activeTicket.id} · {getMaintenanceStageLabel(activeTicket.stage)}</span>
+                <span className="text-[11px] text-[#4ab2d4] truncate">{activeMechanic?.name ?? 'Na fila'}</span>
+              </div>
+              <p className="text-[11px] text-[#cfd9e5]">{activeTicket.visibleAction}</p>
+            </div>
+          ) : machine.commissioningStalled ? (
+            <div className="rounded-lg bg-[#272015] border border-[#eba030]/45 p-2.5 space-y-1">
+              <div className="text-xs font-bold text-[#fde68a]">Comissionamento aguardando orientação</div>
+              <p className="text-[11px] text-[#cfd9e5]">
+                {machine.commissioningStallReason ?? 'O operador pausou o ajuste aguardando apoio técnico.'}
+              </p>
+            </div>
+          ) : (findings.observe || findings.inspect || findings.quality) ? (
+            (() => {
+              const latest = findings.inspect ?? findings.quality ?? findings.observe!;
+              return (
+                <div className="rounded-lg bg-[#17202e] border border-[#94a3b8]/18 p-2.5 space-y-1">
+                  <div className="text-xs font-semibold text-[#f3f6fa]">{latest.title}</div>
+                  <p className="text-[11px] text-[#cfd9e5] line-clamp-2">{latest.summary}</p>
+                </div>
+              );
+            })()
+          ) : (
+            <div className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/14 px-3 py-2 text-xs text-[#b5c2d3]">
+              {machine.spontaneousFault
+                ? 'Sinais de funcionamento irregular percebidos na máquina.'
+                : wearPct >= 55
+                  ? 'Equipamento com desgaste visível pelo uso do turno.'
+                  : 'Linha operando normalmente dentro da rotina do setor.'}
+            </div>
+          )}
+
+          {/* 1-2 ações principais + botão Detalhes */}
+          <div className="flex flex-wrap gap-2">
+            {machine.commissioningStalled ? (
+              <button
+                type="button"
+                data-testid="guide-commissioning"
+                onClick={() => onGuideCommissioning(machineId)}
+                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                Orientar ajuste · 3m
+              </button>
+            ) : activeTicket?.stage === 'awaiting_qualification' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeMode('maintenance');
+                  onToggleDetails();
+                }}
+                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                Resolver bloqueio técnico
+              </button>
+            ) : !activeInv ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectTool('observe');
+                  onStartInvestigation(machineId, 'observe');
+                }}
+                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <EyeIcon className="w-4 h-4 shrink-0" />
+                <span>Observar · 6m</span>
+              </button>
+            ) : null}
+
+            {!activeTicket && machine.spontaneousFault && !isStoppedForWork && (
+              <button
+                type="button"
+                onClick={() =>
+                  onCreateMaintenanceCall({
+                    machineId,
+                    priority: 'emergency',
+                    stopMachine: true,
+                  })
+                }
+                className="min-h-[44px] px-3 rounded-lg bg-[#3b2226] hover:bg-[#4e2a30] border border-[#f87171]/40 text-[#fca5a5] text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                Chamar mecânico
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="toggle-sheet-details"
+              onClick={onToggleDetails}
+              className="min-h-[44px] px-3.5 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <span>Detalhes</span>
+              <ChevronDownIcon className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      ) : (
       <div className="flex-1 overflow-y-auto industrial-scroll px-3.5 py-3 space-y-3">
+        <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#94a3b8]/10">
+          <span className="text-[11px] font-semibold text-[#8d9cb0]">
+            Modo detalhado · {machine.lastMaintenanceSummary ?? 'Operação contínua'}
+          </span>
+          <button
+            type="button"
+            data-testid="toggle-sheet-details"
+            onClick={onToggleDetails}
+            className="min-h-[34px] px-2.5 rounded-md bg-[#182231] hover:bg-[#202d40] text-[11px] font-semibold text-[#cbd5e1] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <ChevronUpIcon className="w-3.5 h-3.5" />
+            <span>Resumo</span>
+          </button>
+        </div>
         {mode === 'investigate' && (
           <>
             {/* Barra de 5 ferramentas por ícone (1 linha tátil) */}
@@ -971,10 +1120,10 @@ const MachineSheetBody: React.FC<{
                   <>
                     <button
                       type="button"
-                      onClick={onToggleDetails}
+                      onClick={() => setNotesOpen((v) => !v)}
                       className="min-h-[36px] flex items-center gap-1 text-xs font-medium text-[#9aa8bb] hover:text-[#e6edf5] cursor-pointer"
                     >
-                      {expandedDetails ? (
+                      {notesOpen ? (
                         <>
                           <ChevronUpIcon className="w-3.5 h-3.5" />
                           <span>Ocultar notas ({currentFinding.details.length})</span>
@@ -982,11 +1131,11 @@ const MachineSheetBody: React.FC<{
                       ) : (
                         <>
                           <ChevronDownIcon className="w-3.5 h-3.5" />
-                          <span>Ver detalhes ({currentFinding.details.length})</span>
+                          <span>Ver notas ({currentFinding.details.length})</span>
                         </>
                       )}
                     </button>
-                    {expandedDetails && (
+                    {notesOpen && (
                       <ul className="space-y-1 text-xs leading-relaxed text-[#a8b6c7] pt-0.5">
                         {currentFinding.details.map((line, i) => (
                           <li key={i} className="flex items-start gap-2">
@@ -1647,6 +1796,7 @@ const MachineSheetBody: React.FC<{
           </div>
         )}
       </div>
+      )}
     </>
   );
 };
@@ -1668,6 +1818,10 @@ const AuxMachineSheetBody: React.FC<{
   snapshot,
   onMaintainAuxMachine,
   onBuySparePart,
+  onBuyWarehouseSupply,
+  onRequestWarehouseInventoryAudit,
+  onResolveWarehouseAlert,
+  onReprioritizeWarehouseRequest,
   onBuySpecialTool,
   onApproveWorkaround,
   onOutsourceTicket,
@@ -1838,6 +1992,8 @@ const MACHINE_ASSIGN_OPTIONS: Array<{ id: MachineId; code: string; label: string
 const EmployeeSheetBody: React.FC<{
   employeeId: string;
   snapshot: SimulationSnapshot;
+  expandedDetails: boolean;
+  onToggleDetails: () => void;
   onCallEmployeeBack: (employeeId: string) => void;
   onAskSupervisorCallEmployeeBack: (employeeId: string) => void;
   onGrantEmployeeBreak: (employeeId: string) => void;
@@ -1866,12 +2022,15 @@ const EmployeeSheetBody: React.FC<{
     action: 'rework' | 'scrap' | 'resample' | 'call_supervisor' | 'release'
   ) => void;
   onInspectMachine: (machineId: MachineId) => void;
+  onOpenWarehouse: () => void;
   onOpenHR: () => void;
   onOpenMaintenancePanel: () => void;
   onClose: () => void;
 }> = ({
   employeeId,
   snapshot,
+  expandedDetails,
+  onToggleDetails,
   onCallEmployeeBack,
   onAskSupervisorCallEmployeeBack,
   onGrantEmployeeBreak,
@@ -1890,6 +2049,7 @@ const EmployeeSheetBody: React.FC<{
   onResolveSupervisorAdvisory,
   onResolveQAInspection,
   onInspectMachine,
+  onOpenWarehouse,
   onOpenHR,
   onOpenMaintenancePanel,
   onClose,
@@ -1975,122 +2135,231 @@ const EmployeeSheetBody: React.FC<{
       />
 
       <div className="flex-1 overflow-y-auto industrial-scroll p-3.5 space-y-3" data-testid="employee-screen">
-        {/* 1. IDENTIDADE, FUNÇÃO E HISTÓRICO OBSERVÁVEL (ZERO BARRAS, ZERO %, ZERO TRAÇOS OCULTOS) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
-            <div className="text-[10px] text-[#8d9cb0]">Contratado</div>
-            <div className="text-xs font-semibold text-[#e6edf5] truncate mt-0.5">
-              {hiredRoleDef?.name ?? emp.role}
-            </div>
-          </div>
-          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
-            <div className="text-[10px] text-[#8d9cb0]">Função atual</div>
-            <div className="text-xs font-semibold text-[#4ab2d4] truncate mt-0.5">
-              {roleDef?.name ?? emp.role} · Nv.{emp.promotionLevel + 1}
-            </div>
-          </div>
-          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
-            <div className="text-[10px] text-[#8d9cb0]">Experiência</div>
-            <div className="text-xs font-semibold text-[#70d4a6] truncate mt-0.5">
-              {emp.experienceYears.toFixed(1)} anos
-            </div>
-            <div className="text-[10px] font-mono text-[#8d9cb0]">
-              {emp.certifications.length} curso(s)
-            </div>
-          </div>
-          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
-            <div className="text-[10px] text-[#8d9cb0]">Escala · Conduta</div>
-            <div className="text-xs font-mono font-semibold text-[#f3f6fa] mt-0.5">
-              T{emp.shift} · Adv {recentWarnings}/3
-            </div>
-            <div className="text-[10px] text-[#e7b45e] truncate">
-              {emp.onDayOff ? 'De folga hoje' : money(emp.salaryPerShift) + '/T'}
-            </div>
-          </div>
-        </div>
-
-        {/* 2. COMPORTAMENTO OBSERVADO E CONVERSA */}
-        <div
-          data-testid="employee-dialogue-box"
-          className="rounded-lg bg-[#17202e] border border-[#94a3b8]/18 p-3 space-y-2"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className={`text-xs font-bold ${state.tone}`}>
-              {getEmployeeBehaviorLabel(effectiveBehavior, emp.onDayOff)}
-            </span>
-            <span className="font-mono text-[10px] text-[#8d9cb0]">
-              {assignedMachine ? `Posto ${assignedMachine.code}` : 'Sem posto fixo'}
-            </span>
-          </div>
-
-          {liveBubble && (
-            <div className="rounded-md bg-[#221d14] border border-[#eba030]/40 px-2.5 py-1.5 text-[11px] text-[#fde68a]">
-              Comentou agora: “{liveBubble}”
-            </div>
-          )}
-
-          <p className="rounded-md bg-[#111824] px-2.5 py-2 text-xs leading-relaxed text-[#eef3f8] italic">
-            {dialogue}
-          </p>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              data-testid="talk-employee-btn"
-              onClick={() => onTalkToEmployee(emp.id)}
-              className="min-h-[46px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+        {/* MODO RESUMO: comportamento observado, fala e ações essenciais */}
+        {!expandedDetails && (
+          <div className="space-y-2.5" data-testid="employee-glance-summary">
+            <div
+              data-testid="employee-dialogue-box"
+              className="rounded-lg bg-[#17202e] border border-[#94a3b8]/18 p-3 space-y-2"
             >
-              <ChatWorkerIcon className="w-4 h-4 shrink-0" />
-              <span>Conversar · 2m</span>
-            </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={`text-xs font-bold ${state.tone}`}>
+                  {getEmployeeBehaviorLabel(effectiveBehavior, emp.onDayOff)}
+                </span>
+                <span className="font-mono text-[10px] text-[#8d9cb0]">
+                  {assignedMachine
+                    ? `Posto ${assignedMachine.code}`
+                    : emp.role === 'supervisor' && emp.supervisorState
+                      ? emp.supervisorState.targetLabel
+                      : emp.role === 'quality' && emp.qaState
+                        ? emp.qaState.targetLabel
+                        : emp.role === 'storekeeper' && emp.storekeeperState
+                          ? 'Almoxarifado'
+                          : `T${emp.shift}`}
+                  {recentWarnings > 0 ? ` · Adv ${recentWarnings}/3` : ''}
+                </span>
+              </div>
 
-            {assignedMachine ? (
-              <button
-                type="button"
-                data-testid="employee-open-machine-btn"
-                onClick={() => onInspectMachine(assignedMachine.id)}
-                className="min-h-[46px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <CogIcon className="w-4 h-4 shrink-0" />
-                <span>Ver {assignedMachine.code}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onOpenHR}
-                className="min-h-[46px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold cursor-pointer"
-              >
-                Painel de equipe
-              </button>
-            )}
-          </div>
-        </div>
+              {liveBubble && (
+                <div className="rounded-md bg-[#221d14] border border-[#eba030]/40 px-2.5 py-1.5 text-[11px] text-[#fde68a]">
+                  Comentou agora: “{liveBubble}”
+                </div>
+              )}
 
-        {emp.pendingRequest && (
-          <div className="rounded-lg bg-[#272015] border border-[#eba030]/45 px-3 py-2 flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[#fde68a]">
-              {emp.pendingRequest === 'raise'
-                ? 'Pedindo reajuste salarial'
-                : 'Pedindo folga para descansar'}
-            </span>
-            {emp.pendingRequest === 'raise' && (
-              <button
-                type="button"
-                data-testid="grant-raise-btn"
-                onClick={() => onGrantEmployeeRaise(emp.id)}
-                className="min-h-[40px] px-3 rounded-lg bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-xs font-bold cursor-pointer"
-              >
-                Conceder reajuste
-              </button>
+              <p className="rounded-md bg-[#111824] px-2.5 py-2 text-xs leading-relaxed text-[#eef3f8] italic">
+                {dialogue}
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-testid="talk-employee-btn"
+                  onClick={() => onTalkToEmployee(emp.id)}
+                  className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <ChatWorkerIcon className="w-4 h-4 shrink-0" />
+                  <span>Conversar · 2m</span>
+                </button>
+
+                {assignedMachine && (
+                  <button
+                    type="button"
+                    data-testid="employee-open-machine-btn"
+                    onClick={() => onInspectMachine(assignedMachine.id)}
+                    className="min-h-[44px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <CogIcon className="w-4 h-4 shrink-0" />
+                    <span>{assignedMachine.code}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="toggle-sheet-details"
+                  onClick={onToggleDetails}
+                  className="min-h-[44px] px-3.5 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Detalhes</span>
+                  <ChevronDownIcon className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {emp.pendingRequest && (
+              <div className="rounded-lg bg-[#272015] border border-[#eba030]/45 px-3 py-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#fde68a]">
+                  {emp.pendingRequest === 'raise'
+                    ? 'Pedindo reajuste salarial'
+                    : 'Pedindo folga para descansar'}
+                </span>
+                {emp.pendingRequest === 'raise' && (
+                  <button
+                    type="button"
+                    data-testid="grant-raise-btn"
+                    onClick={() => onGrantEmployeeRaise(emp.id)}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    Conceder reajuste
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
 
-        {/* 2B. OPERAÇÃO DEDICADA DO MECÂNICO (CHAMADO ATIVO, FILA, FERRAMENTAS E HISTÓRICO) */}
-        {emp.role === 'mechanic' && (
-          <div
-            data-testid="mechanic-operations-panel"
-            className="rounded-lg bg-[#152030] border border-[#4ab2d4]/30 p-3 space-y-2.5"
+        {expandedDetails && (
+          <>
+            <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#94a3b8]/10">
+              <span className="text-[11px] font-semibold text-[#8d9cb0]">
+                Ficha completa · {roleDef?.name ?? emp.role}
+              </span>
+              <button
+                type="button"
+                data-testid="toggle-sheet-details"
+                onClick={onToggleDetails}
+                className="min-h-[34px] px-2.5 rounded-md bg-[#182231] hover:bg-[#202d40] text-[11px] font-semibold text-[#cbd5e1] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <ChevronUpIcon className="w-3.5 h-3.5" />
+                <span>Resumo</span>
+              </button>
+            </div>
+
+            {/* 1. IDENTIDADE, FUNÇÃO E HISTÓRICO OBSERVÁVEL (ZERO BARRAS, ZERO %, ZERO TRAÇOS OCULTOS) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
+                <div className="text-[10px] text-[#8d9cb0]">Contratado</div>
+                <div className="text-xs font-semibold text-[#e6edf5] truncate mt-0.5">
+                  {hiredRoleDef?.name ?? emp.role}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
+                <div className="text-[10px] text-[#8d9cb0]">Função atual</div>
+                <div className="text-xs font-semibold text-[#4ab2d4] truncate mt-0.5">
+                  {roleDef?.name ?? emp.role} · Nv.{emp.promotionLevel + 1}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
+                <div className="text-[10px] text-[#8d9cb0]">Experiência</div>
+                <div className="text-xs font-semibold text-[#70d4a6] truncate mt-0.5">
+                  {emp.experienceYears.toFixed(1)} anos
+                </div>
+                <div className="text-[10px] font-mono text-[#8d9cb0]">
+                  {emp.certifications.length} curso(s)
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
+                <div className="text-[10px] text-[#8d9cb0]">Escala · Conduta</div>
+                <div className="text-xs font-mono font-semibold text-[#f3f6fa] mt-0.5">
+                  T{emp.shift} · Adv {recentWarnings}/3
+                </div>
+                <div className="text-[10px] text-[#e7b45e] truncate">
+                  {emp.onDayOff ? 'De folga hoje' : money(emp.salaryPerShift) + '/T'}
+                </div>
+              </div>
+            </div>
+
+            {/* 2. COMPORTAMENTO OBSERVADO E CONVERSA */}
+            <div
+              data-testid="employee-dialogue-box"
+              className="rounded-lg bg-[#17202e] border border-[#94a3b8]/18 p-3 space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={`text-xs font-bold ${state.tone}`}>
+                  {getEmployeeBehaviorLabel(effectiveBehavior, emp.onDayOff)}
+                </span>
+                <span className="font-mono text-[10px] text-[#8d9cb0]">
+                  {assignedMachine ? `Posto ${assignedMachine.code}` : 'Sem posto fixo'}
+                </span>
+              </div>
+
+              {liveBubble && (
+                <div className="rounded-md bg-[#221d14] border border-[#eba030]/40 px-2.5 py-1.5 text-[11px] text-[#fde68a]">
+                  Comentou agora: “{liveBubble}”
+                </div>
+              )}
+
+              <p className="rounded-md bg-[#111824] px-2.5 py-2 text-xs leading-relaxed text-[#eef3f8] italic">
+                {dialogue}
+              </p>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="talk-employee-btn"
+                  onClick={() => onTalkToEmployee(emp.id)}
+                  className="min-h-[46px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ChatWorkerIcon className="w-4 h-4 shrink-0" />
+                  <span>Conversar · 2m</span>
+                </button>
+
+                {assignedMachine ? (
+                  <button
+                    type="button"
+                    data-testid="employee-open-machine-btn"
+                    onClick={() => onInspectMachine(assignedMachine.id)}
+                    className="min-h-[46px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <CogIcon className="w-4 h-4 shrink-0" />
+                    <span>Ver {assignedMachine.code}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenHR}
+                    className="min-h-[46px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold cursor-pointer"
+                  >
+                    Painel de equipe
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {emp.pendingRequest && (
+              <div className="rounded-lg bg-[#272015] border border-[#eba030]/45 px-3 py-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#fde68a]">
+                  {emp.pendingRequest === 'raise'
+                    ? 'Pedindo reajuste salarial'
+                    : 'Pedindo folga para descansar'}
+                </span>
+                {emp.pendingRequest === 'raise' && (
+                  <button
+                    type="button"
+                    data-testid="grant-raise-btn"
+                    onClick={() => onGrantEmployeeRaise(emp.id)}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-xs font-bold cursor-pointer"
+                  >
+                    Conceder reajuste
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* 2B. OPERAÇÃO DEDICADA DO MECÂNICO (CHAMADO ATIVO, FILA, FERRAMENTAS E HISTÓRICO) */}
+            {emp.role === 'mechanic' && (
+              <div
+                data-testid="mechanic-operations-panel"
+                className="rounded-lg bg-[#152030] border border-[#4ab2d4]/30 p-3 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-[#f3f6fa] flex items-center gap-1.5">
@@ -2699,6 +2968,190 @@ const EmployeeSheetBody: React.FC<{
           </div>
         )}
 
+        {/* 2F. ROTINA FÍSICA DO ALMOXARIFE NO ALMOXARIFADO */}
+        {emp.role === 'storekeeper' && (
+          <div
+            data-testid="storekeeper-operations-panel"
+            className="rounded-lg bg-[#112426] border border-[#2dd4bf]/35 p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#f3f6fa] flex items-center gap-1.5">
+                <PackageIcon className="w-3.5 h-3.5 text-[#2dd4bf]" />
+                Atuação no Almoxarifado
+              </span>
+              <span
+                data-testid="storekeeper-live-phase"
+                className="text-[11px] font-mono text-[#5eead4]"
+              >
+                {emp.storekeeperState?.phase === 'walking_to_dock'
+                  ? 'Indo à doca'
+                  : emp.storekeeperState?.phase === 'checking_inbound'
+                    ? 'Conferindo volumes'
+                    : emp.storekeeperState?.phase === 'putting_away'
+                      ? 'Armazenando'
+                      : emp.storekeeperState?.phase === 'searching_shelf' ||
+                          emp.storekeeperState?.phase === 'separating'
+                        ? 'Separando pedido'
+                        : emp.storekeeperState?.phase === 'delivering'
+                          ? 'No balcão / entrega'
+                          : emp.storekeeperState?.phase === 'inventory_count'
+                            ? 'Inventário físico'
+                            : 'Organizando setor'}
+              </span>
+            </div>
+
+            <div className="rounded-md bg-[#0c191c] border border-[#94a3b8]/16 px-2.5 py-2 space-y-1">
+              <div className="text-[11px] font-semibold text-[#eef3f8]">
+                {emp.storekeeperState?.visibleAction ??
+                  'Organizando prateleiras e conferindo o balcão'}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#9aa8bb]">
+                <span>
+                  Setor atual:{' '}
+                  <span className="text-[#dbe4ee]">
+                    {WAREHOUSE_ZONE_LABELS[
+                      emp.storekeeperState?.targetZone ?? 'picking_counter'
+                    ]}
+                  </span>
+                </span>
+                {emp.storekeeperState?.carryingItemId && (
+                  <span className="font-mono text-[#5eead4]">
+                    Levando {emp.storekeeperState.carryingQty} un. de{' '}
+                    {WAREHOUSE_CATALOG[emp.storekeeperState.carryingItemId]?.shortName ??
+                      emp.storekeeperState.carryingItemId}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums text-[10px]">
+              <div className="rounded bg-[#0d171c] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Recebimentos</div>
+                <div className="text-[#eba030] font-bold">
+                  {(snapshot.management.warehouse?.inboundOrders ?? []).filter(
+                    (o) => o.status !== 'stored' && o.status !== 'rejected'
+                  ).length}
+                </div>
+              </div>
+              <div className="rounded bg-[#0d171c] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Fila pedidos</div>
+                <div className="text-[#7dd3fc] font-bold">
+                  {(snapshot.management.warehouse?.requests ?? []).filter(
+                    (r) => r.status !== 'delivered' && r.status !== 'cancelled'
+                  ).length}
+                </div>
+              </div>
+              <div className="rounded bg-[#0d171c] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Alertas</div>
+                <div className="text-[#fca5a5] font-bold">
+                  {(snapshot.management.warehouse?.alerts ?? []).filter((a) => !a.resolved).length}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="storekeeper-open-warehouse-btn"
+              onClick={onOpenWarehouse}
+              className="w-full min-h-[40px] rounded-lg bg-[#1d393d] hover:bg-[#274d52] border border-[#2dd4bf]/35 text-xs font-bold text-[#ccfbf1] cursor-pointer"
+            >
+              Abrir Almoxarifado Físico
+            </button>
+          </div>
+        )}
+
+        {/* 2F. ROTINA FÍSICA DO ALMOXARIFE NO ALMOXARIFADO */}
+        {emp.role === 'storekeeper' && (
+          <div
+            data-testid="storekeeper-operations-panel"
+            className="rounded-lg bg-[#112426] border border-[#2dd4bf]/35 p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#f3f6fa] flex items-center gap-1.5">
+                <PackageIcon className="w-3.5 h-3.5 text-[#2dd4bf]" />
+                Atuação no Almoxarifado
+              </span>
+              <span
+                data-testid="storekeeper-live-phase"
+                className="text-[11px] font-mono text-[#5eead4]"
+              >
+                {emp.storekeeperState?.phase === 'walking_to_dock'
+                  ? 'Indo à doca'
+                  : emp.storekeeperState?.phase === 'checking_inbound'
+                    ? 'Conferindo volumes'
+                    : emp.storekeeperState?.phase === 'putting_away'
+                      ? 'Armazenando'
+                      : emp.storekeeperState?.phase === 'searching_shelf' ||
+                          emp.storekeeperState?.phase === 'separating'
+                        ? 'Separando pedido'
+                        : emp.storekeeperState?.phase === 'delivering'
+                          ? 'No balcão / entrega'
+                          : emp.storekeeperState?.phase === 'inventory_count'
+                            ? 'Inventário físico'
+                            : 'Organizando setor'}
+              </span>
+            </div>
+
+            <div className="rounded-md bg-[#0c191c] border border-[#94a3b8]/16 px-2.5 py-2 space-y-1">
+              <div className="text-[11px] font-semibold text-[#eef3f8]">
+                {emp.storekeeperState?.visibleAction ??
+                  'Organizando prateleiras e conferindo o balcão'}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#9aa8bb]">
+                <span>
+                  Setor atual:{' '}
+                  <span className="text-[#dbe4ee]">
+                    {WAREHOUSE_ZONE_LABELS[
+                      emp.storekeeperState?.targetZone ?? 'picking_counter'
+                    ]}
+                  </span>
+                </span>
+                {emp.storekeeperState?.carryingItemId && (
+                  <span className="font-mono text-[#5eead4]">
+                    Levando {emp.storekeeperState.carryingQty} un. de{' '}
+                    {WAREHOUSE_CATALOG[emp.storekeeperState.carryingItemId]?.shortName ??
+                      emp.storekeeperState.carryingItemId}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums text-[10px]">
+              <div className="rounded bg-[#0d171c] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Recebimentos</div>
+                <div className="text-[#eba030] font-bold">
+                  {(snapshot.management.warehouse?.inboundOrders ?? []).filter(
+                    (o) => o.status !== 'stored' && o.status !== 'rejected'
+                  ).length}
+                </div>
+              </div>
+              <div className="rounded bg-[#0d171c] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Fila pedidos</div>
+                <div className="text-[#7dd3fc] font-bold">
+                  {(snapshot.management.warehouse?.requests ?? []).filter(
+                    (r) => r.status !== 'delivered' && r.status !== 'cancelled'
+                  ).length}
+                </div>
+              </div>
+              <div className="rounded bg-[#0d171c] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Alertas</div>
+                <div className="text-[#fca5a5] font-bold">
+                  {(snapshot.management.warehouse?.alerts ?? []).filter((a) => !a.resolved).length}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="storekeeper-open-warehouse-btn"
+              onClick={onOpenWarehouse}
+              className="w-full min-h-[40px] rounded-lg bg-[#1d393d] hover:bg-[#274d52] border border-[#2dd4bf]/35 text-xs font-bold text-[#ccfbf1] cursor-pointer"
+            >
+              Abrir Almoxarifado Físico
+            </button>
+          </div>
+        )}
+
         {/* 3. DESIGNAÇÃO DE MÁQUINA E MUDANÇA DE FUNÇÃO */}
         <div
           data-testid="employee-assignment-panel"
@@ -2974,88 +3427,725 @@ const EmployeeSheetBody: React.FC<{
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
+        </>
+      )}
     </>
   );
 };
 
-/* ---------- 4. ESTOQUE DE MATÉRIA-PRIMA ---------- */
+/* ---------- 4. ALMOXARIFADO FÍSICO E CONTROLE DE MATERIAIS ---------- */
+const WAREHOUSE_HISTORY_LABELS: Record<WarehouseHistoryType, string> = {
+  recebimento: 'Recebimento',
+  conferencia: 'Conferência',
+  armazenamento: 'Guarda',
+  retirada: 'Retirada',
+  devolucao: 'Devolução',
+  consumo: 'Consumo',
+  divergencia: 'Divergência',
+  dano: 'Avaria',
+  inventario: 'Inventário',
+  erro: 'Ocorrência',
+};
+
+const WAREHOUSE_REQUEST_STATUS_LABELS: Record<WarehouseRequestStatus, string> = {
+  queued: 'Na fila',
+  searching: 'Buscando na estante',
+  separating: 'Separando',
+  ready_for_pickup: 'Pronto no balcão',
+  delivering: 'Em entrega',
+  delivered: 'Entregue',
+  backordered: 'Em falta',
+  error_wrong_part: 'Peça incorreta',
+  cancelled: 'Cancelado',
+};
+
+const WAREHOUSE_INBOUND_LABELS: Record<WarehouseInboundStatus, string> = {
+  in_transit: 'Em trânsito',
+  arrived_dock: 'Na doca de recebimento',
+  checking: 'Em conferência física',
+  discrepancy_hold: 'Divergência na doca',
+  awaiting_putaway: 'Aguardando guarda',
+  stored: 'Armazenado',
+  rejected: 'Recusado',
+};
+
 const RawStockSheetBody: React.FC<{
   snapshot: SimulationSnapshot;
+  expandedDetails: boolean;
+  onToggleDetails: () => void;
+  onBuySparePart: (partId: SparePartId) => void;
+  onBuyWarehouseSupply: (itemId: WarehouseItemId, packCount?: number) => void;
+  onRequestWarehouseInventoryAudit: () => void;
+  onResolveWarehouseAlert: (
+    alertId: string,
+    action: 'order_replacement' | 'reconcile_ledger' | 'quarantine_damaged' | 'acknowledge'
+  ) => void;
+  onReprioritizeWarehouseRequest: (
+    requestId: string,
+    priority: WarehouseRequestPriority
+  ) => void;
+  onInspectEmployee: (employeeId: string) => void;
+  onOpenPeople: () => void;
   onOpenContracts: () => void;
   onOpenLogistics: () => void;
   onClose: () => void;
-}> = ({ snapshot, onOpenContracts, onOpenLogistics, onClose }) => {
+}> = ({
+  snapshot,
+  expandedDetails,
+  onToggleDetails,
+  onBuySparePart,
+  onBuyWarehouseSupply,
+  onRequestWarehouseInventoryAudit,
+  onResolveWarehouseAlert,
+  onReprioritizeWarehouseRequest,
+  onInspectEmployee,
+  onOpenPeople,
+  onOpenContracts,
+  onOpenLogistics,
+  onClose,
+}) => {
+  const [whTab, setWhTab] = useState<'overview' | 'stock' | 'queue' | 'history'>('overview');
   const m = snapshot.management;
+  const wh = m.warehouse;
   const hasWarehouse = m.facilities.some(
     (f) => f.type === 'warehouse' && f.constructionRemainingMin <= 0
   );
-  const capacity = hasWarehouse ? 320 : 210;
-  const pct = Math.min(100, (m.rawMaterial / capacity) * 100);
-  const low = m.rawMaterial <= 35;
-  const purchaseContracts = m.contracts.filter(
-    (c) => c.kind === 'purchase' && c.status === 'active'
-  ).length;
+  const rawCapacity = hasWarehouse ? 320 : 210;
+  const itemsList = wh ? Object.values(wh.items) : [];
+  const rawItem = wh?.items.raw_material;
+  const rawPhysical = rawItem?.physical ?? m.rawMaterial;
+  const boxItem = wh?.items.packaging_box;
+  const tapeItem = wh?.items.tape_roll;
+
+  const activeAlerts = (wh?.alerts ?? []).filter((a) => !a.resolved);
+  const openRequests = (wh?.requests ?? [])
+    .filter((r) => r.status !== 'delivered' && r.status !== 'cancelled')
+    .sort((a, b) => a.priority - b.priority || a.createdAtMin - b.createdAtMin);
+  const activeInbound = (wh?.inboundOrders ?? []).filter(
+    (o) => o.status !== 'stored' && o.status !== 'rejected'
+  );
+  const historyList = [...(wh?.history ?? [])].reverse();
+
+  const storekeepers = m.employees.filter(
+    (e) => e.active && e.role === 'storekeeper' && e.shift === m.activeShift && !e.onDayOff
+  );
+  const criticalItems = itemsList.filter(
+    (it) => it.available <= it.criticalThreshold || it.damaged > 0
+  );
+
+  const headerStatus =
+    rawPhysical <= 0
+      ? 'Matéria-prima zerada'
+      : wh?.aisleCongested
+        ? 'Corredor congestionado'
+        : activeAlerts.length > 0
+          ? `${activeAlerts.length} alerta(s) no setor`
+          : openRequests.length > 0
+            ? `${openRequests.length} pedido(s) em fila`
+            : 'Fluxo regular';
+  const headerTone =
+    rawPhysical <= 0
+      ? 'text-[#f87171]'
+      : wh?.aisleCongested || activeAlerts.length > 0
+        ? 'text-[#eba030]'
+        : 'text-[#42ba84]';
+
+  const handleBuyItem = (itemId: WarehouseItemId) => {
+    const def = WAREHOUSE_CATALOG[itemId];
+    if (def.category === 'spare_part') {
+      onBuySparePart(itemId as SparePartId);
+    } else {
+      onBuyWarehouseSupply(itemId, 1);
+    }
+  };
 
   return (
     <>
       <SheetHeader
-        icon={<LayersIcon className="w-5 h-5 text-[#94a3b8]" />}
-        title="Matéria-prima"
-        statusText={m.rawMaterial <= 0 ? 'Estoque zerado' : low ? 'Nível baixo' : 'Disponível'}
-        statusColor={
-          m.rawMaterial <= 0
-            ? 'text-[#f87171]'
-            : low
-              ? 'text-[#eba030]'
-              : 'text-[#42ba84]'
-        }
+        icon={<LayersIcon className="w-5 h-5 text-[#2dd4bf]" />}
+        title="Almoxarifado Físico"
+        statusText={headerStatus}
+        statusColor={headerTone}
         elapsedMin={snapshot.elapsedMin}
         onClose={onClose}
       />
 
-      <div className="p-3.5 space-y-3">
-        <div className="space-y-1.5">
-          <div className="flex items-baseline justify-between font-mono tabular-nums">
-            <span className="text-xl font-bold text-[#f3f6fa]">
-              {Math.round(m.rawMaterial)}{' '}
-              <span className="text-xs font-normal text-[#8d9cb0]">/ {capacity}</span>
-            </span>
-            <span className="text-xs text-[#9aa8bb]">
-              {purchaseContracts} compra(s) ativa(s)
-            </span>
-          </div>
-          <div className="h-2 w-full bg-[#1e2938] rounded-xs overflow-hidden">
-            <div
-              className={`h-full origin-left ${
-                m.rawMaterial <= 0
-                  ? 'bg-[#f87171]'
-                  : low
-                    ? 'bg-[#eba030]'
-                    : 'bg-[#4ab2d4]'
-              }`}
-              style={{ transform: `scaleX(${pct / 100})` }}
+      {!expandedDetails ? (
+        <div
+          data-testid="warehouse-sheet"
+          className="px-3.5 py-3 space-y-2.5 overflow-y-auto industrial-scroll"
+        >
+          <div className="grid grid-cols-3 gap-1.5">
+            <MiniStat
+              label="Matéria-prima"
+              value={`${Math.round(rawPhysical)}/${rawCapacity}`}
+              tone={rawPhysical <= 35 ? 'text-[#eba030]' : 'text-[#4ab2d4]'}
+            />
+            <MiniStat
+              label="Caixas"
+              value={`${Math.round(boxItem?.physical ?? 0)} un.`}
+              tone={(boxItem?.available ?? 0) <= (boxItem?.criticalThreshold ?? 24) ? 'text-[#eba030]' : 'text-[#70d4a6]'}
+            />
+            <MiniStat
+              label="Em trânsito"
+              value={`${activeInbound.length}`}
+              tone="text-[#fde68a]"
             />
           </div>
-        </div>
 
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={onOpenContracts}
-            className="flex-1 min-h-[48px] px-4 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer"
-          >
-            Comprar insumos
-          </button>
-          <button
-            type="button"
-            onClick={onOpenLogistics}
-            className="min-h-[48px] px-4 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <TruckIcon className="w-4 h-4" />
-            <span>Frota</span>
-          </button>
+          <div className="rounded-lg bg-[#15222b] border border-[#94a3b8]/16 px-3 py-2 text-xs text-[#cfd9e5]">
+            {storekeepers.length > 0
+              ? `Almoxarife ${storekeepers[0].name} acompanhando entradas e reposição.`
+              : 'Sem almoxarife no turno: compras e conferências dependem de apoio direto.'}
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setWhTab('stock');
+                onToggleDetails();
+              }}
+              className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              Estoque & Compras
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-sheet-details"
+              onClick={onToggleDetails}
+              className="min-h-[44px] px-3.5 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <span>Detalhes</span>
+              <ChevronDownIcon className="w-4 h-4" />
+            </button>
+          </div>
         </div>
+      ) : (
+        <>
+          <div className="px-3.5 pt-2 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[11px] font-semibold text-[#8d9cb0]">Controle do almoxarifado</span>
+            <button
+              type="button"
+              data-testid="toggle-sheet-details"
+              onClick={onToggleDetails}
+              className="min-h-[32px] px-2.5 rounded-md bg-[#182231] hover:bg-[#202d40] text-[11px] font-semibold text-[#cbd5e1] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <ChevronUpIcon className="w-3.5 h-3.5" />
+              <span>Resumo</span>
+            </button>
+          </div>
+
+          {/* Navegação interna do almoxarifado */}
+          <div
+            role="tablist"
+            aria-label="Seções do almoxarifado"
+            className="px-3.5 pt-2 pb-1.5 grid grid-cols-4 gap-1 border-b border-[#94a3b8]/12 shrink-0"
+          >
+            {(
+              [
+                { id: 'overview', label: 'Resumo' },
+                { id: 'stock', label: 'Estoque' },
+                { id: 'queue', label: `Fila (${openRequests.length + activeInbound.length})` },
+                { id: 'history', label: 'Livro' },
+              ] as const
+            ).map((tabDef) => {
+              const active = whTab === tabDef.id;
+              return (
+                <button
+                  key={tabDef.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`warehouse-tab-${tabDef.id}`}
+                  onClick={() => setWhTab(tabDef.id)}
+                  className={`min-h-[36px] px-1.5 rounded-md text-[11px] font-bold cursor-pointer truncate ${
+                    active
+                      ? 'bg-[#1d393d] border border-[#2dd4bf]/45 text-[#ccfbf1]'
+                      : 'bg-[#17202e] text-[#9aa8bb] hover:text-[#e6edf5]'
+                  }`}
+                >
+                  {tabDef.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            data-testid="warehouse-sheet"
+            className="flex-1 overflow-y-auto industrial-scroll p-3.5 space-y-3"
+          >
+        {whTab === 'overview' && (
+          <>
+            {/* Equipe física do almoxarifado */}
+            <div className="rounded-lg bg-[#15222b] border border-[#94a3b8]/18 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#eef3f8]">
+                  Almoxarifes no turno ({storekeepers.length})
+                </span>
+                {storekeepers.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenPeople}
+                    className="min-h-[30px] px-2.5 rounded bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-[11px] font-bold cursor-pointer"
+                  >
+                    Contratar
+                  </button>
+                )}
+              </div>
+
+              {storekeepers.length === 0 ? (
+                <p className="text-[11px] text-[#9aa8bb]">
+                  Sem almoxarife ativo neste turno. Mecânicos e operadores retiram itens diretamente
+                  no balcão e a conferência fica mais lenta.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {storekeepers.map((sk) => (
+                    <button
+                      key={sk.id}
+                      type="button"
+                      data-testid={`warehouse-storekeeper-${sk.id}`}
+                      onClick={() => onInspectEmployee(sk.id)}
+                      className="w-full text-left rounded-md bg-[#101923] hover:bg-[#162432] border border-[#2dd4bf]/25 px-2.5 py-2 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#f3f6fa] truncate">{sk.name}</div>
+                        <div className="text-[11px] text-[#5eead4] truncate">
+                          {sk.storekeeperState?.visibleAction ?? 'Atendendo balcão e prateleiras'}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-[10px] font-mono text-[#9aa8bb]">
+                        Ver ficha →
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Indicadores físicos observáveis */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-2">
+                <div className="text-[10px] text-[#8d9cb0]">Matéria-prima</div>
+                <div
+                  className={`mt-0.5 text-sm font-mono font-bold ${
+                    rawPhysical <= 35 ? 'text-[#eba030]' : 'text-[#4ab2d4]'
+                  }`}
+                >
+                  {Math.round(rawPhysical)}/{rawCapacity}
+                </div>
+                <div className="mt-1 h-1.5 w-full bg-[#101722] rounded-xs overflow-hidden">
+                  <div
+                    className={`h-full origin-left ${
+                      rawPhysical <= 0
+                        ? 'bg-[#f87171]'
+                        : rawPhysical <= 35
+                          ? 'bg-[#eba030]'
+                          : 'bg-[#4ab2d4]'
+                    }`}
+                    style={{
+                      transform: `scaleX(${Math.max(0, Math.min(1, rawPhysical / rawCapacity))})`,
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-2">
+                <div className="text-[10px] text-[#8d9cb0]">Caixas papelão</div>
+                <div
+                  className={`mt-0.5 text-sm font-mono font-bold ${
+                    (boxItem?.available ?? 0) <= (boxItem?.criticalThreshold ?? 24)
+                      ? 'text-[#eba030]'
+                      : 'text-[#70d4a6]'
+                  }`}
+                >
+                  {Math.round(boxItem?.physical ?? 0)} un.
+                </div>
+                <div className="text-[10px] text-[#9aa8bb] mt-0.5 truncate">
+                  Fita: {Math.round(tapeItem?.physical ?? 0)} rolos
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-2">
+                <div className="text-[10px] text-[#8d9cb0]">Em trânsito</div>
+                <div className="mt-0.5 text-[13px] md:text-sm font-mono font-bold text-[#fde68a] whitespace-nowrap">
+                  {activeInbound.length} {activeInbound.length === 1 ? 'carga' : 'cargas'}
+                </div>
+                <div className="text-[10px] text-[#9aa8bb] mt-0.5 truncate">
+                  {criticalItems.length} item(ns) críticos
+                </div>
+              </div>
+            </div>
+
+            {/* Alertas observados no almoxarifado */}
+            {activeAlerts.length > 0 && (
+              <div className="space-y-1.5" data-testid="warehouse-alerts-list">
+                <div className="text-[11px] font-bold text-[#f0c77f]">
+                  Ocorrências abertas ({activeAlerts.length})
+                </div>
+                {activeAlerts.slice(0, 5).map((alert) => {
+                  const alertTitle =
+                    alert.kind === 'shortage'
+                      ? 'Falta / nível crítico'
+                      : alert.kind === 'damaged_inbound'
+                        ? 'Carga com avaria'
+                        : alert.kind === 'divergence'
+                          ? 'Divergência física x ficha'
+                          : alert.kind === 'misplaced'
+                            ? 'Item fora do endereço'
+                            : alert.kind === 'expired'
+                              ? 'Validade vencida'
+                              : alert.kind === 'storekeeper_error'
+                                ? 'Falha de conferência / separação'
+                                : 'Fila de atendimento';
+                  return (
+                    <div
+                      key={alert.id}
+                      data-testid={`warehouse-alert-${alert.id}`}
+                      className="rounded-md bg-[#231b16] border border-[#eba030]/40 p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-[#fde68a]">{alertTitle}</span>
+                        <span className="font-mono text-[10px] text-[#9aa8bb]">{alert.dateLabel}</span>
+                      </div>
+                      <p className="text-[11px] text-[#e6edf5] leading-snug">{alert.message}</p>
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {(alert.kind === 'shortage' || alert.kind === 'damaged_inbound') &&
+                          alert.itemId && (
+                            <button
+                              type="button"
+                              onClick={() => onResolveWarehouseAlert(alert.id, 'order_replacement')}
+                              className="min-h-[32px] px-2.5 rounded bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-[11px] font-bold cursor-pointer"
+                            >
+                              Solicitar reposição
+                            </button>
+                          )}
+                        {alert.kind === 'damaged_inbound' && (
+                          <button
+                            type="button"
+                            onClick={() => onResolveWarehouseAlert(alert.id, 'quarantine_damaged')}
+                            className="min-h-[32px] px-2.5 rounded bg-[#3b2025] hover:bg-[#4e2930] border border-[#f87171]/35 text-[#fca5a5] text-[11px] font-semibold cursor-pointer"
+                          >
+                            Segregar avarias
+                          </button>
+                        )}
+                        {alert.kind === 'divergence' && (
+                          <button
+                            type="button"
+                            onClick={() => onResolveWarehouseAlert(alert.id, 'reconcile_ledger')}
+                            className="min-h-[32px] px-2.5 rounded bg-[#1d393d] hover:bg-[#274d52] text-[#ccfbf1] text-[11px] font-bold cursor-pointer"
+                          >
+                            Ajustar ficha física
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onResolveWarehouseAlert(alert.id, 'acknowledge')}
+                          className="min-h-[32px] px-2.5 rounded bg-[#121924] border border-[#94a3b8]/22 text-[#9aa8bb] hover:text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Ciente
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Ações principais do gerente */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="warehouse-audit-btn"
+                onClick={onRequestWarehouseInventoryAudit}
+                className="min-h-[44px] px-3 rounded-lg bg-[#1d393d] hover:bg-[#274d52] border border-[#2dd4bf]/35 text-[#ccfbf1] text-xs font-bold cursor-pointer"
+              >
+                Solicitar inventário físico
+              </button>
+              <button
+                type="button"
+                onClick={() => setWhTab('stock')}
+                className="min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer"
+              >
+                Comprar insumos / peças
+              </button>
+              <button
+                type="button"
+                onClick={onOpenContracts}
+                className="min-h-[42px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold cursor-pointer"
+              >
+                Contratos de compra
+              </button>
+              <button
+                type="button"
+                onClick={onOpenLogistics}
+                className="min-h-[42px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <TruckIcon className="w-4 h-4" />
+                <span>Frota & Empilhadeira</span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {whTab === 'stock' && (
+          <div className="space-y-3" data-testid="warehouse-stock-list">
+            {(
+              [
+                {
+                  title: 'Insumos de Produção & Embalagem',
+                  filter: (it: (typeof itemsList)[number]) => it.category !== 'spare_part',
+                },
+                {
+                  title: 'Peças Técnicas de Manutenção',
+                  filter: (it: (typeof itemsList)[number]) => it.category === 'spare_part',
+                },
+              ] as const
+            ).map((group) => {
+              const groupItems = itemsList.filter(group.filter);
+              return (
+                <div key={group.title} className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-[#9aa8bb] uppercase tracking-wider">
+                    {group.title}
+                  </div>
+                  {groupItems.map((item) => {
+                    const def = WAREHOUSE_CATALOG[item.id];
+                    const low = item.available <= item.criticalThreshold;
+                    const hasDivergence = item.systemRecorded !== item.physical;
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid={`warehouse-item-${item.id}`}
+                        className="rounded-lg bg-[#151f2d] border border-[#94a3b8]/16 p-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <span className="text-xs font-bold text-[#f3f6fa] leading-tight">
+                              {def.name}
+                            </span>
+                            <span
+                              className={`shrink-0 whitespace-nowrap font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                low
+                                  ? 'bg-[#381d1d] text-[#fca5a5]'
+                                  : 'bg-[#172c2a] text-[#5eead4]'
+                              }`}
+                            >
+                              Disp: {item.available} {def.unitLabel}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-mono text-[#9aa8bb]">
+                            <span>Físico: {item.physical}</span>
+                            {item.reserved > 0 && (
+                              <span className="text-[#7dd3fc]">Reservado: {item.reserved}</span>
+                            )}
+                            {item.inTransit > 0 && (
+                              <span className="text-[#fde68a]">Trânsito: {item.inTransit}</span>
+                            )}
+                            {item.inspecting > 0 && (
+                              <span className="text-[#eba030]">Conferência: {item.inspecting}</span>
+                            )}
+                            {item.damaged > 0 && (
+                              <span className="text-[#f87171]">Avariado: {item.damaged}</span>
+                            )}
+                            {item.expired > 0 && (
+                              <span className="text-[#f87171]">Vencido: {item.expired}</span>
+                            )}
+                            {hasDivergence && (
+                              <span className="text-[#cbd5e1]">
+                                Ficha: {item.systemRecorded}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[#8d9cb0]">
+                            Local: {WAREHOUSE_ZONE_LABELS[item.actualZone]}
+                            {item.misplaced ? ' (fora do endereço padrão)' : ''}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid={`warehouse-buy-${item.id}`}
+                          disabled={m.cash < def.unitCost * def.packQty}
+                          onClick={() => handleBuyItem(item.id)}
+                          className="shrink-0 min-h-[38px] px-2.5 rounded-lg bg-[#29394d] hover:bg-[#364b65] disabled:opacity-35 text-[#f3f6fa] text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          +{def.packQty} · {money(def.unitCost * def.packQty)}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {whTab === 'queue' && (
+          <div className="space-y-3" data-testid="warehouse-queue-tab">
+            {/* Recebimentos em andamento */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-[#fde68a]">
+                Recebimento e conferência ({activeInbound.length})
+              </div>
+              {activeInbound.length === 0 ? (
+                <div className="rounded-md bg-[#131b26] px-2.5 py-2 text-[11px] text-[#8d9cb0]">
+                  Nenhuma entrega em trânsito ou aguardando conferência na doca.
+                </div>
+              ) : (
+                activeInbound.map((ord) => {
+                  const def = WAREHOUSE_CATALOG[ord.itemId];
+                  const shortageQty = Math.max(0, ord.orderedQty - ord.shippedQty);
+                  return (
+                    <div
+                      key={ord.id}
+                      data-testid={`warehouse-inbound-${ord.id}`}
+                      className="rounded-md bg-[#16202e] border border-[#eba030]/28 p-2.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-[#f3f6fa]">
+                          {ord.id} · {def.shortName} (×{ord.orderedQty})
+                        </span>
+                        <span className="font-mono text-[10px] text-[#fde68a]">
+                          {WAREHOUSE_INBOUND_LABELS[ord.status]}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 text-[10px] font-mono text-[#9aa8bb]">
+                        {ord.status === 'in_transit' && (
+                          <span>Previsão: {Math.max(1, Math.ceil(ord.transitRemainingMin))}m</span>
+                        )}
+                        {ord.status === 'checking' && (
+                          <span>Conferindo: {Math.max(1, Math.ceil(ord.checkRemainingMin))}m</span>
+                        )}
+                        {ord.status === 'awaiting_putaway' && (
+                          <span>Guarda: {Math.max(1, Math.ceil(ord.putawayRemainingMin))}m</span>
+                        )}
+                        {ord.receivedGoodQty > 0 && <span>Conformes: {ord.receivedGoodQty}</span>}
+                        {ord.damagedQty > 0 && (
+                          <span className="text-[#f87171]">Avarias: {ord.damagedQty}</span>
+                        )}
+                        {shortageQty > 0 && (
+                          <span className="text-[#eba030]">Falta na carga: {shortageQty}</span>
+                        )}
+                      </div>
+                      {ord.discrepancyNote && (
+                        <div className="text-[10px] text-[#cbd5e1]">{ord.discrepancyNote}</div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Fila de pedidos internos com prioridades */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-[#7dd3fc]">
+                  Fila de separação e atendimento ({openRequests.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={onRequestWarehouseInventoryAudit}
+                  className="min-h-[28px] px-2 rounded bg-[#1d393d] hover:bg-[#274d52] text-[#ccfbf1] text-[10px] font-bold cursor-pointer"
+                >
+                  + Inventário
+                </button>
+              </div>
+              {openRequests.length === 0 ? (
+                <div className="rounded-md bg-[#131b26] px-2.5 py-2 text-[11px] text-[#8d9cb0]">
+                  Nenhum pedido pendente no balcão do almoxarifado.
+                </div>
+              ) : (
+                openRequests.map((req) => {
+                  const itemName = req.itemId
+                    ? (WAREHOUSE_CATALOG[req.itemId]?.shortName ?? req.itemId)
+                    : 'Todos os itens';
+                  return (
+                    <div
+                      key={req.id}
+                      data-testid={`warehouse-req-${req.id}`}
+                      className="rounded-md bg-[#15202e] border border-[#94a3b8]/18 p-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${
+                              req.priority === 1
+                                ? 'bg-[#3d1f21] text-[#fca5a5]'
+                                : req.priority === 2
+                                  ? 'bg-[#382b18] text-[#fde68a]'
+                                  : 'bg-[#1c2b3c] text-[#7dd3fc]'
+                            }`}
+                          >
+                            P{req.priority}
+                          </span>
+                          <span className="font-bold text-[#f3f6fa] truncate">
+                            {req.kind === 'inventory_check'
+                              ? 'Inventário físico'
+                              : `${itemName} (×${req.quantity})`}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[#9aa8bb] truncate">
+                          {req.originLabel} · {req.requesterName} ·{' '}
+                          <span className="text-[#5eead4]">
+                            {WAREHOUSE_REQUEST_STATUS_LABELS[req.status]}
+                          </span>
+                        </div>
+                      </div>
+
+                      {req.priority > 1 && (
+                        <button
+                          type="button"
+                          data-testid={`warehouse-prioritize-${req.id}`}
+                          onClick={() => onReprioritizeWarehouseRequest(req.id, 1)}
+                          className="shrink-0 min-h-[32px] px-2.5 rounded bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-[10px] font-bold cursor-pointer"
+                        >
+                          Priorizar P1
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {whTab === 'history' && (
+          <div className="space-y-1.5" data-testid="warehouse-history-list">
+            <div className="text-[11px] font-bold text-[#9aa8bb]">
+              Movimentações registradas ({historyList.length})
+            </div>
+            {historyList.length === 0 ? (
+              <div className="rounded-md bg-[#131b26] px-2.5 py-2 text-[11px] text-[#8d9cb0]">
+                Ainda não houve movimentações registradas neste turno.
+              </div>
+            ) : (
+              historyList.slice(0, 30).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="rounded-md bg-[#131b26] border border-[#94a3b8]/12 px-2.5 py-2 space-y-0.5 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                    <span className="text-[#5eead4]">
+                      {WAREHOUSE_HISTORY_LABELS[entry.type]}
+                      {entry.itemId
+                        ? ` · ${WAREHOUSE_CATALOG[entry.itemId]?.shortName ?? entry.itemId}`
+                        : ''}
+                      {entry.quantity > 0 ? ` (×${entry.quantity})` : ''}
+                    </span>
+                    <span className="text-[#8d9cb0]">{entry.dateLabel}</span>
+                  </div>
+                  <div className="text-[#e6edf5]">{entry.note}</div>
+                  <div className="text-[10px] text-[#9aa8bb]">Responsável: {entry.responsibleName}</div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
       </div>
     </>
   );
@@ -3240,6 +4330,7 @@ const FacilitySheetBody: React.FC<{
   facilityId: string;
   snapshot: SimulationSnapshot;
   onResolveFacilityIssue: (facilityId: string) => void;
+  onOpenWarehouse: () => void;
   onOpenStructure: () => void;
   onOpenProduction: () => void;
   onClose: () => void;
@@ -3247,6 +4338,7 @@ const FacilitySheetBody: React.FC<{
   facilityId,
   snapshot,
   onResolveFacilityIssue,
+  onOpenWarehouse,
   onOpenStructure,
   onOpenProduction,
   onClose,
@@ -3334,6 +4426,16 @@ const FacilitySheetBody: React.FC<{
             >
               <WrenchIcon className="w-4 h-4" />
               <span>Reparar · R$ 300</span>
+            </button>
+          )}
+          {facility.type === 'warehouse' && !isBuilding && !hasIssue && (
+            <button
+              type="button"
+              onClick={onOpenWarehouse}
+              className="flex-1 min-h-[48px] px-4 rounded-lg bg-[#1d393d] hover:bg-[#274d52] border border-[#2dd4bf]/35 text-[#ccfbf1] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LayersIcon className="w-4 h-4" />
+              <span>Abrir Almoxarifado</span>
             </button>
           )}
           {isHall && !isBuilding && !hasIssue && (

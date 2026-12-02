@@ -3,6 +3,7 @@ import { getCampusWidth } from '../engine/factoryLayout';
 import { SimulationEngine } from '../engine/simulation';
 import { GamePhase, MachineId } from '../engine/types';
 import { createResponsiveCamera } from './isoMath';
+import { hitTestPickTargets } from './picking';
 import {
   getEntityKey,
   PickTarget,
@@ -26,7 +27,7 @@ const MACHINE_FOCUS: Record<MachineId, { wx: number; wy: number }> = {
   packaging: { wx: 7.9, wy: 7.3 },
 };
 
-const DEFAULT_FOCUS = { wx: 6.1, wy: 5.45 };
+const DEFAULT_FOCUS = { wx: 5.85, wy: 5.25 };
 
 function targetToEntity(hit: PickTarget): SelectedEntity | null {
   switch (hit.kind) {
@@ -154,35 +155,10 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     let isDragging = false;
     let lastPinchDist: number | null = null;
 
-    const hitTest = (localX: number, localY: number): PickTarget | null => {
-      const targets = cameraRef.current.pickTargets;
-      let best: PickTarget | null = null;
-      let bestScore = Infinity;
-
-      for (let i = 0; i < targets.length; i++) {
-        const t = targets[i];
-        if (
-          localX >= t.bounds.minX &&
-          localX <= t.bounds.maxX &&
-          localY >= t.bounds.minY &&
-          localY <= t.bounds.maxY
-        ) {
-          const cx = (t.bounds.minX + t.bounds.maxX) * 0.5;
-          const cy = (t.bounds.minY + t.bounds.maxY) * 0.5;
-          const w = Math.max(12, t.bounds.maxX - t.bounds.minX);
-          const h = Math.max(12, t.bounds.maxY - t.bounds.minY);
-          // Distância normalizada ao centro do objeto (favorece alvos menores quando o toque está no centro deles)
-          const normDist = Math.hypot((localX - cx) / (w * 0.5), (localY - cy) / (h * 0.5));
-          const pixelDist = Math.hypot(localX - cx, localY - cy);
-          const score = normDist * 28 + pixelDist;
-          if (score < bestScore) {
-            bestScore = score;
-            best = t;
-          }
-        }
-      }
-      return best;
-    };
+    const hitTest = (localX: number, localY: number): PickTarget | null =>
+      hitTestPickTargets(cameraRef.current.pickTargets, localX, localY, {
+        isTouchViewport: cameraRef.current.sizeW < 768,
+      });
 
     const getLocalPos = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
@@ -237,8 +213,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           if (lastPinchDist && dist > 10) {
             const factor = dist / lastPinchDist;
             cameraRef.current.zoom = Math.max(
-              0.42,
-              Math.min(1.95, cameraRef.current.zoom * factor)
+              0.5,
+              Math.min(2.5, cameraRef.current.zoom * factor)
             );
             propsRef.current.onCameraMoved?.(true);
           }
@@ -284,8 +260,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.09 : 0.92;
       cameraRef.current.zoom = Math.max(
-        0.42,
-        Math.min(1.95, cameraRef.current.zoom * factor)
+        0.5,
+        Math.min(2.5, cameraRef.current.zoom * factor)
       );
       propsRef.current.onCameraMoved?.(true);
     };
@@ -431,6 +407,18 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     };
   }, [engine]);
 
+  const adjustZoom = (factor: number) => {
+    cameraRef.current.zoom = Math.max(
+      0.5,
+      Math.min(2.5, cameraRef.current.zoom * factor)
+    );
+    propsRef.current.onCameraMoved?.(
+      cameraRef.current.panX !== 0 ||
+        cameraRef.current.panY !== 0 ||
+        Math.abs(cameraRef.current.zoom - 1) > 0.02
+    );
+  };
+
   return (
     <div
       ref={containerRef}
@@ -443,6 +431,35 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         className="block w-full h-full touch-none"
         aria-label="Diorama isométrico da fábrica em funcionamento"
       />
+      {phase === 'playing' && (
+        <div
+          className={`fixed left-2.5 sm:left-4 bottom-[68px] sm:bottom-[72px] z-20 flex flex-col gap-1.5 ${
+            selectedEntity ? 'hidden md:flex' : 'flex'
+          }`}
+          aria-label="Controles de aproximação da câmera"
+        >
+          <button
+            type="button"
+            data-testid="zoom-in-btn"
+            onClick={() => adjustZoom(1.22)}
+            aria-label="Aproximar câmera"
+            title="Aproximar câmera"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-[#111722]/92 border border-[#94a3b8]/22 text-[#dbe4ee] hover:text-white hover:bg-[#1d2738] flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(0,0,0,0.36)] cursor-pointer"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            data-testid="zoom-out-btn"
+            onClick={() => adjustZoom(0.82)}
+            aria-label="Afastar câmera"
+            title="Afastar câmera"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-[#111722]/92 border border-[#94a3b8]/22 text-[#dbe4ee] hover:text-white hover:bg-[#1d2738] flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(0,0,0,0.36)] cursor-pointer"
+          >
+            −
+          </button>
+        </div>
+      )}
     </div>
   );
 };

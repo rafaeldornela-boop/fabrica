@@ -566,6 +566,16 @@ export function buildLivingDialogue(params: {
       : '"Tô por aqui na oficina aguardando chamado ou dando uma olhada no corredor."';
   }
 
+  if (role === 'storekeeper' && behavior === 'working') {
+    if (personality === 'liar' || personality === 'slacker') {
+      return '"Tá tudo conferido e batendo certinho aqui no almoxarifado, chefe... pode ficar tranquilo."';
+    }
+    if (personality === 'meticulous' || personality === 'responsible' || personality === 'honest') {
+      return '"Conferindo nota a nota no recebimento e mantendo cada código na sua prateleira."';
+    }
+    return '"Estou acompanhando as prateleiras, os pedidos da manutenção e o fluxo de embalagens."';
+  }
+
   if (assignedMachineId === null && params.role === 'operator') {
     return '"Tô sem máquina fixa no momento, aguardando você me designar pra alguma estação."';
   }
@@ -850,6 +860,15 @@ export function generateSpontaneousBubble(params: {
     if (employee.role === 'mechanic') return make('Rolamento e guia conferidos.', 'chatter', false);
     if (employee.role === 'quality') return make('Lote recente dentro do padrão.', 'chatter', false);
     if (employee.role === 'supervisor') return make('Acompanhando o ritmo dos postos.', 'chatter', false);
+    if (employee.role === 'storekeeper') {
+      return make(
+        employee.storekeeperState?.visibleAction
+          ? employee.storekeeperState.visibleAction.slice(0, 42)
+          : 'Prateleiras e pedidos em dia.',
+        'chatter',
+        false
+      );
+    }
     return make('Linha firme, sigo acompanhando.', 'chatter', false);
   }
 

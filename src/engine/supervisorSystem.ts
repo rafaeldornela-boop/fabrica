@@ -13,7 +13,14 @@ import {
   getQAWaypointForArea,
   handleSupervisorQAEscalation,
   QA_AREA_LABELS,
+  reportQualityAnomalyToQA,
 } from './qualitySystem';
+import {
+  ensureWarehouseState,
+  getActiveStorekeepers,
+  reprioritizeWarehouseRequest,
+  schedulePhysicalInventoryAudit,
+} from './warehouseSystem';
 import {
   EmployeeState,
   FactoryIssues,
@@ -341,6 +348,118 @@ function pickNextPatrolTarget(
 }
 
 /**
+ * Permite ao supervisor desviar no meio da ronda quando surge algo realmente relevante
+ * (chamado de QA, funcionário ausente/tenso próximo, máquina parada/sem material próxima
+ * ou gargalo logístico imediato) — evitando uma patrulha robótica previsível.
+ */
+function findMidPatrolDeviationTarget(
+  supervisor: EmployeeState,
+  routine: SupervisorRoutineState,
+  ctx: SupervisorStepContext
+): PatrolWaypoint | null {
+  // Não interrompe se já está indo atender um escalonamento de QA ou abordar um funcionário
+  if (routine.targetKind === 'quality_escalation' || routine.targetKind === 'employee') {
+    return null;
+  }
+
+  const curX = supervisor.worldX ?? routine.targetX;
+  const curY = supervisor.worldY ?? routine.targetY;
+  const { management, machines } = ctx;
+
+  // 1) Escalonamento pendente de QA tem prioridade imediata
+  const pendingQA = (management.qaEscalations ?? []).find((esc) => esc.status === 'pending');
+  if (pendingQA) {
+    pendingQA.status = 'supervisor_checking';
+    const wp = getQAWaypointForArea(pendingQA.area);
+    return {
+      kind: 'quality_escalation',
+      id: pendingQA.id,
+      label: `QA · ${QA_AREA_LABELS[pendingQA.area]}`,
+      x: wp.x,
+      y: wp.y,
+    };
+  }
+
+  // 2) Funcionário ausente/enrolando/tenso dentro do campo visual próximo (sem descoberta mágica à distância)
+  const nearbyAway = management.employees.find((emp) => {
+    if (!emp.active || emp.id === supervisor.id || emp.shift !== management.activeShift) return false;
+    if (!isEmployeeAvailableForDuty(emp)) return false;
+    const away = ['slacking', 'napping', 'loitering', 'wandering', 'refusing', 'complaining'].includes(
+      emp.breakBehavior ?? 'working'
+    );
+    if (!away) return false;
+    const pos = ctx.getEmployeeCoords(emp);
+    return Math.hypot(pos.x - curX, pos.y - curY) <= 4.2;
+  });
+  if (nearbyAway) {
+    const pos = ctx.getEmployeeCoords(nearbyAway);
+    return {
+      kind: 'employee',
+      id: nearbyAway.id,
+      label: nearbyAway.name,
+      x: Math.max(1.1, pos.x - 0.45),
+      y: pos.y + 0.15,
+    };
+  }
+
+  // 3) Máquina próxima com falha espontânea, bloqueada, sem material ou comissionamento travado
+  for (const mId of ['press', 'assembly', 'packaging'] as MachineId[]) {
+    if (routine.targetKind === 'machine' && routine.targetId === mId) continue;
+    const m = machines[mId];
+    if (m.spontaneousFault || m.status === 'NO_MATERIAL' || m.status === 'BLOCKED' || m.commissioningStalled) {
+      const sc = getStationCoords(mId);
+      if (Math.hypot(sc.x - curX, sc.y - curY) <= 4.4) {
+        return {
+          kind: 'machine',
+          id: mId,
+          label: `${m.name} (${m.code})`,
+          x: sc.x + 0.35,
+          y: sc.y + 0.25,
+        };
+      }
+    }
+  }
+
+  // 4) Gargalo logístico próximo (saída da embalagem acumulada ou linha esperando MP)
+  const z = management.logisticsZones;
+  if (routine.targetKind !== 'expedition' && z.packagingOutputBoxes >= 10) {
+    const expPos = LOGISTICS_ZONE_COORDS.expedition;
+    if (Math.hypot(expPos.x - curX, expPos.y - curY) <= 4.6) {
+      return {
+        kind: 'expedition',
+        id: 'expedition',
+        label: 'Expedição',
+        x: expPos.x - 0.25,
+        y: expPos.y + 0.1,
+      };
+    }
+  }
+  const wh = ensureWarehouseState(management);
+  const urgentWarehouseIssue =
+    wh.aisleCongested ||
+    wh.alerts.some((a) => !a.resolved && a.severity === 'urgent') ||
+    wh.requests.some(
+      (r) =>
+        (r.status === 'queued' && r.priority === 1 && ctx.absNow - r.createdAtMin >= 3) ||
+        r.status === 'error_wrong_part'
+    );
+  if (routine.targetKind !== 'warehouse' && (urgentWarehouseIssue || (z.lineInputRaw < 12 && z.warehouseRaw >= 6))) {
+    const whPos = LOGISTICS_ZONE_COORDS.general_warehouse;
+    if (urgentWarehouseIssue || Math.hypot(whPos.x - curX, whPos.y - curY) <= 5.2) {
+      return {
+        kind: 'warehouse',
+        id: 'general_warehouse',
+        label: 'Almoxarifado',
+        x: whPos.x + 0.35,
+        y: whPos.y + 0.3,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
  * Aplica interação direta entre supervisor e funcionário alvo.
  * A personalidade do supervisor altera o impacto no estresse, motivação,
  * lealdade, comportamento e clima emergente da fábrica.
@@ -523,6 +642,16 @@ function handleMachineInvestigation(
     (t) => t.machineId === machineId && t.stage !== 'released' && t.stage !== 'aborted_false_alarm'
   );
 
+  const recentMaintRelapse = Boolean(
+    hasFault &&
+      management.maintenanceLogs.some(
+        (l) =>
+          l.machineId === machineId &&
+          absNow - l.completedAtMin >= 2 &&
+          absNow - l.completedAtMin <= 130
+      )
+  );
+
   if (hasFault && perception >= 0.42) {
     findings.push(`${machine.code} apresentando sinais anormais de operação`);
     if (style === 'manipulative_unreliable') {
@@ -556,7 +685,9 @@ function handleMachineInvestigation(
         pushSupervisorAdvisory(management, supervisor, elapsedMin, {
           category: 'machine',
           severity: 'attention',
-          message: `A ${machine.name} (${machine.code}) parece estar operando fora do normal, mas preferi confirmar antes de chamar o mecânico.`,
+          message: recentMaintRelapse
+            ? `Chefe, a mesma falha parece ter voltado na ${machine.name} (${machine.code}) depois da manutenção. Preferi confirmar antes de chamar o mecânico de novo.`
+            : `Chefe, a ${machine.name} (${machine.code}) está operando fora do normal, mas preferi confirmar antes de chamar o mecânico.`,
           recommendedAction: 'Avaliar inspeção ou abrir chamado de manutenção.',
           targetMachineId: machineId,
           canDelegateToSupervisor: false,
@@ -568,7 +699,7 @@ function handleMachineInvestigation(
             source: 'supervisor',
             callerEmployeeId: supervisor.id,
             callerName: supervisor.name,
-            priority: machine.spontaneousFault ? 'emergency' : 'corrective',
+            priority: machine.spontaneousFault || recentMaintRelapse ? 'emergency' : 'corrective',
             stopMachine: Boolean(machine.spontaneousFault),
           });
         }
@@ -578,21 +709,90 @@ function handleMachineInvestigation(
         appendSupervisorLog(management, supervisor, elapsedMin, {
           kind: 'intervention',
           targetLabel: `${machine.name} (${machine.code})`,
-          finding: `${machine.code} com ruído/desgaste elevado observado durante a ronda.`,
+          finding: recentMaintRelapse
+            ? `A mesma falha retornou em ${machine.code} após manutenção recente.`
+            : `${machine.code} com ruído/desgaste elevado observado durante a ronda.`,
           actionTaken: actionMsg,
-          recommendedAction: hasMech ? 'Acompanhar diagnóstico do mecânico.' : 'Considerar manutenção ou contratação de mecânico.',
+          recommendedAction: recentMaintRelapse
+            ? 'Revisar o histórico de manutenção e acompanhar nova verificação técnica.'
+            : hasMech
+              ? 'Acompanhar diagnóstico do mecânico.'
+              : 'Considerar manutenção ou contratação de mecânico.',
         });
         pushSupervisorAdvisory(management, supervisor, elapsedMin, {
           category: 'machine',
-          severity: machine.spontaneousFault ? 'urgent' : 'attention',
-          message: hasMech
-            ? `A ${machine.name} (${machine.code}) está operando estranha; já pedi para o mecânico olhar.`
-            : `A ${machine.name} (${machine.code}) apresenta sinais de falha e não há mecânico disponível no turno.`,
-          recommendedAction: hasMech ? 'Aguardar avaliação do mecânico.' : 'Inspecionar ou programar manutenção.',
+          severity: machine.spontaneousFault || recentMaintRelapse ? 'urgent' : 'attention',
+          message: recentMaintRelapse
+            ? `Chefe, a mesma falha voltou na ${machine.name} (${machine.code}) depois da manutenção. Acho melhor verificarmos essa máquina novamente.`
+            : hasMech
+              ? `Chefe, a ${machine.name} (${machine.code}) está operando fora do padrão; já acionei o mecânico para verificar.`
+              : `Chefe, a ${machine.name} (${machine.code}) apresenta sinais de falha e não há mecânico disponível no turno.`,
+          recommendedAction: recentMaintRelapse
+            ? 'Abrir a máquina e revisar o histórico de manutenção.'
+            : hasMech
+              ? 'Aguardar avaliação do mecânico.'
+              : 'Inspecionar ou programar manutenção.',
           targetMachineId: machineId,
           canDelegateToSupervisor: false,
         });
-        setBubble(supervisor, `${machine.code} tá estranha, já chamei manutenção.`, 'alert', absNow, false, 8);
+        setBubble(
+          supervisor,
+          recentMaintRelapse
+            ? `${machine.code} voltou a falhar depois da manutenção!`
+            : `${machine.code} tá estranha, já chamei manutenção.`,
+          'alert',
+          absNow,
+          false,
+          8
+        );
+      }
+    }
+  }
+
+  // 1b) Variação de qualidade sem pane grave: aciona QA para acompanhar sem parar a linha (SUPERVISOR → QA)
+  const hasQualityVariation =
+    !hasFault &&
+    perception >= 0.48 &&
+    (machine.productionQuality < 93 ||
+      (machineId === 'press' && incident.misalignment >= 20) ||
+      (machineId === 'assembly' && factoryIssues.assemblyLeak >= 22) ||
+      (machineId === 'packaging' && factoryIssues.packagingSealDefects >= 1));
+
+  if (hasQualityVariation && style !== 'manipulative_unreliable') {
+    const activeQA = management.employees.find(
+      (e) =>
+        e.active &&
+        e.role === 'quality' &&
+        e.shift === management.activeShift &&
+        isEmployeeAvailableForDuty(e)
+    );
+    if (activeQA) {
+      const qaCall = reportQualityAnomalyToQA(management, {
+        area: machineId,
+        machineId,
+        callerEmployeeId: supervisor.id,
+        callerName: supervisor.name,
+        message: `${supervisor.name} notou variação no lote da ${machine.name} (${machine.code}) e pediu acompanhamento.`,
+        urgent: false,
+        absNow,
+      });
+      if (qaCall) {
+        findings.push(`Variação no lote observada em ${machine.code}`);
+        appendSupervisorLog(management, supervisor, elapsedMin, {
+          kind: 'investigation',
+          targetLabel: `${machine.name} (${machine.code})`,
+          finding: `O lote em ${machine.code} apresentou sinais iniciais de variação.`,
+          actionTaken: `Pediu ao QA (${activeQA.name}) para acompanhar e deixou a produção seguindo.`,
+        });
+        pushSupervisorAdvisory(management, supervisor, elapsedMin, {
+          category: 'quality',
+          severity: 'attention',
+          message: `Chefe, o lote da ${machine.name} (${machine.code}) está apresentando variação. Pedi ao QA para acompanhar e deixei a produção seguindo por enquanto.`,
+          recommendedAction: 'Aguardar o retorno da inspeção do QA antes de parar a linha.',
+          targetMachineId: machineId,
+          canDelegateToSupervisor: false,
+        });
+        setBubble(supervisor, `Pedi pro QA dar uma olhada no lote da ${machine.code}.`, 'request', absNow, false, 8);
       }
     }
   }
@@ -650,20 +850,12 @@ function handleMachineInvestigation(
     );
     if (freeOp && style !== 'insecure_hesitant') {
       if (ctx.reassignEmployeeToMachine(freeOp.id, machineId)) {
+        findings.push(`Realocou ${freeOp.name} para ${machine.code}`);
         appendSupervisorLog(management, supervisor, elapsedMin, {
           kind: 'reorganization',
           targetLabel: `${machine.name} (${machine.code})`,
           finding: `${machine.code} estava sem operador no turno.`,
           actionTaken: `Realocou ${freeOp.name} para cobrir ${machine.code}.`,
-        });
-        pushSupervisorAdvisory(management, supervisor, elapsedMin, {
-          category: 'people',
-          severity: 'info',
-          message: `Reorganizei ${freeOp.name} para assumir ${machine.name} (${machine.code}), que estava descoberta.`,
-          recommendedAction: 'Confirmar escala se desejar manter a alocação.',
-          targetMachineId: machineId,
-          targetEmployeeId: freeOp.id,
-          canDelegateToSupervisor: false,
         });
       }
     }
@@ -713,12 +905,25 @@ function handleMachineInvestigation(
         recommendedAction:
           management.rawMaterial <= 24 ? 'Programar coleta de matéria-prima.' : undefined,
       });
+      findings.push(`Logística priorizada em ${machine.code}`);
       if (management.rawMaterial <= 24) {
         pushSupervisorAdvisory(management, supervisor, elapsedMin, {
           category: 'logistics',
           severity: 'urgent',
-          message: `Reorganizei o abastecimento da ${machine.code}, mas a matéria-prima geral está acabando.`,
+          message: `Chefe, o pessoal da ${machine.name} (${machine.code}) está esperando matéria-prima e o estoque geral está acabando. Já mandei priorizar o transporte.`,
           recommendedAction: 'Fechar compra ou despachar caminhão de coleta.',
+          targetMachineId: machineId,
+          canDelegateToSupervisor: false,
+        });
+      } else if (machine.status === 'NO_MATERIAL' || management.logisticsZones.packagingOutputBoxes >= 10) {
+        pushSupervisorAdvisory(management, supervisor, elapsedMin, {
+          category: 'logistics',
+          severity: 'attention',
+          message:
+            machineId === 'press'
+              ? `Chefe, o pessoal da ${machine.name} (${machine.code}) está esperando matéria-prima. Já mandei priorizar o transporte.`
+              : `Chefe, a saída da ${machine.name} (${machine.code}) acumulou caixas. Já mandei priorizar a retirada.`,
+          recommendedAction: 'Acompanhar o escoamento no chão de fábrica.',
           targetMachineId: machineId,
           canDelegateToSupervisor: false,
         });
@@ -743,6 +948,10 @@ function handleLogisticsZoneInvestigation(
 ): void {
   const { management, elapsedMin, absNow } = ctx;
   const z = management.logisticsZones;
+  const wh = ensureWarehouseState(management);
+  const perception = getPerceptionThreshold(supervisor);
+  const style = getSupervisorStyle(supervisor.personality);
+
   const hasBottleneck =
     (kind === 'dock' && (z.receivingDockRaw >= 1 || (management.trip.active && management.trip.phase === 'loading'))) ||
     (kind === 'expedition' && (z.packagingOutputBoxes >= 6 || z.expeditionBoxes >= 24 || (management.trip.active && management.trip.phase === 'loading'))) ||
@@ -750,6 +959,114 @@ function handleLogisticsZoneInvestigation(
 
   const zoneName =
     kind === 'dock' ? 'Doca de carga' : kind === 'expedition' ? 'Expedição' : 'Almoxarifado';
+
+  if (kind === 'warehouse') {
+    const storekeepers = getActiveStorekeepers(management, absNow);
+    const pendingMaintReqs = wh.requests.filter(
+      (r) => r.status === 'queued' && r.kind === 'maintenance_part'
+    );
+    const wrongPick = wh.requests.find((r) => r.status === 'error_wrong_part');
+    const backordered = wh.requests.filter((r) => r.status === 'backordered');
+    const hiddenDivergence = Object.values(wh.items).some(
+      (it) => Math.abs(it.systemRecorded - it.physical) > 0 || it.misplaced > 0
+    );
+    const dockWaiting = wh.inboundOrders.filter(
+      (o) => o.status === 'arrived_dock' || o.status === 'awaiting_putaway'
+    );
+
+    if (wrongPick && perception >= 0.45 && style !== 'manipulative_unreliable') {
+      wrongPick.status = 'queued';
+      wrongPick.needsRetryAfterError = true;
+      wrongPick.priority = 1;
+      wrongPick.supervisorPrioritized = true;
+      appendSupervisorLog(management, supervisor, elapsedMin, {
+        kind: 'intervention',
+        targetLabel: zoneName,
+        finding: `Separação incorreta no pedido ${wrongPick.id} (${wrongPick.originLabel}).`,
+        actionTaken: 'Determinou nova separação prioritária no almoxarifado.',
+        recommendedAction: 'Acompanhar atenção do almoxarife e conferir capacitação.',
+      });
+      pushSupervisorAdvisory(management, supervisor, elapsedMin, {
+        category: 'warehouse',
+        severity: 'urgent',
+        message: `Identifiquei erro de separação no almoxarifado para ${wrongPick.originLabel}; já recoloquei o pedido com prioridade máxima.`,
+        recommendedAction: 'Verificar histórico do almoxarife ou treinar controle de estoque.',
+        canDelegateToSupervisor: false,
+      });
+      setBubble(supervisor, 'Separação veio errada aqui — prioridade pra corrigir!', 'alert', absNow, false, 8);
+      return;
+    }
+
+    if (wh.aisleCongested && style !== 'manipulative_unreliable') {
+      appendSupervisorLog(management, supervisor, elapsedMin, {
+        kind: 'logistics',
+        targetLabel: zoneName,
+        finding: 'Corredor do almoxarifado congestionado ou cargas paradas no recebimento.',
+        actionTaken: 'Organizou prioridade de guarda e circulação.',
+        recommendedAction: 'Liberar instalação do almoxarifado ou acelerar descarga.',
+      });
+      pushSupervisorAdvisory(management, supervisor, elapsedMin, {
+        category: 'warehouse',
+        severity: 'attention',
+        message: 'O corredor do almoxarifado está congestionado e atrasando separação e guarda de cargas.',
+        recommendedAction: 'Conferir a área de recebimento e desobstruir o almoxarifado.',
+        canDelegateToSupervisor: false,
+      });
+    }
+
+    if (pendingMaintReqs.length > 0 && pendingMaintReqs[0].priority > 1) {
+      reprioritizeWarehouseRequest(management, pendingMaintReqs[0].id, 1);
+      appendSupervisorLog(management, supervisor, elapsedMin, {
+        kind: 'logistics',
+        targetLabel: zoneName,
+        finding: `Pedido técnico ${pendingMaintReqs[0].id} aguardando na fila.`,
+        actionTaken: 'Antecipou prioridade do pedido no almoxarifado.',
+      });
+    }
+
+    if (hiddenDivergence && perception >= 0.56 && absNow - wh.lastInventoryAuditAtMin >= 90) {
+      const auditScheduled = wh.requests.some(
+        (r) => r.kind === 'inventory_check' && r.status !== 'delivered' && r.status !== 'cancelled'
+      );
+      if (!auditScheduled && storekeepers.length > 0 && style !== 'insecure_hesitant') {
+        schedulePhysicalInventoryAudit(management, supervisor.name, elapsedMin);
+        appendSupervisorLog(management, supervisor, elapsedMin, {
+          kind: 'investigation',
+          targetLabel: zoneName,
+          finding: 'Sinais de divergência entre fichário e prateleiras físicas.',
+          actionTaken: 'Solicitou inventário físico de conferência ao almoxarife.',
+        });
+        pushSupervisorAdvisory(management, supervisor, elapsedMin, {
+          category: 'warehouse',
+          severity: 'attention',
+          message: 'Notei itens fora do lugar e suspeita de divergência no almoxarifado; pedi conferência física.',
+          recommendedAction: 'Acompanhar o resultado do inventário físico no painel do almoxarifado.',
+          canDelegateToSupervisor: false,
+        });
+      }
+    }
+
+    if (backordered.length > 0 || wh.items.packaging_box.available <= wh.items.packaging_box.criticalThreshold) {
+      pushSupervisorAdvisory(management, supervisor, elapsedMin, {
+        category: 'warehouse',
+        severity: 'urgent',
+        message:
+          backordered.length > 0
+            ? `Há pedido parado no almoxarifado por falta física (${backordered[0].originLabel}).`
+            : 'O estoque físico de caixas de embalagem está no limite crítico.',
+        recommendedAction: 'Emitir pedido de reposição no almoxarifado.',
+        canDelegateToSupervisor: false,
+      });
+    } else if (dockWaiting.length >= 2 && storekeepers.length === 0) {
+      pushSupervisorAdvisory(management, supervisor, elapsedMin, {
+        category: 'warehouse',
+        severity: 'attention',
+        message: 'Há entregas aguardando conferência no recebimento e nenhum almoxarife escalado no turno.',
+        recommendedAction: 'Contratar ou escalar um almoxarife para conferência física.',
+        canDelegateToSupervisor: false,
+      });
+    }
+  }
 
   if (hasBottleneck) {
     const res = prioritizeLogisticsBySupervisor(management, supervisor, absNow);
@@ -771,7 +1088,7 @@ function handleLogisticsZoneInvestigation(
         canDelegateToSupervisor: false,
       });
     }
-  } else {
+  } else if (kind !== 'warehouse') {
     appendSupervisorLog(management, supervisor, elapsedMin, {
       kind: 'investigation',
       targetLabel: zoneName,
@@ -858,6 +1175,20 @@ export function stepSupervisors(ctx: SupervisorStepContext): void {
       (emp.breakBehavior ?? 'working') === 'working'
   );
 
+  // Recuperação de segurança: se um escalonamento de QA estava em 'supervisor_checking',
+  // mas nenhum supervisor ativo/disponível está mais indo atendê-lo, devolve para 'pending'.
+  for (const esc of management.qaEscalations ?? []) {
+    if (esc.status !== 'supervisor_checking') continue;
+    const stillTargeted = supervisors.some(
+      (sup) =>
+        sup.supervisorState?.targetKind === 'quality_escalation' &&
+        sup.supervisorState?.targetId === esc.id
+    );
+    if (!stillTargeted) {
+      esc.status = 'pending';
+    }
+  }
+
   for (const sup of supervisors) {
     const routine = ensureSupervisorRoutine(sup, ctx);
     const curX = sup.worldX ?? routine.targetX;
@@ -866,6 +1197,20 @@ export function stepSupervisors(ctx: SupervisorStepContext): void {
     if (sup.worldY === undefined) sup.worldY = curY;
 
     if (routine.phase === 'moving' || routine.phase === 'patrolling') {
+      // Desvio no meio da ronda (throttled ~0.8m de jogo) para reagir a problemas reais próximos ou chamados do QA
+      if (absNow - routine.lastObservationAtMin >= 0.8) {
+        routine.lastObservationAtMin = absNow;
+        const deviation = findMidPatrolDeviationTarget(sup, routine, ctx);
+        if (deviation) {
+          routine.targetKind = deviation.kind;
+          routine.targetId = deviation.id;
+          routine.targetLabel = deviation.label;
+          routine.targetX = deviation.x;
+          routine.targetY = deviation.y;
+          routine.visibleAction = `Desviando rota para ${deviation.label}`;
+        }
+      }
+
       const dist = Math.hypot(routine.targetX - curX, routine.targetY - curY);
       if (dist <= 0.65) {
         if (routine.targetKind === 'employee' && routine.targetId) {
@@ -915,14 +1260,17 @@ export function stepSupervisors(ctx: SupervisorStepContext): void {
               actionTaken: res.actionTaken,
               recommendedAction: res.recommendedAction,
             });
-            pushSupervisorAdvisory(management, sup, elapsedMin, {
-              category: 'quality',
-              severity: res.severity,
-              message: res.advisoryMessage,
-              recommendedAction: res.recommendedAction,
-              targetMachineId: esc.machineId,
-              canDelegateToSupervisor: false,
-            });
+            // Só gera aviso ao jogador quando há relevância real (defeito confirmado ou parada desnecessária)
+            if (res.severity !== 'info' || res.unnecessaryStop) {
+              pushSupervisorAdvisory(management, sup, elapsedMin, {
+                category: 'quality',
+                severity: res.severity,
+                message: res.advisoryMessage,
+                recommendedAction: res.recommendedAction,
+                targetMachineId: esc.machineId,
+                canDelegateToSupervisor: false,
+              });
+            }
           }
         } else if (
           routine.targetKind === 'warehouse' ||

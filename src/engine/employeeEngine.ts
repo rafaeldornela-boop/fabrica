@@ -136,6 +136,15 @@ export const ROLE_COMPETENCY_WEIGHTS: Record<EmployeeRole, CompetencyWeights> = 
     technical_knowledge: 0.14,
     leadership: 0.1,
   },
+  storekeeper: {
+    organization: 0.28,
+    analysis: 0.22,
+    technical_knowledge: 0.18,
+    operation: 0.14,
+    quality: 0.1,
+    communication: 0.04,
+    safety: 0.04,
+  },
 };
 
 export const ACTIVITY_COMPETENCY_WEIGHTS: Record<EmployeeActivityType, CompetencyWeights> = {
@@ -163,6 +172,7 @@ export const ACTIVITY_COMPETENCY_WEIGHTS: Record<EmployeeActivityType, Competenc
     quality: 0.12,
     safety: 0.1,
   },
+  warehouse: ROLE_COMPETENCY_WEIGHTS.storekeeper,
 };
 
 export const ACTIVITY_TO_PRIMARY_ROLE: Record<EmployeeActivityType, EmployeeRole> = {
@@ -178,6 +188,7 @@ export const ACTIVITY_TO_PRIMARY_ROLE: Record<EmployeeActivityType, EmployeeRole
   cleaning: 'cleaner',
   safety_prevention: 'supervisor',
   commissioning: 'operator',
+  warehouse: 'storekeeper',
 };
 
 export const TRAINING_COMPETENCY_TARGETS: Record<
@@ -222,6 +233,13 @@ export const TRAINING_COMPETENCY_TARGETS: Record<
     safety: 9,
     organization: 8,
     technical_knowledge: 4,
+  },
+  warehouse_logistics: {
+    organization: 11,
+    analysis: 8,
+    technical_knowledge: 6,
+    quality: 5,
+    safety: 4,
   },
 };
 

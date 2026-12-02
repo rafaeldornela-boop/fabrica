@@ -65,11 +65,22 @@ import {
   syncLegacySkillFields,
 } from './employeeEngine';
 import {
+  abortLogisticsTaskAndReturnCargo,
   createInitialForkliftState,
   createInitialLogisticsZones,
   releaseEmployeeFromLogistics,
   syncLogisticsZonesWithTotals,
 } from './logisticsSystem';
+import {
+  createInitialWarehouseState,
+  ensureWarehouseState,
+  getWarehouseItemDef,
+  isSparePartItem,
+  placeWarehousePurchaseOrder,
+  registerTruckReceivingOrder,
+  releaseStorekeeperFromTasks,
+  syncWarehouseMirrors,
+} from './warehouseSystem';
 import { computeEmergentClimateDriftPerMin } from './supervisorSystem';
 import {
   canPlaceMachineInHall,
@@ -192,6 +203,7 @@ export const STAFF_ROLE_DEFINITIONS: StaffRoleDefinition[] = [
   { role: 'marketer', name: 'Analista de marketing', description: 'Atua na divulgação da marca, catálogo e relacionamento comercial da fábrica.', salaryPerShift: 230 },
   { role: 'engineer', name: 'Engenheiro de processos', description: 'Conduz projetos industriais no laboratório de P&D e padronização de estações.', salaryPerShift: 295 },
   { role: 'trainer', name: 'Instrutor', description: 'Ministra treinamentos práticos e acompanha certificações no centro de ensino.', salaryPerShift: 205 },
+  { role: 'storekeeper', name: 'Almoxarife', description: 'Recebe cargas, confere entregas, organiza o almoxarifado físico e separa peças e materiais por prioridade.', salaryPerShift: 210 },
 ];
 
 const recruitmentNames = ['Ana Paula', 'João Vitor', 'Paulo Henrique', 'Denise', 'Carlos', 'Letícia', 'André', 'Marta', 'Robson', 'Sueli', 'Bruno', 'Camila', 'Diego', 'Patrícia', 'Érica', 'Samuel', 'Júlia', 'Renato', 'Michele', 'Fábio', 'Tatiane', 'Vitor', 'Luana', 'Eduardo'];
@@ -205,6 +217,7 @@ export const TRAINING_COURSES: Array<{ id: TrainingCourseId; name: string; descr
   { id: 'process_improvement', name: 'Melhoria de processos', description: 'Análise de fluxo, apontamento de paradas e organização de posto.', durationMin: 150, cost: 520, skillGain: 12, knowledgeGain: 18, certification: 'Melhoria contínua' },
   { id: 'painting_finishing', name: 'Pintura e acabamento eletrostático', description: 'Habilitação técnica para cabines eletrostáticas e robôs de pintura.', durationMin: 95, cost: 340, skillGain: 10, knowledgeGain: 14, certification: 'Pintura industrial' },
   { id: 'forklift_operation', name: 'Operação de empilhadeira', description: 'Capacitação prática em movimentação de paletes, empilhadeira e segurança logística.', durationMin: 80, cost: 290, skillGain: 10, knowledgeGain: 10, certification: 'Operação de empilhadeira' },
+  { id: 'warehouse_logistics', name: 'Almoxarifado e controle de estoque', description: 'Práticas de conferência física, endereçamento de prateleiras, inventário e separação por prioridade.', durationMin: 85, cost: 280, skillGain: 10, knowledgeGain: 14, certification: 'Almoxarifado e controle de estoque' },
 ];
 
 const interviewTopics: Record<InterviewTopic, { label: string; reveal: (candidate: CandidateState) => string }> = {
@@ -459,6 +472,32 @@ export function changeEmployeeRole(
     employee.activeTicketId = null;
     employee.mechanicActionLabel = null;
   }
+  if (employee.activeLogisticsTaskId) {
+    const logTask = state.logisticsTasks.find((t) => t.id === employee.activeLogisticsTaskId);
+    if (logTask) {
+      abortLogisticsTaskAndReturnCargo(state, logTask, employee);
+    } else {
+      releaseEmployeeFromLogistics(state, employee);
+    }
+  }
+  if (newRole !== 'supervisor' && employee.supervisorState) {
+    if (
+      employee.supervisorState.targetKind === 'quality_escalation' &&
+      employee.supervisorState.targetId
+    ) {
+      const esc = state.qaEscalations.find(
+        (e) => e.id === employee.supervisorState?.targetId && e.status === 'supervisor_checking'
+      );
+      if (esc) esc.status = 'pending';
+    }
+    employee.supervisorState = undefined;
+  }
+  if (newRole !== 'quality' && employee.qaState) {
+    employee.qaState = undefined;
+  }
+  if (newRole !== 'storekeeper' && employee.storekeeperState) {
+    releaseStorekeeperFromTasks(state, employee);
+  }
   recordEmployeeHistory(state, employee, `Função alterada para ${def.name}`, elapsedMin);
   syncDutyCounts(state, state.totalElapsedMin + elapsedMin);
   return true;
@@ -617,12 +656,29 @@ export function dismissEmployee(state: ManagementState, employeeId: string, elap
   }
   if (employee.activeLogisticsTaskId) {
     const logTask = state.logisticsTasks.find((t) => t.id === employee.activeLogisticsTaskId);
-    if (logTask && logTask.status !== 'completed' && logTask.status !== 'cancelled') {
-      logTask.assignedEmployeeId = null;
-      logTask.assignedEmployeeName = undefined;
-      logTask.status = 'queued';
+    if (logTask) {
+      abortLogisticsTaskAndReturnCargo(state, logTask, employee);
+    } else {
+      releaseEmployeeFromLogistics(state, employee);
     }
-    releaseEmployeeFromLogistics(state, employee);
+  }
+  if (employee.supervisorState) {
+    if (
+      employee.supervisorState.targetKind === 'quality_escalation' &&
+      employee.supervisorState.targetId
+    ) {
+      const esc = state.qaEscalations.find(
+        (e) => e.id === employee.supervisorState?.targetId && e.status === 'supervisor_checking'
+      );
+      if (esc) esc.status = 'pending';
+    }
+    employee.supervisorState = undefined;
+  }
+  if (employee.qaState) {
+    employee.qaState = undefined;
+  }
+  if (employee.storekeeperState) {
+    releaseStorekeeperFromTasks(state, employee);
   }
   state.departuresToday += 1;
   if (fgtsFine > 0) postAccounting(state, 'severance', `Multa rescisória de FGTS (40%): ${employee.name}`, -fgtsFine, elapsedMin);
@@ -834,6 +890,16 @@ export function createInitialManagementState(): ManagementState {
     qaEscalations: [],
     qaMetrics: createInitialQAMetrics(),
     nextQASeq: 1,
+    warehouse: createInitialWarehouseState(70, createInitialSpareParts(), 3, 140),
+    autoHandledSummary: {
+      routineRestocks: 0,
+      autoAssignments: 0,
+      commissioningGuides: 0,
+      facilityRepairs: 0,
+      qaResolutions: 0,
+      warehouseCleanups: 0,
+      employeeMediations: 0,
+    },
   };
   for (const emp of state.employees) {
     syncLegacySkillFields(emp);
@@ -1051,8 +1117,11 @@ function processLogisticsStop(state: ManagementState, stopId: LogisticsStopId, e
       const capacity = warehouse ? 320 : 210;
       const received = Math.max(0, Math.min(quantity, capacity - state.rawMaterial));
       state.rawMaterial += received;
-      // Deposita fisicamente na doca de recebimento para a empilhadeira levar ao almoxarifado geral
+      // Deposita fisicamente na doca de recebimento e registra na conferência do almoxarifado
       state.logisticsZones.receivingDockRaw += received;
+      if (received > 0) {
+        registerTruckReceivingOrder(state, 'raw_material', quantity, received, stop.name, elapsedMin);
+      }
       state.trip.collectedRawMaterial = (state.trip.collectedRawMaterial ?? 0) + received;
       if (received > 0) { state.rawMaterialLowEmitted = false; state.rawMaterialEmptyEmitted = false; }
       contract.deliveredUnits += received;
@@ -2112,7 +2181,8 @@ export function advanceToNextCompanyDay(state: ManagementState, previousDayDurat
 export function buySparePart(
   state: ManagementState,
   partId: SparePartId,
-  elapsedMin: number
+  elapsedMin: number,
+  linkedTicketId?: string
 ): boolean {
   const def = getSparePartDefinition(partId);
   const totalCost = def.unitCost * def.packQty;
@@ -2120,11 +2190,37 @@ export function buySparePart(
   postAccounting(
     state,
     'maintenance',
-    `Compra de peça: ${def.shortName} (×${def.packQty})`,
+    `Pedido de peça: ${def.shortName} (×${def.packQty})`,
     -totalCost,
     elapsedMin
   );
-  state.spareParts[partId] = (state.spareParts[partId] ?? 0) + def.packQty;
+  placeWarehousePurchaseOrder(state, partId, 1, elapsedMin, {
+    costAppliedExternally: true,
+    linkedTicketId,
+  });
+  return true;
+}
+
+export function buyWarehouseSupply(
+  state: ManagementState,
+  itemId: Parameters<typeof getWarehouseItemDef>[0],
+  packCount: number,
+  elapsedMin: number
+): boolean {
+  const def = getWarehouseItemDef(itemId);
+  const packs = Math.max(1, Math.round(packCount));
+  const totalCost = Math.round(def.unitCost * def.packQty * packs * 100) / 100;
+  if (state.cash < totalCost) return false;
+  postAccounting(
+    state,
+    isSparePartItem(itemId) ? 'maintenance' : 'purchase',
+    `Pedido ao almoxarifado: ${def.shortName} (×${def.packQty * packs})`,
+    -totalCost,
+    elapsedMin
+  );
+  placeWarehousePurchaseOrder(state, itemId, packs, elapsedMin, {
+    costAppliedExternally: true,
+  });
   return true;
 }
 
@@ -2182,6 +2278,7 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
               : undefined,
           }
         : null,
+      storekeeperState: item.storekeeperState ? { ...item.storekeeperState } : null,
     })),
     candidates: state.candidates.map((item) => ({
       ...item,
@@ -2238,6 +2335,31 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
     qaPendingCalls: (state.qaPendingCalls ?? []).map((c) => ({ ...c })),
     qaEscalations: (state.qaEscalations ?? []).map((e) => ({ ...e })),
     qaMetrics: { ...(state.qaMetrics ?? createInitialQAMetrics()) },
+    warehouse: (() => {
+      const wh = ensureWarehouseState(state);
+      syncWarehouseMirrors(state);
+      return {
+        ...wh,
+        items: Object.fromEntries(
+          Object.entries(wh.items).map(([k, v]) => [k, { ...v }])
+        ) as ManagementState['warehouse']['items'],
+        inboundOrders: wh.inboundOrders.map((o) => ({ ...o })),
+        requests: wh.requests.map((r) => ({ ...r })),
+        history: wh.history.map((h) => ({ ...h })),
+        alerts: wh.alerts.map((a) => ({ ...a })),
+      };
+    })(),
+    autoHandledSummary: state.autoHandledSummary
+      ? { ...state.autoHandledSummary }
+      : {
+          routineRestocks: 0,
+          autoAssignments: 0,
+          commissioningGuides: 0,
+          facilityRepairs: 0,
+          qaResolutions: 0,
+          warehouseCleanups: 0,
+          employeeMediations: 0,
+        },
     ledger: state.ledger.map((item) => ({ ...item })),
   };
 }

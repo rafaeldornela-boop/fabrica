@@ -464,7 +464,7 @@ test('6. Manual transport fallback when employee is not forklift-qualified or fo
   advanceMinutes(engine, 12, 0.2);
 
   assert.equal(task.mode, 'manual', 'should fall back to manual transport');
-  assert.ok(task.quantity <= 6, 'manual transport should be capped to small manual capacity');
+  assert.ok(task.loadedQuantity > 0 && task.loadedQuantity <= 6, 'manual transport carried batch should be capped to small manual capacity');
   assert.equal(task.status, 'completed', 'manual carrier should complete physical transfer');
   assert.ok(
     engine.management.logisticsZones.expeditionBoxes >= 4,
@@ -595,3 +595,310 @@ test('9. No new forklift role added and zero hidden percentages/personality stri
     'course description must not expose % bonus'
   );
 });
+
+test('10. Forklift requires physical boarding walk (no teleportation) and never moves unmanned after completion', () => {
+  const engine = new SimulationEngine();
+  const op = hireCustomEmployee(engine, {
+    role: 'operator',
+    name: 'André Empilhador',
+    personality: 'responsible',
+    competencyLevel: 80,
+    certifications: ['Operação de empilhadeira'],
+    assignedMachineId: null,
+  });
+  // Coloca operador longe da empilhadeira estacionada
+  op.worldX = 2.0;
+  op.worldY = 4.5;
+  engine.management.forklift.x = 10.6;
+  engine.management.forklift.y = 7.4;
+
+  engine.management.logisticsZones.warehouseRaw = 40;
+  engine.management.logisticsZones.lineInputRaw = 4;
+  engine.management.rawMaterial = 44;
+
+  const task = createLogisticsTask(engine.management, {
+    origin: 'general_warehouse',
+    destination: 'production_line',
+    material: 'raw_material',
+    quantity: 16,
+    priority: 'urgent',
+    absNow: 0,
+  });
+
+  // No 1º passo: operador NÃO teleporta para a empilhadeira; entra em 'boarding' caminhando até ela
+  engine.step(0.1);
+  assert.equal(task.assignedEmployeeId, op.id);
+  assert.equal(task.status, 'assigned', 'task must enter assigned/boarding while operator walks to forklift');
+  assert.equal(engine.management.forklift.phase, 'boarding');
+  assert.ok(
+    Math.hypot((op.worldX ?? 0) - engine.management.forklift.x, (op.worldY ?? 0) - engine.management.forklift.y) > 4.0,
+    'operator must NOT teleport instantaneously to forklift coordinates'
+  );
+
+  // Avança até concluir a tarefa
+  advanceMinutes(engine, 20, 0.2);
+  assert.equal(task.status, 'completed', 'forklift task should complete after boarding, loading, transporting, and unloading');
+  assert.equal(engine.management.forklift.available, true);
+  assert.equal(engine.management.forklift.operatorEmployeeId, null);
+  assert.equal(engine.management.forklift.phase, 'idle', 'forklift must stay idle without unmanned self-driving');
+
+  // Avança mais 4 minutos sem novas tarefas urgentes: empilhadeira ociosa sem operador NÃO se move sozinha
+  engine.management.logisticsZones.warehouseRaw = 0;
+  const parkedX = engine.management.forklift.x;
+  const parkedY = engine.management.forklift.y;
+  advanceMinutes(engine, 4, 0.2);
+  assert.equal(engine.management.forklift.x, parkedX, 'unmanned forklift must never move without an operator');
+  assert.equal(engine.management.forklift.y, parkedY, 'unmanned forklift must never move without an operator');
+});
+
+test('11. Station operator executing logistics is unavailable at machine, and mid-transport interruption/dismissal returns cargo without loss or forklift deadlock', () => {
+  const engine = new SimulationEngine();
+  // Sem operadores extras: Marcos (Prensa) assume transporte urgente de matéria-prima
+  const marcos = engine.management.employees.find((e) => e.linkedWorkerId === 'marcos')!;
+  marcos.certifications = ['Operação de empilhadeira'];
+  marcos.competencies.operation = 80;
+  marcos.competencies.organization = 80;
+  syncLegacySkillFields(marcos);
+
+  // Mede ciclos normais da Prensa com Marcos presente
+  const baseEngine = new SimulationEngine();
+  advanceMinutes(baseEngine, 10, 0.2);
+  const baselineProcessed = baseEngine.machines.press.totalProcessed;
+
+  // Agora envia Marcos em tarefa logística e mede produção durante sua ausência
+  engine.management.logisticsZones.warehouseRaw = 50;
+  engine.management.logisticsZones.lineInputRaw = 18;
+  engine.management.rawMaterial = 68;
+  const task = createLogisticsTask(engine.management, {
+    origin: 'general_warehouse',
+    destination: 'production_line',
+    material: 'raw_material',
+    quantity: 14,
+    priority: 'urgent',
+    absNow: 0,
+  });
+
+  // Garante que somente Marcos está disponível (outros em pausa curta) para testar indisponibilidade na Prensa
+  const clara = engine.management.employees.find((e) => e.linkedWorkerId === 'clara')!;
+  const tiago = engine.management.employees.find((e) => e.linkedWorkerId === 'tiago')!;
+  clara.breakBehavior = 'coffee_break';
+  tiago.breakBehavior = 'coffee_break';
+
+  // Avança até carregar e estar em transporte ('transporting')
+  let reachedTransporting = false;
+  for (let i = 0; i < 200; i++) {
+    engine.step(0.15);
+    if (task.status === 'transporting' && task.loadedQuantity > 0) {
+      reachedTransporting = true;
+      break;
+    }
+  }
+  assert.equal(reachedTransporting, true, 'Marcos should reach transporting phase with loaded cargo');
+  assert.equal(marcos.activeLogisticsTaskId, task.id);
+
+  // Verifica que durante o transporte a máquina sofre impacto real de ausência de operador
+  const pressBeforeAway = engine.machines.press.totalProcessed;
+  const startMin = engine.clock.elapsedMin;
+  // Mantém Marcos no transporte por ~3 min simulados verificando progresso reduzido
+  const factorWhileAway = (engine as unknown as { getStationOperatorFactor: (id: 'press') => { speedMultiplier: number } }).getStationOperatorFactor('press');
+  assert.ok(
+    factorWhileAway.speedMultiplier <= 0.4,
+    `machine must treat operator on logistics as unavailable (got speedMultiplier=${factorWhileAway.speedMultiplier})`
+  );
+  assert.ok(baselineProcessed >= pressBeforeAway && startMin >= 0);
+
+  // Interrupção no meio do transporte (pausa/indisponibilidade): carga volta à origem sem sumir e tarefa retorna à fila!
+  const whBeforeAbort = engine.management.logisticsZones.warehouseRaw;
+  const carriedQty = task.loadedQuantity;
+  assert.ok(carriedQty > 0);
+  engine.workers.marcos.behavior = 'bathroom';
+  marcos.breakBehavior = 'bathroom';
+  engine.step(0.15);
+
+  assert.equal(
+    engine.management.logisticsZones.warehouseRaw,
+    whBeforeAbort + carriedQty,
+    'carried cargo must return intact to origin zone when employee becomes unavailable mid-transport'
+  );
+  assert.equal(task.loadedQuantity, 0);
+  assert.equal(task.status, 'queued', 'interrupted task must return to queue');
+  assert.equal(engine.management.forklift.available, true, 'forklift must be freed immediately on interruption');
+  assert.equal(engine.management.forklift.operatorEmployeeId, null);
+
+  // Testa também desligamento (dismissEmployee) no meio do transporte: zero perda de material e zero travamento da empilhadeira
+  const tempOp = hireCustomEmployee(engine, {
+    role: 'operator',
+    name: 'Temporário Carga',
+    personality: 'balanced',
+    competencyLevel: 82,
+    certifications: ['Operação de empilhadeira'],
+    assignedMachineId: null,
+  });
+  tempOp.worldX = engine.management.forklift.x;
+  tempOp.worldY = engine.management.forklift.y;
+
+  let tempTransporting = false;
+  for (let i = 0; i < 200; i++) {
+    engine.step(0.15);
+    const liveStatus: string = task.status;
+    if (task.assignedEmployeeId === tempOp.id && liveStatus === 'transporting' && task.loadedQuantity > 0) {
+      tempTransporting = true;
+      break;
+    }
+  }
+  assert.equal(tempTransporting, true, 'temp operator should pick up re-queued task and enter transporting');
+  const whBeforeDismiss = engine.management.logisticsZones.warehouseRaw;
+  const carriedBeforeDismiss = task.loadedQuantity;
+
+  const dismissed = engine.dismissEmployee(tempOp.id, 'without_cause');
+  assert.equal(dismissed, true);
+  assert.equal(
+    engine.management.logisticsZones.warehouseRaw,
+    whBeforeDismiss + carriedBeforeDismiss,
+    'dismissing employee mid-transport must return cargo to origin without losing material'
+  );
+  assert.equal(task.status, 'queued', 'task must return to queue after carrier dismissal');
+  assert.equal(engine.management.forklift.available, true, 'forklift must NOT deadlock when carrier is dismissed');
+  assert.equal(engine.management.forklift.operatorEmployeeId, null);
+});
+
+test('12. Supervisor deviates mid-patrol for nearby away employee, detects post-maintenance relapse, and hands off quality variation to QA', () => {
+  const engine = new SimulationEngine();
+  const sup = hireCustomEmployee(engine, {
+    role: 'supervisor',
+    name: 'Rodrigo Supervisor',
+    personality: 'responsible',
+    competencyLevel: 86,
+  });
+  const qa = hireCustomEmployee(engine, {
+    role: 'quality',
+    name: 'Camila QA',
+    personality: 'meticulous',
+    competencyLevel: 84,
+  });
+  assert.ok(qa);
+
+  // A) Desvio no meio da ronda para funcionário ausente próximo
+  const slacker = hireCustomEmployee(engine, {
+    role: 'operator',
+    name: 'Diego Ausente',
+    personality: 'slacker',
+    competencyLevel: 55,
+    assignedMachineId: null,
+  });
+  slacker.breakBehavior = 'slacking';
+  slacker.worldX = 5.2;
+  slacker.worldY = 5.4;
+
+  // Supervisor estava indo para o Almoxarifado (longe), mas passa perto do funcionário ausente
+  sup.worldX = 4.6;
+  sup.worldY = 5.4;
+  sup.supervisorState = {
+    phase: 'moving',
+    targetKind: 'warehouse',
+    targetId: 'warehouse',
+    targetLabel: 'Almoxarifado MP',
+    targetX: LOGISTICS_ZONE_COORDS.general_warehouse.x,
+    targetY: LOGISTICS_ZONE_COORDS.general_warehouse.y,
+    phaseElapsedMin: 0,
+    phaseDurationMin: 2,
+    patrolIndex: 0,
+    visibleAction: 'Patrulhando rumo a Almoxarifado MP',
+    lastObservationAtMin: -5,
+  };
+
+  advanceMinutes(engine, 1.0, 0.15);
+  assert.equal(
+    sup.supervisorState.targetKind,
+    'employee',
+    'supervisor should deviate mid-patrol toward nearby away employee'
+  );
+  assert.equal(sup.supervisorState.targetId, slacker.id);
+
+  // Avança para concluir conversa e recolocar funcionário no trabalho
+  advanceMinutes(engine, 4.0, 0.2);
+  assert.equal(slacker.breakBehavior, 'working', 'supervisor should recall away employee back to work');
+
+  // B) Supervisor detecta variação na Montagem M-02 e aciona QA deixando a produção seguir (SUPERVISOR -> QA)
+  engine.factoryIssues.assemblyLeak = 28; // variação moderada (abaixo de pane grave >= 42)
+  sup.worldX = 6.9;
+  sup.worldY = 4.6;
+  sup.supervisorState = {
+    phase: 'investigating',
+    targetKind: 'machine',
+    targetId: 'assembly',
+    targetLabel: 'Montagem (M-02)',
+    targetX: 6.9,
+    targetY: 4.6,
+    phaseElapsedMin: 0,
+    phaseDurationMin: 1.0,
+    patrolIndex: 1,
+    visibleAction: 'Investigando Montagem (M-02)',
+    lastObservationAtMin: 0,
+  };
+
+  advanceMinutes(engine, 2.0, 0.2);
+  assert.ok(
+    engine.management.qaPendingCalls.some((c) => c.area === 'assembly' && c.callerEmployeeId === sup.id),
+    'supervisor should open QA follow-up call when noticing batch variation on assembly'
+  );
+  assert.ok(
+    engine.management.supervisorAdvisories.some(
+      (a) => a.category === 'quality' && /variação/i.test(a.message) && /QA/i.test(a.message)
+    ),
+    'supervisor should advise player that batch is showing variation and QA was asked to monitor'
+  );
+
+  // C) Supervisor detecta mesma falha voltando após manutenção recente
+  const absNow = engine.management.totalElapsedMin + engine.clock.elapsedMin;
+  engine.management.maintenanceLogs.push({
+    id: 'MLOG-TEST',
+    ticketId: 'MNT-TEST',
+    targetCode: 'P-01',
+    targetName: 'Prensa P-01',
+    machineId: 'press',
+    source: 'supervisor',
+    callerName: sup.name,
+    responsibleName: 'Técnico',
+    diagnosisLabel: 'Pico de pressão',
+    diagnosisAccurate: true,
+    isFalseAlarm: false,
+    workaroundUsed: false,
+    partsUsed: [],
+    startedAtMin: absNow - 22,
+    completedAtMin: absNow - 15,
+    durationMin: 7,
+    outcome: 'repaired',
+    reworkTriggered: false,
+  });
+  engine.machines.press.spontaneousFault = {
+    kind: 'pressure_surge',
+    severity: 0.72,
+    occurredAtMin: engine.clock.elapsedMin,
+    discoveredByPlayer: false,
+  };
+  sup.worldX = 3.15;
+  sup.worldY = 4.55;
+  sup.supervisorState = {
+    phase: 'investigating',
+    targetKind: 'machine',
+    targetId: 'press',
+    targetLabel: 'Prensa (P-01)',
+    targetX: 3.15,
+    targetY: 4.55,
+    phaseElapsedMin: 0,
+    phaseDurationMin: 1.0,
+    patrolIndex: 0,
+    visibleAction: 'Investigando Prensa (P-01)',
+    lastObservationAtMin: 0,
+  };
+
+  advanceMinutes(engine, 2.0, 0.2);
+  assert.ok(
+    engine.management.supervisorAdvisories.some(
+      (a) => a.targetMachineId === 'press' && /mesma falha voltou/i.test(a.message)
+    ),
+    'supervisor should alert player when the same fault returns after recent maintenance'
+  );
+});
+

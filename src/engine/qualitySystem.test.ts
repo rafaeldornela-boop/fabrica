@@ -767,4 +767,108 @@ describe('Sistema de Qualidade (QA) Integrado', () => {
       `esperava followUpOutcome atualizado no registro original, obtido: ${origRecord.followUpOutcome}`
     );
   });
+
+  it('não duplica descarte ao resolver pela gerência, fecha escalonamento pendente e recupera escalonamento órfão', () => {
+    const engine = new SimulationEngine();
+    const qa = hireRole(engine, 'quality');
+    const sup = hireRole(engine, 'supervisor');
+
+    engine.management.finishedGoods = 12;
+    engine.management.logisticsZones.expeditionBoxes = 12;
+    engine.management.logisticsZones.packagingOutputBoxes = 0;
+
+    const record: QAInspectionRecord = {
+      id: 'QAI-SCRAP-1',
+      dateLabel: 'Dia 1 · 09:00',
+      timeMin: 60,
+      productId: 'basic_component',
+      productName: 'Componente Básico',
+      lotCode: 'LOTE-D1-SCRAP',
+      sampleSize: 5,
+      area: 'packaging',
+      areaLabel: QA_AREA_LABELS.packaging,
+      machineId: 'packaging',
+      inspectorId: qa.id,
+      inspectorName: qa.name,
+      involvedEmployeeId: null,
+      involvedEmployeeName: null,
+      operatorStatement: null,
+      outcome: 'evident_defect',
+      problemSummary: 'Encontradas 3 peças com selagem irregular.',
+      evidenceNotes: ['Encontradas 3 caixas com selagem irregular.'],
+      hypotheses: [{ kind: 'machine', evidenceNote: 'Sinais de variação na embalagem.' }],
+      decision: 'called_supervisor',
+      actionTaken: 'Acionou supervisor.',
+      followUpOutcome: null,
+      status: 'awaiting_supervisor',
+      reworkCount: 0,
+      scrapCount: 0,
+      quarantinedCount: 0,
+      trueDefectPresent: true,
+      misinterpreted: false,
+      escalatedToSupervisorId: sup.id,
+    };
+    const esc: QASupervisorEscalation = {
+      id: 'QAE-SCRAP-1',
+      recordId: record.id,
+      qaEmployeeId: qa.id,
+      qaEmployeeName: qa.name,
+      area: 'packaging',
+      machineId: 'packaging',
+      createdAtMin: 60,
+      status: 'supervisor_checking',
+      summary: record.problemSummary,
+    };
+    engine.management.qaInspections.push(record);
+    engine.management.qaEscalations.push(esc);
+    qa.qaState = {
+      phase: 'waiting',
+      stage: 'record',
+      targetArea: 'packaging',
+      targetLabel: QA_AREA_LABELS.packaging,
+      targetX: 7.75,
+      targetY: 8.15,
+      phaseElapsedMin: 0,
+      phaseDurationMin: 5,
+      patrolIndex: 0,
+      visibleAction: 'Aguardando verificação do supervisor',
+      waitingForEscalationId: esc.id,
+      inspectionsCompletedToday: 1,
+    };
+
+    // 1) Se supervisor troca de cargo sem concluir, escalonamento órfão volta para 'pending'
+    sup.supervisorState = {
+      phase: 'moving',
+      targetKind: 'quality_escalation',
+      targetId: esc.id,
+      targetLabel: 'QA · Embalagem E-03',
+      targetX: 7.75,
+      targetY: 8.15,
+      phaseElapsedMin: 0,
+      phaseDurationMin: 2,
+      patrolIndex: 0,
+      visibleAction: 'Indo conferir QA',
+      lastObservationAtMin: 0,
+    };
+    assert.equal(engine.changeEmployeeRole(sup.id, 'operator'), true);
+    assert.equal(esc.status, 'pending', 'escalonamento deve voltar para pending se supervisor mudar de cargo');
+
+    // 2) Gerência descarta diretamente: scrappedByQA deve somar exatamente 2 (nunca 4) e liberar QA + fechar escalonamento
+    const scrappedBefore = engine.management.qaMetrics.scrappedByQA;
+    const resolved = resolveQAInspectionByPlayer(engine.management, record.id, 'scrap', {
+      elapsedMin: 62,
+      absNow: 62,
+      chargeQualityCost: () => {},
+      emit: () => {},
+    });
+    assert.equal(resolved, true);
+    assert.equal(
+      engine.management.qaMetrics.scrappedByQA - scrappedBefore,
+      2,
+      'scrappedByQA não pode ser contabilizado em dobro quando retirado do estoque'
+    );
+    assert.equal(esc.status, 'confirmed_action', 'escalonamento vinculado deve ser encerrado quando gerência resolve');
+    assert.equal(qa.qaState.waitingForEscalationId, null, 'QA em espera deve ser liberado após decisão da gerência');
+  });
 });
+

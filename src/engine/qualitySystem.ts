@@ -571,12 +571,25 @@ export function gatherAreaQualitySignals(
       logisticsCongestion = true;
     }
   } else if (area === 'general_warehouse') {
-    // Matéria-prima estocada com baixo volume/sobras de lote ou acúmulo na doca
-    if (management.logisticsZones.receivingDockRaw >= 25 || management.rawMaterial < 18) {
+    const wh = management.warehouse;
+    const damagedCount = wh
+      ? Object.values(wh.items).reduce((sum, it) => sum + (it.damaged ?? 0) + (it.expired ?? 0), 0)
+      : 0;
+    const damagedOrder = wh?.inboundOrders.some(
+      (o) => (o.damagedQty > 0 || o.trueDiscrepancyKind === 'damaged') && o.status !== 'rejected'
+    );
+    // Matéria-prima ou cargas recebidas com avaria, validade vencida ou estoque crítico
+    if (
+      damagedCount > 0 ||
+      damagedOrder ||
+      management.logisticsZones.receivingDockRaw >= 25 ||
+      management.rawMaterial < 18
+    ) {
       variation = true;
-      subtleDefect = management.rawMaterial < 14;
+      evidentDefect = damagedCount >= 2 || Boolean(damagedOrder);
+      subtleDefect = !evidentDefect && (management.rawMaterial < 14 || damagedCount === 1);
       rawMaterialSignal = true;
-      defectCountEstimate = subtleDefect ? 2 : 1;
+      defectCountEstimate = Math.max(subtleDefect ? 2 : 1, Math.min(5, damagedCount || 1));
     }
   }
 
@@ -1456,9 +1469,9 @@ function holdBoxesInQuarantine(state: ManagementState, qty: number): void {
   }
 }
 
-function scrapBoxesFromStock(state: ManagementState, qty: number): void {
+function scrapBoxesFromStock(state: ManagementState, qty: number): number {
   let rem = Math.max(0, Math.floor(qty));
-  if (rem <= 0) return;
+  if (rem <= 0) return 0;
   const fromOut = Math.min(rem, Math.floor(state.logisticsZones.packagingOutputBoxes));
   state.logisticsZones.packagingOutputBoxes -= fromOut;
   rem -= fromOut;
@@ -1474,6 +1487,7 @@ function scrapBoxesFromStock(state: ManagementState, qty: number): void {
     );
     state.qaMetrics.scrappedByQA += scrapped;
   }
+  return scrapped;
 }
 
 /**
@@ -1696,6 +1710,22 @@ export function resolveQAInspectionByPlayer(
 
   const hasCalLab = hasCalibratedQualityLab(state);
 
+  const closePendingEscalationsForRecord = (note: string) => {
+    for (const esc of state.qaEscalations ?? []) {
+      if (esc.recordId === record.id && (esc.status === 'pending' || esc.status === 'supervisor_checking')) {
+        esc.status = 'confirmed_action';
+        esc.resolutionNote = note;
+        for (const emp of state.employees) {
+          if (emp.qaState?.waitingForEscalationId === esc.id) {
+            emp.qaState.waitingForEscalationId = null;
+            emp.qaState.phase = 'returning';
+            emp.qaState.visibleAction = 'Retornando à área de qualidade';
+          }
+        }
+      }
+    }
+  };
+
   if (action === 'rework') {
     const qty = Math.max(1, record.quarantinedCount || 2);
     const fromQuarantine = Math.min(qty, state.qaMetrics.quarantinedBoxes);
@@ -1713,6 +1743,7 @@ export function resolveQAInspectionByPlayer(
     record.status = 'resolved';
     record.followUpOutcome = `Gerência autorizou retrabalho de ${qty} unidade(s) (custo de R$ ${cost}); peças recuperadas para expedição.`;
     ctx.chargeQualityCost(`Retrabalho autorizado (${record.lotCode})`, cost);
+    closePendingEscalationsForRecord('Retrabalho autorizado diretamente pela gerência.');
     return true;
   }
 
@@ -1721,13 +1752,24 @@ export function resolveQAInspectionByPlayer(
     const fromQuarantine = Math.min(qty, state.qaMetrics.quarantinedBoxes);
     if (fromQuarantine > 0) {
       state.qaMetrics.quarantinedBoxes -= fromQuarantine;
+      state.qaMetrics.scrappedByQA += fromQuarantine;
+      const remainder = qty - fromQuarantine;
+      if (remainder > 0) {
+        const extraFromStock = scrapBoxesFromStock(state, remainder);
+        if (extraFromStock < remainder) {
+          state.qaMetrics.scrappedByQA += remainder - extraFromStock;
+        }
+      }
     } else {
-      scrapBoxesFromStock(state, qty);
+      const fromStock = scrapBoxesFromStock(state, qty);
+      if (fromStock < qty) {
+        state.qaMetrics.scrappedByQA += qty - fromStock;
+      }
     }
-    state.qaMetrics.scrappedByQA += qty;
     record.scrapCount += qty;
     record.status = 'resolved';
     record.followUpOutcome = `Gerência determinou descarte de ${qty} unidade(s) do lote ${record.lotCode}.`;
+    closePendingEscalationsForRecord('Descarte determinado diretamente pela gerência.');
     return true;
   }
 
@@ -1746,6 +1788,7 @@ export function resolveQAInspectionByPlayer(
     }
     record.status = 'resolved';
     record.followUpOutcome = 'Gerência liberou o lote para expedição sem retrabalho adicional.';
+    closePendingEscalationsForRecord('Lote liberado diretamente pela gerência.');
     return true;
   }
 
@@ -1858,6 +1901,19 @@ export function stepQualityInspectors(ctx: QAStepContext): void {
 
     // 1) WALKING (OBSERVAR / ACOMPANHAR): caminhando até a estação/área alvo
     if (routine.phase === 'walking') {
+      // Se estiver em ronda rotineira e surgir um acompanhamento pós-correção urgente, desvia imediatamente
+      if (!routine.activeCallId && !routine.waitingForFollowUpRecordId) {
+        const urgentFollowUp = management.qaPendingCalls.find((c) => !c.handled && c.isFollowUp);
+        if (urgentFollowUp) {
+          const wp = QA_PATROL_ROUTE.find((w) => w.area === urgentFollowUp.area) ?? QA_PATROL_ROUTE[0];
+          routine.targetArea = wp.area;
+          routine.targetLabel = wp.label;
+          routine.targetX = wp.x;
+          routine.targetY = wp.y;
+          routine.activeCallId = urgentFollowUp.id;
+          routine.waitingForFollowUpRecordId = urgentFollowUp.followUpForRecordId ?? null;
+        }
+      }
       const activeCall = routine.activeCallId
         ? management.qaPendingCalls.find((c) => c.id === routine.activeCallId)
         : undefined;
