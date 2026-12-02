@@ -45,6 +45,10 @@ function targetToEntity(hit: PickTarget): SelectedEntity | null {
       return { kind: 'dispatch_stock' };
     case 'vehicle':
       return { kind: 'vehicle' };
+    case 'aux_machine':
+      return hit.auxMachineId
+        ? { kind: 'aux_machine', auxMachineId: hit.auxMachineId }
+        : null;
     default:
       return null;
   }
@@ -203,12 +207,12 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           }
           if (isDragging) {
             cameraRef.current.panX = Math.max(
-              -620,
-              Math.min(620, cameraRef.current.panX + (pos.x - prev.x))
+              -1280,
+              Math.min(820, cameraRef.current.panX + (pos.x - prev.x))
             );
             cameraRef.current.panY = Math.max(
-              -440,
-              Math.min(440, cameraRef.current.panY + (pos.y - prev.y))
+              -620,
+              Math.min(540, cameraRef.current.panY + (pos.y - prev.y))
             );
             propsRef.current.onCameraMoved?.(true);
           }
@@ -218,8 +222,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           if (lastPinchDist && dist > 10) {
             const factor = dist / lastPinchDist;
             cameraRef.current.zoom = Math.max(
-              0.72,
-              Math.min(1.9, cameraRef.current.zoom * factor)
+              0.52,
+              Math.min(1.95, cameraRef.current.zoom * factor)
             );
             propsRef.current.onCameraMoved?.(true);
           }
@@ -265,8 +269,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.09 : 0.92;
       cameraRef.current.zoom = Math.max(
-        0.72,
-        Math.min(1.9, cameraRef.current.zoom * factor)
+        0.52,
+        Math.min(1.95, cameraRef.current.zoom * factor)
       );
       propsRef.current.onCameraMoved?.(true);
     };
@@ -329,8 +333,11 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           ? Math.round(camState.sizeH * 0.34)
           : 0;
 
-      let targetWx = DEFAULT_FOCUS.wx;
-      let targetWy = DEFAULT_FOCUS.wy;
+      const expLevel = engine.management.expansionLevel;
+      let targetWx =
+        expLevel === 0 ? DEFAULT_FOCUS.wx : expLevel === 1 ? 8.1 : 10.2;
+      let targetWy =
+        expLevel === 0 ? DEFAULT_FOCUS.wy : expLevel === 1 ? 5.3 : 5.2;
       let effectiveZoom = camState.zoom;
 
       if (curPhase === 'title') {
@@ -341,6 +348,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         targetWx = MACHINE_FOCUS[obsId].wx;
         targetWy = MACHINE_FOCUS[obsId].wy;
         effectiveZoom = Math.max(camState.zoom, 1.32);
+      } else if (camState.panX === 0 && camState.panY === 0 && camState.zoom === 1) {
+        effectiveZoom = expLevel === 0 ? 1 : expLevel === 1 ? 0.86 : 0.74;
       }
 
       const lerpAlpha = 1 - Math.exp(-clampedDt * 5.2);

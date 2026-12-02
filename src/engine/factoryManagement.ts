@@ -1,11 +1,14 @@
 import {
   AccountingCategory,
+  AuxMachineType,
   CandidateState,
+  InstalledAuxMachine,
   InterviewTopic,
   TrainingCourseId,
   TrainingAssignment,
   ResearchProjectId,
   ProductId,
+  ProductResearchId,
   MachineId,
   MaintenanceProvider,
   MaintenanceFallback,
@@ -21,6 +24,10 @@ import {
   ManagementState,
   TimelineEvent,
 } from './types';
+import {
+  getAuxMachineDefinition,
+  getProductResearchDefinition,
+} from './equipmentCatalog';
 
 export interface FacilityDefinition {
   type: FacilityType;
@@ -49,18 +56,38 @@ export const FACILITY_DEFINITIONS: FacilityDefinition[] = [
   { type: 'training_center', name: 'Centro de treinamento', description: 'Permite cursos mais rápidos, certificações e ganho maior de conhecimento.', cost: 6200, buildMinutes: 115, expansionRequired: 2, productivityBonus: 0.016 },
   { type: 'recreation_area', name: 'Área de lazer', description: 'Melhora moral, recuperação e retenção dos funcionários.', cost: 5100, buildMinutes: 95, expansionRequired: 2, productivityBonus: 0.028 },
   { type: 'spare_machine', name: 'Máquina reserva antiga', description: 'Equipamento usado, mais lento, mas permite manter parte da produção durante uma manutenção prolongada.', cost: 7900, buildMinutes: 180, expansionRequired: 1, productivityBonus: 0.007 },
+  { type: 'production_hall', name: 'Galpão produtivo (Ala 2)', description: 'Amplia a área fabril com ponte rolante e baias para instalar novas células e linhas paralelas.', cost: 7400, buildMinutes: 85, expansionRequired: 1, productivityBonus: 0.032 },
 ];
 
 
-export const PRODUCT_DEFINITIONS: Array<{ id: ProductId; name: string; description: string; materialPerUnit: number; cycleMultiplier: number; defectMultiplier: number; unitPrice: number }> = [
-  { id: 'basic_component', name: 'Componente básico', description: 'Produto padrão, ciclo rápido e consumo baixo de matéria-prima.', materialPerUnit: 1, cycleMultiplier: 1, defectMultiplier: 1, unitPrice: 82 },
-  { id: 'reinforced_panel', name: 'Painel reforçado', description: 'Mais material e tempo de processo, com maior valor de venda.', materialPerUnit: 1.35, cycleMultiplier: 1.22, defectMultiplier: 1.08, unitPrice: 126 },
-  { id: 'precision_assembly', name: 'Conjunto de precisão', description: 'Produto premium: ciclo lento, maior exigência de qualificação e qualidade.', materialPerUnit: 1.2, cycleMultiplier: 1.48, defectMultiplier: 1.34, unitPrice: 168 },
+export interface ProductDefinition {
+  id: ProductId;
+  name: string;
+  description: string;
+  materialPerUnit: number;
+  cycleMultiplier: number;
+  defectMultiplier: number;
+  unitPrice: number;
+  unlockedByResearch?: ProductResearchId;
+  recommendedTier: 1 | 2 | 3;
+  accentColor: string;
+}
+
+export const PRODUCT_DEFINITIONS: ProductDefinition[] = [
+  { id: 'basic_component', name: 'Componente básico', description: 'Produto padrão, ciclo rápido e consumo baixo de matéria-prima.', materialPerUnit: 1, cycleMultiplier: 1, defectMultiplier: 1, unitPrice: 82, recommendedTier: 1, accentColor: '#e2e8f0' },
+  { id: 'reinforced_panel', name: 'Painel reforçado', description: 'Mais material e tempo de processo, com maior valor de venda.', materialPerUnit: 1.35, cycleMultiplier: 1.22, defectMultiplier: 1.08, unitPrice: 126, recommendedTier: 1, accentColor: '#d4a359' },
+  { id: 'precision_assembly', name: 'Conjunto de precisão', description: 'Produto premium: ciclo lento, maior exigência de qualificação e qualidade.', materialPerUnit: 1.2, cycleMultiplier: 1.48, defectMultiplier: 1.34, unitPrice: 168, recommendedTier: 2, accentColor: '#7dd3fc' },
+  { id: 'automotive_module', name: 'Módulo automotivo', description: 'Conjunto estrutural desenvolvido em P&D. Maior margem comercial e exigência técnica.', materialPerUnit: 1.55, cycleMultiplier: 1.42, defectMultiplier: 1.25, unitPrice: 238, unlockedByResearch: 'prod_automotive_module', recommendedTier: 2, accentColor: '#38bdf8' },
+  { id: 'smart_enclosure', name: 'Gabinete industrial inteligente', description: 'Equipamento de alta complexidade desbloqueado em P&D para contratos industriais avançados.', materialPerUnit: 1.85, cycleMultiplier: 1.65, defectMultiplier: 1.38, unitPrice: 315, unlockedByResearch: 'prod_smart_enclosure', recommendedTier: 3, accentColor: '#a78bfa' },
 ];
 export function getProductDefinition(id: ProductId) { return PRODUCT_DEFINITIONS.find((item) => item.id === id) ?? PRODUCT_DEFINITIONS[0]; }
 export function estimateProductRatePerMin(state: ManagementState, productId: ProductId = state.currentProduct): number {
   const product = getProductDefinition(productId);
-  return (1 / (3.5 * product.cycleMultiplier)) * state.productivityMultiplier;
+  const baseLineRate = (1 / (3.5 * product.cycleMultiplier)) * state.productivityMultiplier;
+  const auxRate = (state.installedAuxMachines ?? [])
+    .filter((m) => m.installRemainingMin <= 0 && m.downtimeRemainingMin <= 0)
+    .reduce((sum, m) => sum + (1 / (m.cycleDurationMin * product.cycleMultiplier)) * Math.max(0.65, 1 - m.wear * 0.004), 0);
+  return baseLineRate + auxRate;
 }
 export function estimateContractEtaMin(state: ManagementState, contract: ContractState): number {
   const remaining = Math.max(0, contract.units - contract.deliveredUnits);
@@ -379,11 +406,17 @@ export function createInitialManagementState(): ManagementState {
     qualityInspections: 0,
     defectsCaught: 0,
     currentProduct: 'basic_component',
-    finishedGoodsByProduct: { basic_component: 0, reinforced_panel: 0, precision_assembly: 0 },
+    finishedGoodsByProduct: { basic_component: 0, reinforced_panel: 0, precision_assembly: 0, automotive_module: 0, smart_enclosure: 0 },
     productionSetupRemainingMin: 0,
     pendingNightMaintenance: [],
     maintenanceFallback: { press: 'stop', assembly: 'stop', packaging: 'stop' },
     supervisorAlertFlags: [],
+    installedAuxMachines: [],
+    nextAuxMachineId: 1,
+    unlockedProducts: ['basic_component', 'reinforced_panel', 'precision_assembly'],
+    activeProductResearch: null,
+    productResearchProgress: 0,
+    completedProductResearch: [],
   };
   postAccounting(state, 'capital', 'Capital inicial da empresa', 18000, 0);
   refreshCandidates(state, 0);
@@ -630,7 +663,8 @@ export function updateManagement(
   state: ManagementState,
   elapsedMin: number,
   dt: number,
-  emit: (event: Omit<TimelineEvent, 'id'>) => void
+  emit: (event: Omit<TimelineEvent, 'id'>) => void,
+  extraEquipmentPowerPerShift = 0
 ): void {
   const absoluteTimeMin = state.totalElapsedMin + elapsedMin;
   state.currentTimeMin = absoluteTimeMin;
@@ -664,7 +698,10 @@ export function updateManagement(
     if (payroll > 0) postAccounting(state, 'payroll', `Folha de pagamento · turno ${payrollShift} (${roster.length} funcionário(s))`, -payroll, elapsedMin);
     if (fgts > 0) { postAccounting(state, 'fgts', `Depósito de FGTS · turno ${payrollShift}`, -fgts, elapsedMin); state.totalFgts += fgts; }
     state.totalPayroll += payroll;
-    const utilities = 260 + state.facilities.length * 28;
+    const auxPower = state.installedAuxMachines
+      .filter((m) => m.installRemainingMin <= 0)
+      .reduce((sum, m) => sum + m.powerCostPerShift, 0);
+    const utilities = 260 + state.facilities.length * 28 + extraEquipmentPowerPerShift + auxPower;
     postAccounting(state, 'utilities', `Energia, água e operação · turno ${payrollShift}`, -utilities, elapsedMin);
     if (payroll > 0) emitManagementEvent(emit, elapsedMin, 'management', `Folha do turno ${payrollShift} processada`, `Salários: R$ ${payroll.toLocaleString('pt-BR')}; FGTS: R$ ${fgts.toLocaleString('pt-BR')}.`);
     const operatorCount = roster.filter((employee) => employee.role === 'operator').length;
@@ -791,9 +828,28 @@ export function updateManagement(
   state.adminBacklog = Math.max(0, Math.min(100, state.adminBacklog + dt * (activeContracts * 0.045 + (state.offers.length > 2 ? 0.012 : 0.004) - (adminPresent ? 0.06 : 0.001) - state.managersOnDuty * 0.045 - (hrPresent ? hrOnDuty * 0.012 : 0))));
   if (salesPresent && salesOnDuty > 0 && absoluteTimeMin - state.lastOfferRefreshMin >= 90 && state.offers.filter((offer) => offer.kind === 'sale').length < 2) {
     const offerId = `PROP-${state.nextOfferId++}`;
-    state.offers.push({ id: offerId, kind: 'sale', partner: salesOnDuty > 1 ? 'Grupo Industrial Horizonte' : 'Oficina Horizonte', title: 'Pedido comercial negociado', routeStop: 'client_aurora', units: 18 + salesOnDuty * 5, productId: state.currentProduct, unitPrice: 108 + Math.round(state.reputation * 0.08), expiresAtMin: absoluteTimeMin + 115, deadlineMin: 150, leadTimeMin: 0, penaltyPerUnit: 14, description: 'O time comercial encontrou uma oportunidade de volume moderado e prazo negociável.' });
+    const preferredProduct = state.unlockedProducts.includes(state.currentProduct)
+      ? state.currentProduct
+      : state.unlockedProducts[state.unlockedProducts.length - 1] ?? 'basic_component';
+    const prodDef = getProductDefinition(preferredProduct);
+    const premiumPrice = Math.round(prodDef.unitPrice * (1.12 + state.reputation * 0.0018));
+    state.offers.push({
+      id: offerId,
+      kind: 'sale',
+      partner: salesOnDuty > 1 ? 'Grupo Industrial Horizonte' : 'Montadora Aurora',
+      title: `Pedido comercial: ${prodDef.name}`,
+      routeStop: preferredProduct === 'reinforced_panel' ? 'client_rede' : 'client_aurora',
+      units: 16 + salesOnDuty * 5,
+      productId: preferredProduct,
+      unitPrice: premiumPrice,
+      expiresAtMin: absoluteTimeMin + 125,
+      deadlineMin: 165,
+      leadTimeMin: 0,
+      penaltyPerUnit: Math.round(prodDef.unitPrice * 0.14),
+      description: `O time comercial negociou lote de ${prodDef.name} com boa margem.`,
+    });
     state.lastOfferRefreshMin = absoluteTimeMin;
-    emitManagementEvent(emit, elapsedMin, 'contract', 'Nova oportunidade comercial', 'A divisão de vendas trouxe um cliente interessado em um lote adicional.');
+    emitManagementEvent(emit, elapsedMin, 'contract', 'Nova oportunidade comercial', `A divisão de vendas trouxe pedido de ${prodDef.name}.`);
   }
   if (marketingPresent && marketersOnDuty > 0) state.reputation = Math.min(100, state.reputation + dt * 0.004 * marketersOnDuty);
   if (researchPresent && researchersOnDuty > 0) state.researchPoints += dt * (0.12 + researchersOnDuty * 0.16);
@@ -805,9 +861,52 @@ export function updateManagement(
     state.activeResearch = null;
     state.researchProgress = 100;
     const names: Record<ResearchProjectId, string> = { cycle_optimization: 'Otimização de ciclos', defect_prevention: 'Prevenção de defeitos', preventive_maintenance: 'Manutenção preventiva', material_efficiency: 'Eficiência de materiais' };
-    emitManagementEvent(emit, elapsedMin, 'management', `Pesquisa concluída: ${names[project]}`, 'A melhoria foi incorporada à operação e passa a produzir efeito permanente.');
+    emitManagementEvent(emit, elapsedMin, 'management', `Melhoria operacional concluída: ${names[project]}`, 'A melhoria de processo foi incorporada à operação com efeito permanente.');
   }
   if (state.activeResearch) state.researchProgress = Math.min(100, state.researchPoints);
+
+  // Pesquisa de Produtos (P&D Comercial): desbloqueia novos produtos manufaturáveis e contratos maiores.
+  if (state.activeProductResearch) {
+    const def = getProductResearchDefinition(state.activeProductResearch);
+    const baseLabRate = (researchPresent ? 0.28 : 0) + (rdPresent ? 0.32 : 0);
+    const teamRate = researchersOnDuty * 0.24 + engineersOnDuty * 0.28;
+    const rate = Math.max(0.18, baseLabRate + teamRate);
+    state.productResearchProgress = Math.min(def.pointsRequired, state.productResearchProgress + dt * rate);
+    if (state.productResearchProgress >= def.pointsRequired) {
+      const completedId = state.activeProductResearch;
+      state.activeProductResearch = null;
+      state.completedProductResearch.push(completedId);
+      if (!state.unlockedProducts.includes(def.productId)) {
+        state.unlockedProducts.push(def.productId);
+      }
+      const prodDef = getProductDefinition(def.productId);
+      state.reputation = Math.min(100, state.reputation + 5);
+      // Gera imediatamente uma oportunidade comercial para o produto recém-desenvolvido.
+      const launchOfferId = `PROP-${state.nextOfferId++}`;
+      state.offers.unshift({
+        id: launchOfferId,
+        kind: 'sale',
+        partner: def.productId === 'smart_enclosure' ? 'Grupo Industrial Horizonte' : 'Montadora Aurora',
+        title: `Lote piloto: ${prodDef.name}`,
+        routeStop: 'client_aurora',
+        units: def.productId === 'smart_enclosure' ? 18 : 24,
+        productId: def.productId,
+        unitPrice: Math.round(prodDef.unitPrice * 1.15),
+        expiresAtMin: absoluteTimeMin + 240,
+        deadlineMin: 260,
+        leadTimeMin: 0,
+        penaltyPerUnit: Math.round(prodDef.unitPrice * 0.14),
+        description: `Contrato especial aberto após a conclusão do P&D de ${prodDef.name}.`,
+      });
+      emitManagementEvent(
+        emit,
+        elapsedMin,
+        'management',
+        `Novo produto desenvolvido: ${prodDef.name}`,
+        `O P&D liberou ${prodDef.name} para produção na linha e abriu uma proposta comercial dedicada.`
+      );
+    }
+  }
   // Cursos seguem consumindo o tempo do turno; funcionário em aula sai temporariamente da linha.
   for (const assignment of [...state.trainingAssignments]) {
     assignment.remainingMin = Math.max(0, assignment.remainingMin - dt * (1 + (trainingPresent ? 0.20 : 0) + trainersOnDuty * 0.14 + hrOnDuty * 0.05));
@@ -923,10 +1022,96 @@ export function updateManagement(
 
 export function changeProductionProduct(state: ManagementState, productId: ProductId, elapsedMin: number): boolean {
   if (state.productionSetupRemainingMin > 0 || state.currentProduct === productId) return false;
+  if (!state.unlockedProducts.includes(productId)) return false;
   if (!PRODUCT_DEFINITIONS.some((item) => item.id === productId) || state.cash < 260) return false;
   postAccounting(state, 'investment', `Preparação da linha: ${getProductDefinition(productId).name}`, -260, elapsedMin);
   state.currentProduct = productId;
   state.productionSetupRemainingMin = 42;
+  return true;
+}
+
+export function startProductResearch(
+  state: ManagementState,
+  projectId: ProductResearchId,
+  elapsedMin: number
+): boolean {
+  const def = getProductResearchDefinition(projectId);
+  if (!def) return false;
+  if (state.activeProductResearch || state.completedProductResearch.includes(projectId)) return false;
+  const facilityReady = state.facilities.some(
+    (f) =>
+      f.type === def.requiresFacility &&
+      f.constructionRemainingMin <= 0 &&
+      f.repairRemainingMin <= 0 &&
+      !f.issue
+  );
+  if (!facilityReady || state.cash < def.cost) return false;
+  postAccounting(state, 'investment', `P&D de produto: ${def.name}`, -def.cost, elapsedMin);
+  state.activeProductResearch = projectId;
+  state.productResearchProgress = 0;
+  return true;
+}
+
+export function buyAuxMachine(
+  state: ManagementState,
+  type: AuxMachineType,
+  elapsedMin: number
+): InstalledAuxMachine | null {
+  const def = getAuxMachineDefinition(type);
+  const hasHall = state.facilities.some(
+    (f) =>
+      f.type === 'production_hall' &&
+      f.constructionRemainingMin <= 0 &&
+      f.repairRemainingMin <= 0 &&
+      !f.issue
+  );
+  if (def.requiresProductionHall && !hasHall) return null;
+  if (state.expansionLevel < def.expansionRequired) return null;
+  const maxBays = state.expansionLevel >= 2 ? 4 : 2;
+  if (state.installedAuxMachines.length >= maxBays) return null;
+  const sameTypeCount = state.installedAuxMachines.filter((m) => m.type === type).length;
+  if (sameTypeCount >= def.maxUnits) return null;
+  if (state.cash < def.cost) return null;
+
+  const id = `AUX-${String(state.nextAuxMachineId++).padStart(2, '0')}`;
+  const bayIndex = state.installedAuxMachines.length;
+  const code = `${def.codePrefix}-${bayIndex + 1}`;
+  postAccounting(state, 'investment', `Compra de equipamento: ${def.name} (${code})`, -def.cost, elapsedMin);
+
+  const unit: InstalledAuxMachine = {
+    id,
+    type,
+    code,
+    name: `${def.name} ${code}`,
+    bayIndex,
+    status: 'INSTALLING',
+    installDurationMin: def.installMinutes,
+    installRemainingMin: def.installMinutes,
+    cycleDurationMin: def.cycleDurationMin,
+    cycleProgress: 0,
+    wear: 4,
+    condition: 98,
+    downtimeRemainingMin: 0,
+    totalProcessed: 0,
+    defectsGenerated: 0,
+    powerCostPerShift: def.powerCostPerShift,
+  };
+  state.installedAuxMachines.push(unit);
+  return unit;
+}
+
+export function startAuxMachineMaintenance(
+  state: ManagementState,
+  auxId: string,
+  elapsedMin: number
+): boolean {
+  const unit = state.installedAuxMachines.find((m) => m.id === auxId);
+  if (!unit || unit.installRemainingMin > 0 || unit.downtimeRemainingMin > 0) return false;
+  const def = getAuxMachineDefinition(unit.type);
+  if (state.cash < def.maintenanceCost) return false;
+  postAccounting(state, 'maintenance', `Manutenção: ${unit.name}`, -def.maintenanceCost, elapsedMin);
+  unit.downtimeRemainingMin = def.maintenanceMinutes;
+  unit.status = 'MAINTENANCE';
   return true;
 }
 
@@ -1085,6 +1270,9 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
     finishedGoodsByProduct: { ...state.finishedGoodsByProduct },
     supervisorAlertFlags: [...state.supervisorAlertFlags],
     completedResearch: [...state.completedResearch],
+    installedAuxMachines: state.installedAuxMachines.map((item) => ({ ...item })),
+    unlockedProducts: [...state.unlockedProducts],
+    completedProductResearch: [...state.completedProductResearch],
     ledger: state.ledger.map((item) => ({ ...item })),
   };
 }

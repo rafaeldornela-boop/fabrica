@@ -145,3 +145,104 @@ test('misdiagnosing and stopping Montagem M-02 does not fix Press P-01', () => {
   assert.equal(engine.incident.rootCauseFixed, false);
   assert.ok(engine.incident.misalignment > 45);
 });
+
+test('upgrading Press P-01 to Servo P-200 runs installation, deducts cash, and boosts speed', () => {
+  const engine = new SimulationEngine();
+  const initialCash = engine.management.cash;
+  const upgraded = engine.upgradeMachineModel('press', 'press_servo');
+  assert.equal(upgraded, true);
+  assert.equal(engine.machines.press.modelId, 'press_servo');
+  assert.equal(engine.machines.press.modelTier, 2);
+  assert.ok(engine.machines.press.installRemainingMin > 0);
+  assert.equal(engine.machines.press.status, 'ADJUSTING');
+  assert.ok(engine.management.cash < initialCash);
+
+  // Advance past 28 min installation
+  advanceGameMinutes(engine, 32);
+  assert.equal(engine.machines.press.installRemainingMin, 0);
+  assert.equal(engine.machines.press.status, 'RUNNING');
+  assert.ok(engine.machines.press.speedMultiplier > 1.25);
+
+  const beforeProcessed = engine.machines.press.totalProcessed;
+  advanceGameMinutes(engine, 40);
+  assert.ok(
+    engine.machines.press.totalProcessed > beforeProcessed + 10,
+    'upgraded servo press should process pieces rapidly after installation'
+  );
+});
+
+test('expanding factory, building Galpão Ala 2, and buying Aux CNC cell adds parallel production', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 60000;
+  engine.management.rawMaterial = 200;
+
+  // Cannot buy aux machine before expansion + production_hall
+  assert.equal(engine.buyAuxMachine('aux_cnc_cell'), null);
+
+  assert.equal(engine.expandFactory(), true);
+  advanceGameMinutes(engine, 185);
+  assert.equal(engine.management.expansionLevel, 1);
+
+  assert.equal(engine.buildFacility('production_hall'), true);
+  advanceGameMinutes(engine, 90);
+
+  const unit = engine.buyAuxMachine('aux_cnc_cell');
+  assert.ok(unit !== null, 'should purchase aux CNC cell once Galpão Ala 2 is ready');
+  assert.equal(unit!.status, 'INSTALLING');
+  assert.equal(engine.management.installedAuxMachines.length, 1);
+
+  // Complete installation (34 min) and run production
+  advanceGameMinutes(engine, 40);
+  const installed = engine.management.installedAuxMachines[0];
+  assert.equal(installed.installRemainingMin, 0);
+  assert.equal(installed.status, 'RUNNING');
+
+  const rawBefore = engine.management.rawMaterial;
+  const goodsBefore = engine.management.finishedGoods;
+  advanceGameMinutes(engine, 35);
+  assert.ok(installed.totalProcessed >= 5, 'parallel CNC cell should produce units');
+  assert.ok(engine.management.rawMaterial < rawBefore, 'parallel CNC cell should consume raw material');
+  assert.ok(engine.management.finishedGoods > goodsBefore, 'parallel CNC cell should add to finished goods');
+
+  // Maintenance works on aux machine
+  assert.equal(engine.maintainAuxMachine(installed.id), true);
+  assert.equal(installed.status, 'MAINTENANCE');
+  advanceGameMinutes(engine, 25);
+  assert.equal(installed.downtimeRemainingMin, 0);
+});
+
+test('Product R&D unlocks automotive_module separately from Operational R&D and opens a contract', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 60000;
+  engine.management.expansionLevel = 1;
+
+  // Locked product cannot be selected before R&D
+  assert.equal(engine.management.unlockedProducts.includes('automotive_module'), false);
+  assert.equal(engine.changeProductionProduct('automotive_module'), false);
+
+  // Build research_office and start Product R&D
+  assert.equal(engine.buildFacility('research_office'), true);
+  advanceGameMinutes(engine, 135);
+
+  assert.equal(engine.startProductResearch('prod_automotive_module'), true);
+  assert.equal(engine.management.activeProductResearch, 'prod_automotive_module');
+  // Operational R&D remains untouched and independent
+  assert.equal(engine.management.activeResearch, null);
+
+  // Advance until product research finishes (~55 / 0.28 = ~197 min)
+  advanceGameMinutes(engine, 210);
+  assert.equal(engine.management.activeProductResearch, null);
+  assert.ok(engine.management.completedProductResearch.includes('prod_automotive_module'));
+  assert.ok(engine.management.unlockedProducts.includes('automotive_module'));
+
+  // Launch commercial offer for automotive_module should be created
+  assert.ok(
+    engine.management.offers.some((o) => o.productId === 'automotive_module' && o.kind === 'sale'),
+    'completing Product R&D should generate a commercial offer for the new product'
+  );
+
+  // Player can now switch the line to manufacture automotive_module
+  assert.equal(engine.changeProductionProduct('automotive_module'), true);
+  assert.equal(engine.management.currentProduct, 'automotive_module');
+});
+

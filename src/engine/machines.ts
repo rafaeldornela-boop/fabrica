@@ -44,6 +44,14 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       starvedAccumulatorMin: 0,
       starvedLogEmitted: false,
       jamLogEmitted: false,
+      modelId: 'press_std',
+      modelTier: 1,
+      installDurationMin: 0,
+      installRemainingMin: 0,
+      speedMultiplier: 1,
+      qualityBonus: 0,
+      wearMultiplier: 1,
+      powerCostPerShift: 0,
     },
     assembly: {
       id: 'assembly',
@@ -82,6 +90,14 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       starvedAccumulatorMin: 0,
       starvedLogEmitted: false,
       jamLogEmitted: false,
+      modelId: 'assembly_std',
+      modelTier: 1,
+      installDurationMin: 0,
+      installRemainingMin: 0,
+      speedMultiplier: 1,
+      qualityBonus: 0,
+      wearMultiplier: 1,
+      powerCostPerShift: 0,
     },
     packaging: {
       id: 'packaging',
@@ -120,6 +136,14 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       starvedAccumulatorMin: 0,
       starvedLogEmitted: false,
       jamLogEmitted: false,
+      modelId: 'packaging_std',
+      modelTier: 1,
+      installDurationMin: 0,
+      installRemainingMin: 0,
+      speedMultiplier: 1,
+      qualityBonus: 0,
+      wearMultiplier: 1,
+      powerCostPerShift: 0,
     },
   };
 }
@@ -169,7 +193,7 @@ export function updateMachineInternalMetrics(
     if (misalignment > 15) {
       press.wear = Math.min(
         82,
-        press.wear + gameDt * (misalignment / 100) * 0.14
+        press.wear + gameDt * (misalignment / 100) * 0.14 * press.wearMultiplier
       );
       press.conservation = Math.max(24, 100 - press.wear * 0.92);
     }

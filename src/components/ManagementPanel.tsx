@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { formatShiftTime } from '../engine/formatters';
 import {
+  AUX_MACHINE_CATALOG,
+  getAuxMachineDefinition,
+  getMachineModel,
+  getModelsForMachine,
+  OPERATIONAL_RESEARCH_PROJECTS,
+  PRODUCT_RESEARCH_PROJECTS,
+} from '../engine/equipmentCatalog';
+import {
   estimateContractEtaMin,
   estimateLogisticsRoute,
   estimateSeverance,
@@ -11,16 +19,19 @@ import {
   TRAINING_COURSES,
 } from '../engine/factoryManagement';
 import {
+  AuxMachineType,
   EmployeeRole,
   FacilityType,
   InterviewTopic,
   LogisticsStopId,
   MachineId,
+  MachineModelId,
   MachineState,
   MaintenanceFallback,
   MaintenanceProvider,
   ManagementState,
   ProductId,
+  ProductResearchId,
   ResearchProjectId,
   TrainingCourseId,
 } from '../engine/types';
@@ -74,6 +85,10 @@ interface ManagementPanelProps {
   onPayBonus: () => void;
   onAuthorizeOvertime: () => void;
   onStartResearch: (project: ResearchProjectId) => void;
+  onStartProductResearch: (project: ProductResearchId) => void;
+  onUpgradeMachine: (machineId: MachineId, modelId: MachineModelId) => void;
+  onBuyAuxMachine: (type: AuxMachineType) => void;
+  onMaintainAuxMachine: (auxId: string) => void;
 }
 
 const money = (value: number) => `R$ ${Math.round(value).toLocaleString('pt-BR')}`;
@@ -113,6 +128,10 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
   onPayBonus,
   onAuthorizeOvertime,
   onStartResearch,
+  onStartProductResearch,
+  onUpgradeMachine,
+  onBuyAuxMachine,
+  onMaintainAuxMachine,
 }) => {
   const [tab, setTab] = useState<ManagementTabId>(initialTab);
   const [hireRole, setHireRole] = useState<EmployeeRole>('operator');
@@ -758,90 +777,324 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
             </>
           )}
 
-          {tab === 'production' && (
-            <>
-              <section className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5">
-                <h3 className="text-sm font-semibold text-[#eef3f8]">Produto na linha</h3>
-                <select
-                  value={management.currentProduct}
-                  onChange={(event) => onChangeProduct(event.target.value as ProductId)}
-                  disabled={management.productionSetupRemainingMin > 0}
-                  className="min-h-[44px] w-full rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
-                >
-                  {PRODUCT_DEFINITIONS.map((product) => (
-                    <option key={product.id} value={product.id}>
-                      {product.name} · {money(product.unitPrice)}/un.
-                    </option>
-                  ))}
-                </select>
-                {PRODUCT_DEFINITIONS.filter((p) => p.id === management.currentProduct).map(
-                  (product) => (
-                    <div
-                      key={product.id}
-                      className="grid grid-cols-3 gap-1.5 font-mono tabular-nums"
-                    >
-                      <MiniTag label="MP/un." value={product.materialPerUnit.toFixed(2)} />
-                      <MiniTag label="Ciclo" value={`${product.cycleMultiplier.toFixed(2)}×`} />
-                      <MiniTag label="Qualid." value={`${product.defectMultiplier.toFixed(2)}×`} />
-                    </div>
-                  )
-                )}
-                {management.productionSetupRemainingMin > 0 && (
-                  <div className="text-xs font-mono text-[#e7b45e]">
-                    Setup em andamento · {Math.ceil(management.productionSetupRemainingMin)}m
+          {tab === 'production' && (() => {
+            const unlockedProducts = PRODUCT_DEFINITIONS.filter((p) =>
+              management.unlockedProducts.includes(p.id)
+            );
+            const lockedProducts = PRODUCT_DEFINITIONS.filter(
+              (p) => !management.unlockedProducts.includes(p.id)
+            );
+            const hasProductionHall = management.facilities.some(
+              (f) =>
+                f.type === 'production_hall' &&
+                f.constructionRemainingMin <= 0 &&
+                f.repairRemainingMin <= 0 &&
+                !f.issue
+            );
+            const maxAuxBays =
+              management.expansionLevel >= 2 ? 4 : management.expansionLevel >= 1 ? 2 : 0;
+
+            return (
+              <>
+                <section className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-[#eef3f8]">Produto na linha</h3>
+                    <span className="font-mono text-[11px] text-[#70d4a6]">
+                      {unlockedProducts.length}/{PRODUCT_DEFINITIONS.length} liberados
+                    </span>
                   </div>
-                )}
-              </section>
-
-              <section className="grid grid-cols-3 gap-2">
-                {PRODUCT_DEFINITIONS.map((product) => (
-                  <Metric
-                    key={product.id}
-                    label={product.name.split(' ')[0]}
-                    value={`${management.finishedGoodsByProduct[product.id] ?? 0} un.`}
-                    tone="text-[#70d4a6]"
-                  />
-                ))}
-              </section>
-
-              <section className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">
-                  Previsão de vendas
-                </h3>
-                {activeContracts.filter((c) => c.kind === 'sale').length === 0 ? (
-                  <p className="text-xs text-[#8192a6]">Nenhum contrato de venda ativo.</p>
-                ) : (
-                  activeContracts
-                    .filter((c) => c.kind === 'sale')
-                    .map((contract) => {
-                      const eta = estimateContractEtaMin(management, contract);
-                      const remaining = Math.max(0, contract.deadlineMin - absoluteNow);
-                      const hasRoute = management.route.includes(contract.routeStop);
-                      return (
-                        <div
-                          key={contract.id}
-                          className="border-b border-[#94a3b8]/10 pb-2 last:border-0 last:pb-0"
-                        >
-                          <div className="flex justify-between text-xs text-[#e7edf5] font-mono tabular-nums">
-                            <strong className="font-sans">{contract.partner}</strong>
-                            <span>
-                              {contract.deliveredUnits}/{contract.units}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[#94a6ba]">
-                            {!hasRoute
-                              ? 'Sem rota configurada'
-                              : eta <= remaining
-                                ? `No prazo · ETA ${eta}m`
-                                : `Risco de atraso · +${Math.ceil(eta - remaining)}m`}
-                          </div>
+                  <select
+                    value={management.currentProduct}
+                    onChange={(event) => onChangeProduct(event.target.value as ProductId)}
+                    disabled={management.productionSetupRemainingMin > 0}
+                    className="min-h-[44px] w-full rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
+                  >
+                    {unlockedProducts.map((product) => (
+                      <option key={product.id} value={product.id}>
+                        {product.name} · {money(product.unitPrice)}/un.
+                      </option>
+                    ))}
+                  </select>
+                  {PRODUCT_DEFINITIONS.filter((p) => p.id === management.currentProduct).map(
+                    (product) => (
+                      <div
+                        key={product.id}
+                        className="grid grid-cols-3 gap-1.5 font-mono tabular-nums"
+                      >
+                        <MiniTag label="MP/un." value={product.materialPerUnit.toFixed(2)} />
+                        <MiniTag label="Ciclo" value={`${product.cycleMultiplier.toFixed(2)}×`} />
+                        <MiniTag label="Qualid." value={`${product.defectMultiplier.toFixed(2)}×`} />
+                      </div>
+                    )
+                  )}
+                  {management.productionSetupRemainingMin > 0 && (
+                    <div className="text-xs font-mono text-[#e7b45e]">
+                      Setup em andamento · {Math.ceil(management.productionSetupRemainingMin)}m
+                    </div>
+                  )}
+                  {lockedProducts.length > 0 && (
+                    <div className="flex items-center justify-between gap-2 rounded-md bg-[#111926] border border-[#94a3b8]/14 px-2.5 py-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-[#c6a7ed] truncate">
+                          +{lockedProducts.length} produto(s) via P&D
                         </div>
+                        <div className="text-[10px] text-[#8d9cb0] truncate">
+                          {lockedProducts.map((p) => p.name).join(' · ')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTab('development')}
+                        className="shrink-0 min-h-[36px] px-2.5 rounded-md bg-[#3f3455] hover:bg-[#4e416a] text-[11px] font-bold text-[#e8defa] cursor-pointer"
+                      >
+                        Abrir P&D
+                      </button>
+                    </div>
+                  )}
+                </section>
+
+                <section className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {unlockedProducts.map((product) => (
+                    <Metric
+                      key={product.id}
+                      label={product.name}
+                      value={`${management.finishedGoodsByProduct[product.id] ?? 0} un.`}
+                      tone="text-[#70d4a6]"
+                    />
+                  ))}
+                </section>
+
+                {/* Catálogo de Substituição / Melhoria da Linha Principal */}
+                <section className="space-y-2" data-testid="equipment-upgrade-catalog">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">
+                      Catálogo · Substituir Linha
+                    </h3>
+                    <span className="font-mono text-[10px] text-[#8d9cb0] whitespace-nowrap shrink-0">
+                      P-01 · M-02 · E-03
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {(['press', 'assembly', 'packaging'] as const).map((machineId) => {
+                      const machine = machines[machineId];
+                      const currentModel = getMachineModel(machine.modelId);
+                      const upgrades = getModelsForMachine(machineId).filter(
+                        (m) => m.tier > currentModel.tier
                       );
-                    })
-                )}
-              </section>
-            </>
-          )}
+                      const nextModel = upgrades[0];
+                      const isBusy =
+                        machine.installRemainingMin > 0 ||
+                        machine.status === 'MAINTENANCE' ||
+                        machine.status === 'ADJUSTING';
+
+                      return (
+                        <article
+                          key={machineId}
+                          className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#eef3f8] truncate">
+                                {machine.name} ·{' '}
+                                <span className="text-[#eba030]">{currentModel.shortName}</span>
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums text-[#8d9cb0]">
+                                Nv.{machine.modelTier}/3 · Vel.{' '}
+                                {Math.round(machine.speedMultiplier * 100)}%
+                                {machine.powerCostPerShift > 0
+                                  ? ` · ${money(machine.powerCostPerShift)}/T`
+                                  : ''}
+                              </div>
+                            </div>
+                            {machine.installRemainingMin > 0 && (
+                              <span className="font-mono text-xs font-bold text-[#eba030]">
+                                Inst. {Math.ceil(machine.installRemainingMin)}m
+                              </span>
+                            )}
+                          </div>
+
+                          {nextModel ? (
+                            <div className="rounded-md bg-[#101722] border border-[#94a3b8]/14 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-[#e6edf5] truncate">
+                                  {nextModel.name}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[10px] text-[#9fb0c3]">
+                                  <span className="text-[#70d4a6]">
+                                    +{Math.round((nextModel.speedMultiplier - 1) * 100)}% vel.
+                                  </span>
+                                  <span className="text-[#4ab2d4]">
+                                    -{Math.round(nextModel.qualityBonus * 100)}% defeitos
+                                  </span>
+                                  <span>{money(nextModel.powerCostPerShift)}/T</span>
+                                  <span>{nextModel.installMinutes}m</span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid={`upgrade-${nextModel.id}`}
+                                disabled={
+                                  isBusy ||
+                                  management.expansionLevel < nextModel.expansionRequired ||
+                                  management.cash < nextModel.cost
+                                }
+                                onClick={() => onUpgradeMachine(machineId, nextModel.id)}
+                                className="shrink-0 min-h-[44px] px-3.5 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-30 text-xs font-bold text-[#111722] cursor-pointer"
+                              >
+                                {management.expansionLevel < nextModel.expansionRequired
+                                  ? `Módulo ${nextModel.expansionRequired}`
+                                  : isBusy
+                                    ? 'Em serviço'
+                                    : `Comprar · ${money(nextModel.cost)}`}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="text-[11px] font-semibold text-[#70d4a6]">
+                              Modelo máximo instalado nesta estação.
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* Novas Máquinas Paralelas no Galpão Produtivo (Ala 2) */}
+                <section className="space-y-2" data-testid="aux-machine-catalog">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">
+                      Novas Linhas · Galpão Ala 2
+                    </h3>
+                    <span className="font-mono tabular-nums text-[11px] text-[#4ab2d4]">
+                      {management.installedAuxMachines.length}/{maxAuxBays} baias
+                    </span>
+                  </div>
+
+                  {!hasProductionHall && (
+                    <div className="rounded-lg border border-[#eba030]/30 bg-[#1e1b14] p-2.5 flex items-center justify-between gap-2">
+                      <span className="text-xs text-[#f3d18d]">
+                        Expanda para o Módulo 1 e construa o Galpão Produtivo (Ala 2) para
+                        instalar células paralelas.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTab('structure')}
+                        className="shrink-0 min-h-[40px] px-3 rounded-lg bg-[#26374a] hover:bg-[#344b64] text-xs font-bold text-white cursor-pointer"
+                      >
+                        Planta
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {AUX_MACHINE_CATALOG.map((def) => {
+                      const ownedCount = management.installedAuxMachines.filter(
+                        (m) => m.type === def.type
+                      ).length;
+                      const lockedByExp = management.expansionLevel < def.expansionRequired;
+                      const baysFull =
+                        maxAuxBays === 0 ||
+                        management.installedAuxMachines.length >= maxAuxBays ||
+                        ownedCount >= def.maxUnits;
+                      const disabled =
+                        lockedByExp ||
+                        !hasProductionHall ||
+                        baysFull ||
+                        management.cash < def.cost;
+
+                      return (
+                        <article
+                          key={def.type}
+                          className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 flex flex-col justify-between gap-2.5"
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <h4 className="text-[13px] font-semibold text-[#e9eff6]">
+                                {def.name}
+                              </h4>
+                              <span className="font-mono text-[10px] text-[#4ab2d4] whitespace-nowrap">
+                                {ownedCount}/{def.maxUnits}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] leading-snug text-[#91a2b5]">
+                              {def.description}
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap gap-x-2.5 font-mono tabular-nums text-[10px] text-[#9fb0c3]">
+                              <span className="text-[#70d4a6]">
+                                {def.cycleDurationMin.toFixed(1)}m/un.
+                              </span>
+                              <span>{Math.round(def.qualityRate * 100)}% ok</span>
+                              <span>{money(def.powerCostPerShift)}/T</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono tabular-nums text-[11px] text-[#8092a8]">
+                              {lockedByExp
+                                ? `Módulo ${def.expansionRequired}`
+                                : `${def.installMinutes}m · ${money(def.cost)}`}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`buy-${def.type}`}
+                              disabled={disabled}
+                              onClick={() => onBuyAuxMachine(def.type)}
+                              className="min-h-[44px] px-3.5 rounded-lg bg-[#2d604d] hover:bg-[#37755d] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
+                            >
+                              {lockedByExp
+                                ? 'Bloq.'
+                                : !hasProductionHall
+                                  ? 'Sem Ala 2'
+                                  : baysFull
+                                    ? 'Limite'
+                                    : 'Instalar'}
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">
+                    Previsão de vendas
+                  </h3>
+                  {activeContracts.filter((c) => c.kind === 'sale').length === 0 ? (
+                    <p className="text-xs text-[#8192a6]">Nenhum contrato de venda ativo.</p>
+                  ) : (
+                    activeContracts
+                      .filter((c) => c.kind === 'sale')
+                      .map((contract) => {
+                        const eta = estimateContractEtaMin(management, contract);
+                        const remaining = Math.max(0, contract.deadlineMin - absoluteNow);
+                        const hasRoute = management.route.includes(contract.routeStop);
+                        return (
+                          <div
+                            key={contract.id}
+                            className="border-b border-[#94a3b8]/10 pb-2 last:border-0 last:pb-0"
+                          >
+                            <div className="flex justify-between text-xs text-[#e7edf5] font-mono tabular-nums">
+                              <strong className="font-sans">{contract.partner}</strong>
+                              <span>
+                                {contract.deliveredUnits}/{contract.units}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-[#94a6ba]">
+                              {!hasRoute
+                                ? 'Sem rota configurada'
+                                : eta <= remaining
+                                  ? `No prazo · ETA ${eta}m`
+                                  : `Risco de atraso · +${Math.ceil(eta - remaining)}m`}
+                            </div>
+                          </div>
+                        );
+                      })
+                  )}
+                </section>
+              </>
+            );
+          })()}
 
           {tab === 'maintenance' && (
             <>
@@ -944,13 +1197,17 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
               <section className="space-y-2">
                 {(['press', 'assembly', 'packaging'] as const).map((machineId) => {
                   const machine = machines[machineId];
+                  const model = getMachineModel(machine.modelId);
                   return (
                     <div
                       key={machineId}
                       className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3"
                     >
                       <div className="flex justify-between text-xs text-[#e6edf5]">
-                        <strong>{machine.name}</strong>
+                        <strong>
+                          {machine.name} ·{' '}
+                          <span className="text-[#9aa8bb] font-normal">{model.shortName}</span>
+                        </strong>
                         <span className="font-mono tabular-nums text-[#e7b45e]">
                           {Math.round(machine.wear)}% desgaste
                         </span>
@@ -964,140 +1221,345 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                     </div>
                   );
                 })}
+
+                {management.installedAuxMachines.map((aux) => {
+                  const def = getAuxMachineDefinition(aux.type);
+                  const wear = Math.max(0, Math.min(100, 100 - aux.condition));
+                  const busy = aux.installRemainingMin > 0 || aux.downtimeRemainingMin > 0;
+                  return (
+                    <div
+                      key={aux.id}
+                      className="rounded-lg border border-[#4ab2d4]/22 bg-[#151f2d] p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-[#e6edf5]">
+                        <strong className="truncate">
+                          {aux.code} · {def.shortName}
+                        </strong>
+                        <span className="font-mono tabular-nums text-[#4ab2d4]">
+                          {aux.installRemainingMin > 0
+                            ? `Inst. ${Math.ceil(aux.installRemainingMin)}m`
+                            : aux.downtimeRemainingMin > 0
+                              ? `Manut. ${Math.ceil(aux.downtimeRemainingMin)}m`
+                              : `${Math.round(wear)}% desgaste`}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded bg-[#0c121b] overflow-hidden">
+                        <div className="h-full bg-[#4ab2d4]" style={{ width: `${wear}%` }} />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy || management.cash < def.maintenanceCost}
+                        onClick={() => onMaintainAuxMachine(aux.id)}
+                        className="w-full min-h-[42px] rounded-lg bg-[#26374a] hover:bg-[#344b64] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
+                      >
+                        Manutenção · {money(def.maintenanceCost)} · {def.maintenanceMinutes}m
+                      </button>
+                    </div>
+                  );
+                })}
               </section>
             </>
           )}
 
-          {tab === 'development' && (
-            <>
-              <section className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <Metric label="Habilidade" value={`${Math.round(management.averageSkill)}%`} tone="text-[#70d4a6]" />
-                <Metric label="Conhec." value={`${Math.round(management.averageKnowledge)}%`} tone="text-[#d7e2ee]" />
-                <Metric label="Pesquisa" value={`${Math.floor(management.researchPoints)}/100`} tone="text-[#c6a7ed]" />
-                <Metric label="Cursos" value={`${management.trainingAssignments.length}`} tone="text-[#e7b45e]" />
-              </section>
+          {tab === 'development' && (() => {
+            const hasResearchOffice = management.facilities.some(
+              (f) =>
+                f.type === 'research_office' &&
+                f.constructionRemainingMin <= 0 &&
+                f.repairRemainingMin <= 0 &&
+                !f.issue
+            );
+            const hasRdLab = management.facilities.some(
+              (f) =>
+                f.type === 'rd_lab' &&
+                f.constructionRemainingMin <= 0 &&
+                f.repairRemainingMin <= 0 &&
+                !f.issue
+            );
+            const selectedOpProject =
+              OPERATIONAL_RESEARCH_PROJECTS.find((p) => p.id === researchProject) ??
+              OPERATIONAL_RESEARCH_PROJECTS[0];
 
-              <section className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2.5">
-                <h3 className="text-sm font-semibold text-[#eef3f8]">Treinamento</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            return (
+              <>
+                <section className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <Metric
+                    label="Produtos"
+                    value={`${management.unlockedProducts.length}/${PRODUCT_DEFINITIONS.length}`}
+                    tone="text-[#70d4a6]"
+                  />
+                  <Metric
+                    label="Pesquisa"
+                    value={`${Math.floor(management.researchPoints)} pts`}
+                    tone="text-[#c6a7ed]"
+                  />
+                  <Metric
+                    label="Habilidade"
+                    value={`${Math.round(management.averageSkill)}%`}
+                    tone="text-[#4ab2d4]"
+                  />
+                  <Metric
+                    label="Cursos"
+                    value={`${management.trainingAssignments.length}`}
+                    tone="text-[#e7b45e]"
+                  />
+                </section>
+
+                {/* 1. PESQUISA DE PRODUTOS (P&D COMERCIAL) */}
+                <section
+                  className="rounded-lg border border-[#c6a7ed]/28 bg-[#182032] p-3 space-y-2.5"
+                  data-testid="product-rd-section"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-[#f3f6fa]">
+                        Pesquisa de Produtos (P&D)
+                      </h3>
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[#c6a7ed]">
+                        Novos mercados
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#9fb0c3]">
+                      Desenvolve novos produtos para a fábrica produzir e abre contratos
+                      comerciais de maior margem.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    {PRODUCT_RESEARCH_PROJECTS.map((proj) => {
+                      const completed = management.completedProductResearch.includes(proj.id);
+                      const isActive = management.activeProductResearch === proj.id;
+                      const facilityOk =
+                        proj.requiresFacility === 'research_office'
+                          ? hasResearchOffice
+                          : hasRdLab;
+                      const reqLabel =
+                        proj.requiresFacility === 'research_office'
+                          ? 'Divisão de Pesquisas'
+                          : 'Laboratório de P&D';
+                      const canStart =
+                        !completed &&
+                        !management.activeProductResearch &&
+                        facilityOk &&
+                        management.cash >= proj.cost;
+
+                      return (
+                        <article
+                          key={proj.id}
+                          className="rounded-lg border border-[#94a3b8]/16 bg-[#121927] p-3 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h4 className="text-[13px] font-semibold text-[#eef3f8]">
+                                {proj.name}
+                              </h4>
+                              <p className="mt-0.5 text-[11px] text-[#94a6ba]">
+                                {proj.description}
+                              </p>
+                              <div className="mt-1 text-[11px] font-mono text-[#70d4a6]">
+                                {proj.commercialHighlight}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 font-mono text-[10px] font-bold px-2 py-0.5 rounded ${
+                                completed
+                                  ? 'bg-[#1a3a2f] text-[#70d4a6]'
+                                  : isActive
+                                    ? 'bg-[#362c4d] text-[#d8c5f3]'
+                                    : 'bg-[#1d2737] text-[#9fb0c3]'
+                              }`}
+                            >
+                              {completed
+                                ? 'Liberado'
+                                : isActive
+                                  ? `${Math.round(management.productResearchProgress)}%`
+                                  : money(proj.cost)}
+                            </span>
+                          </div>
+
+                          {isActive && (
+                            <div className="h-1.5 rounded bg-[#0c121b] overflow-hidden">
+                              <div
+                                className="h-full bg-[#c6a7ed]"
+                                style={{
+                                  width: `${Math.max(
+                                    3,
+                                    Math.min(100, management.productResearchProgress)
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          )}
+
+                          {!completed && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-mono text-[#8d9cb0]">
+                                {facilityOk ? `${reqLabel} pronto` : `Requer: ${reqLabel}`}
+                              </span>
+                              <button
+                                type="button"
+                                data-testid={`start-product-rd-${proj.id}`}
+                                disabled={!canStart}
+                                onClick={() => onStartProductResearch(proj.id)}
+                                className="shrink-0 min-h-[42px] px-3.5 rounded-lg bg-[#5b4682] hover:bg-[#6d5599] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
+                              >
+                                {isActive
+                                  ? 'Pesquisando...'
+                                  : !facilityOk
+                                    ? 'Sem setor'
+                                    : `Pesquisar · ${money(proj.cost)}`}
+                              </button>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* 2. MELHORIAS OPERACIONAIS INTERNAS */}
+                <section
+                  className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2.5"
+                  data-testid="operational-rd-section"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-[#eef3f8]">
+                        Melhorias Operacionais (Processos)
+                      </h3>
+                      <span className="font-mono text-[10px] text-[#4ab2d4]">
+                        Eficiência interna
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#91a2b5]">
+                      Aprimora a operação atual sem alterar o catálogo de produtos. Requer
+                      Divisão de Pesquisas e Laboratório de P&D.
+                    </p>
+                  </div>
+
                   <select
-                    value={trainingEmployeeId}
-                    onChange={(e) => setTrainingEmployeeId(e.target.value)}
-                    className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
+                    value={researchProject}
+                    onChange={(e) => setResearchProject(e.target.value as ResearchProjectId)}
+                    className="min-h-[44px] w-full rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
                   >
-                    {management.employees
-                      .filter((emp) => emp.active)
-                      .map((emp) => (
-                        <option key={emp.id} value={emp.id}>
-                          {emp.name}
-                        </option>
-                      ))}
-                  </select>
-                  <select
-                    value={trainingCourse}
-                    onChange={(e) => setTrainingCourse(e.target.value as TrainingCourseId)}
-                    className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
-                  >
-                    {TRAINING_COURSES.map((course) => (
-                      <option key={course.id} value={course.id}>
-                        {course.name} · {course.durationMin}m
+                    {OPERATIONAL_RESEARCH_PROJECTS.map((proj) => (
+                      <option key={proj.id} value={proj.id}>
+                        {proj.name} ({proj.effectLabel})
+                        {management.completedResearch.includes(proj.id) ? ' · Concluído' : ''}
                       </option>
                     ))}
                   </select>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onStartTraining(trainingEmployeeId, trainingCourse)}
-                  disabled={
-                    !trainingEmployeeId ||
-                    management.trainingAssignments.some(
-                      (item) => item.employeeId === trainingEmployeeId
-                    )
-                  }
-                  className="w-full min-h-[46px] rounded-lg bg-[#2d604d] text-xs font-bold text-white disabled:opacity-30 cursor-pointer"
-                >
-                  Matricular ·{' '}
-                  {money(
-                    TRAINING_COURSES.find((c) => c.id === trainingCourse)?.cost ?? 0
-                  )}
-                </button>
-                {management.trainingAssignments.length > 0 && (
-                  <div className="space-y-1.5">
-                    {management.trainingAssignments.map((item) => (
-                      <div key={item.id} className="rounded-md bg-[#101722] p-2">
-                        <div className="flex justify-between text-xs text-[#dce5ef]">
-                          <span>
-                            {management.employees.find((e) => e.id === item.employeeId)?.name}
-                          </span>
-                          <span className="font-mono tabular-nums">
-                            {Math.ceil(item.remainingMin)}m
-                          </span>
-                        </div>
-                        <div className="mt-1 h-1 rounded bg-[#263445]">
-                          <div
-                            className="h-full bg-[#70d4a6]"
-                            style={{
-                              width: `${Math.max(
-                                0,
-                                (1 - item.remainingMin / item.durationMin) * 100
-                              )}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
 
-              <section className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2.5">
-                <h3 className="text-sm font-semibold text-[#eef3f8]">P&D</h3>
-                <select
-                  value={researchProject}
-                  onChange={(e) => setResearchProject(e.target.value as ResearchProjectId)}
-                  className="min-h-[44px] w-full rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
-                >
-                  <option value="cycle_optimization">Otimização de ciclos</option>
-                  <option value="defect_prevention">Prevenção de defeitos</option>
-                  <option value="preventive_maintenance">Manutenção preventiva</option>
-                  <option value="material_efficiency">Eficiência de materiais</option>
-                </select>
-                <div className="h-1.5 rounded bg-[#0c121b] overflow-hidden">
-                  <div
-                    className="h-full bg-[#b79adf]"
-                    style={{ width: `${management.researchProgress}%` }}
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onStartResearch(researchProject)}
-                  disabled={
-                    !management.facilities.some(
-                      (f) =>
-                        f.type === 'research_office' &&
-                        f.constructionRemainingMin <= 0 &&
-                        !f.issue
-                    ) ||
-                    !management.facilities.some(
-                      (f) =>
-                        f.type === 'rd_lab' &&
-                        f.constructionRemainingMin <= 0 &&
-                        !f.issue
-                    ) ||
-                    Boolean(management.activeResearch) ||
-                    management.completedResearch.includes(researchProject)
-                  }
-                  className="w-full min-h-[46px] rounded-lg bg-[#3f3455] text-xs font-bold text-white disabled:opacity-30 cursor-pointer"
-                >
-                  {management.activeResearch
-                    ? 'Em andamento'
-                    : management.completedResearch.includes(researchProject)
-                      ? 'Concluído'
-                      : 'Iniciar projeto'}
-                </button>
-              </section>
-            </>
-          )}
+                  <div className="text-[11px] text-[#9fb0c3]">
+                    {selectedOpProject.description}{' '}
+                    <span className="font-mono text-[#70d4a6]">
+                      ({selectedOpProject.effectLabel})
+                    </span>
+                  </div>
+
+                  <div className="h-1.5 rounded bg-[#0c121b] overflow-hidden">
+                    <div
+                      className="h-full bg-[#4ab2d4]"
+                      style={{ width: `${management.researchProgress}%` }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onStartResearch(researchProject)}
+                    disabled={
+                      !hasResearchOffice ||
+                      !hasRdLab ||
+                      Boolean(management.activeResearch) ||
+                      management.completedResearch.includes(researchProject)
+                    }
+                    className="w-full min-h-[46px] rounded-lg bg-[#26465c] hover:bg-[#315975] text-xs font-bold text-white disabled:opacity-30 cursor-pointer"
+                  >
+                    {management.activeResearch
+                      ? 'Melhoria em andamento'
+                      : management.completedResearch.includes(researchProject)
+                        ? 'Melhoria concluída'
+                        : !hasResearchOffice || !hasRdLab
+                          ? 'Requer Pesquisas + Lab P&D'
+                          : 'Iniciar melhoria operacional'}
+                  </button>
+                </section>
+
+                {/* 3. TREINAMENTO DA EQUIPE */}
+                <section className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2.5">
+                  <h3 className="text-sm font-semibold text-[#eef3f8]">Treinamento</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      value={trainingEmployeeId}
+                      onChange={(e) => setTrainingEmployeeId(e.target.value)}
+                      className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
+                    >
+                      {management.employees
+                        .filter((emp) => emp.active)
+                        .map((emp) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.name}
+                          </option>
+                        ))}
+                    </select>
+                    <select
+                      value={trainingCourse}
+                      onChange={(e) => setTrainingCourse(e.target.value as TrainingCourseId)}
+                      className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
+                    >
+                      {TRAINING_COURSES.map((course) => (
+                        <option key={course.id} value={course.id}>
+                          {course.name} · {course.durationMin}m
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onStartTraining(trainingEmployeeId, trainingCourse)}
+                    disabled={
+                      !trainingEmployeeId ||
+                      management.trainingAssignments.some(
+                        (item) => item.employeeId === trainingEmployeeId
+                      )
+                    }
+                    className="w-full min-h-[46px] rounded-lg bg-[#2d604d] text-xs font-bold text-white disabled:opacity-30 cursor-pointer"
+                  >
+                    Matricular ·{' '}
+                    {money(
+                      TRAINING_COURSES.find((c) => c.id === trainingCourse)?.cost ?? 0
+                    )}
+                  </button>
+                  {management.trainingAssignments.length > 0 && (
+                    <div className="space-y-1.5">
+                      {management.trainingAssignments.map((item) => (
+                        <div key={item.id} className="rounded-md bg-[#101722] p-2">
+                          <div className="flex justify-between text-xs text-[#dce5ef]">
+                            <span>
+                              {management.employees.find((e) => e.id === item.employeeId)?.name}
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              {Math.ceil(item.remainingMin)}m
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1 rounded bg-[#263445]">
+                            <div
+                              className="h-full bg-[#70d4a6]"
+                              style={{
+                                width: `${Math.max(
+                                  0,
+                                  (1 - item.remainingMin / item.durationMin) * 100
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </>
+            );
+          })()}
 
           {tab === 'contracts' && (
             <>

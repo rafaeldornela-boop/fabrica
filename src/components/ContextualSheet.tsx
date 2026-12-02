@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { SelectedEntity } from '../canvas/factoryRenderer';
 import {
+  getAuxMachineDefinition,
+  getMachineModel,
+} from '../engine/equipmentCatalog';
+import {
   estimateLogisticsRoute,
   LOGISTICS_STOPS,
   STAFF_ROLE_DEFINITIONS,
@@ -68,6 +72,7 @@ interface ContextualSheetProps {
   onCallEmployeeBack: (employeeId: string) => void;
   onDispatchVehicle: () => void;
   onResolveFacilityIssue: (facilityId: string) => void;
+  onMaintainAuxMachine: (auxId: string) => void;
   onSelectEntity: (entity: SelectedEntity | null) => void;
   onOpenManagement: (tab: ManagementTabId) => void;
   onClose: () => void;
@@ -136,6 +141,7 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onCallEmployeeBack,
   onDispatchVehicle,
   onResolveFacilityIssue,
+  onMaintainAuxMachine,
   onSelectEntity,
   onOpenManagement,
   onClose,
@@ -199,6 +205,17 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           onStartInvestigation={onStartInvestigation}
           onCancelInvestigation={onCancelInvestigation}
           onApplyIntervention={onApplyIntervention}
+          onOpenEquipment={() => onOpenManagement('production')}
+          onClose={onClose}
+        />
+      )}
+
+      {entity.kind === 'aux_machine' && (
+        <AuxMachineSheetBody
+          auxMachineId={entity.auxMachineId}
+          snapshot={snapshot}
+          onMaintainAuxMachine={onMaintainAuxMachine}
+          onOpenEquipment={() => onOpenManagement('production')}
           onClose={onClose}
         />
       )}
@@ -334,6 +351,7 @@ const MachineSheetBody: React.FC<{
   onStartInvestigation: (machineId: MachineId, tool: InvestigationTool) => void;
   onCancelInvestigation: () => void;
   onApplyIntervention: (machineId: MachineId, type: InterventionType) => void;
+  onOpenEquipment: () => void;
   onClose: () => void;
 }> = ({
   machineId,
@@ -347,9 +365,12 @@ const MachineSheetBody: React.FC<{
   onStartInvestigation,
   onCancelInvestigation,
   onApplyIntervention,
+  onOpenEquipment,
   onClose,
 }) => {
   const machine = snapshot.machines[machineId];
+  const modelDef = getMachineModel(machine.modelId);
+  const isInstalling = machine.installRemainingMin > 0;
   const assignedOp = snapshot.management.employees.find(
     (emp) =>
       emp.active &&
@@ -364,21 +385,27 @@ const MachineSheetBody: React.FC<{
   const currentFinding = findings[selectedTool];
 
   const isNoTape = machineId === 'packaging' && snapshot.factoryIssues.tapeRemaining <= 0;
-  const statusTone = isNoTape ? 'danger' : getStatusTone(machine.status);
+  const statusTone = isInstalling
+    ? 'warn'
+    : isNoTape
+      ? 'danger'
+      : getStatusTone(machine.status);
   const statusColor =
     statusTone === 'ok'
       ? 'text-[#42ba84]'
       : statusTone === 'warn'
         ? 'text-[#eba030]'
         : 'text-[#f87171]';
-  const statusText = isNoTape
-    ? 'Sem fita'
-    : machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING'
-      ? `${formatMachineStatus(machine.status)} · ${Math.max(1, Math.ceil(machine.downtimeRemainingMin))}m`
-      : formatMachineStatus(machine.status);
+  const statusText = isInstalling
+    ? `Instalando ${modelDef.code} · ${Math.max(1, Math.ceil(machine.installRemainingMin))}m`
+    : isNoTape
+      ? 'Sem fita'
+      : machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING'
+        ? `${formatMachineStatus(machine.status)} · ${Math.max(1, Math.ceil(machine.downtimeRemainingMin))}m`
+        : `${modelDef.shortName} · ${formatMachineStatus(machine.status)}`;
 
   const isStoppedForWork =
-    machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING';
+    isInstalling || machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING';
   const maintenanceDuration = machineId === 'press' ? 35 : 30;
   const queueCount =
     machineId === 'assembly'
@@ -391,7 +418,7 @@ const MachineSheetBody: React.FC<{
     <>
       <SheetHeader
         icon={<CogIcon className="w-5 h-5 text-[#eba030]" />}
-        title={machine.name}
+        title={`${machine.name} · Nv.${machine.modelTier}`}
         statusText={statusText}
         statusColor={statusColor}
         elapsedMin={snapshot.elapsedMin}
@@ -648,15 +675,27 @@ const MachineSheetBody: React.FC<{
                   <WrenchIcon className="w-5 h-5 text-[#eba030] shrink-0" />
                   <div>
                     <div className="text-sm font-semibold text-[#fde68a]">
-                      {formatMachineStatus(machine.status)}
+                      {isInstalling
+                        ? `Instalando ${modelDef.shortName}`
+                        : formatMachineStatus(machine.status)}
                     </div>
                     <div className="text-xs text-[#c6d1df]">
-                      Estação parada durante o serviço
+                      {isInstalling
+                        ? 'Montagem e comissionamento em curso'
+                        : 'Estação parada durante o serviço'}
                     </div>
                   </div>
                 </div>
                 <span className="font-mono tabular-nums text-lg font-bold text-[#eba030]">
-                  {Math.max(1, Math.ceil(machine.downtimeRemainingMin))}m
+                  {Math.max(
+                    1,
+                    Math.ceil(
+                      isInstalling
+                        ? machine.installRemainingMin
+                        : machine.downtimeRemainingMin
+                    )
+                  )}
+                  m
                 </span>
               </div>
             ) : (
@@ -708,21 +747,126 @@ const MachineSheetBody: React.FC<{
                     </button>
                   )}
 
-                <button
-                  type="button"
-                  onClick={() => onApplyIntervention(machineId, 'continue')}
-                  className="w-full min-h-[48px] px-3.5 rounded-lg bg-[#161e2b] hover:bg-[#1e2838] border border-[#94a3b8]/18 flex items-center justify-between text-xs font-semibold text-[#c6d1df] cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    <PlayIcon className="w-3.5 h-3.5 text-[#42ba84]" />
-                    Continuar sem parar
-                  </span>
-                  <span className="font-mono tabular-nums text-[#8d9cb0]">0m</span>
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onApplyIntervention(machineId, 'continue')}
+                    className="min-h-[48px] px-3 rounded-lg bg-[#161e2b] hover:bg-[#1e2838] border border-[#94a3b8]/18 flex items-center justify-between text-xs font-semibold text-[#c6d1df] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <PlayIcon className="w-3.5 h-3.5 text-[#42ba84]" />
+                      Continuar
+                    </span>
+                    <span className="font-mono tabular-nums text-[#8d9cb0]">0m</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenEquipment}
+                    className="min-h-[48px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#e6edf5] cursor-pointer"
+                  >
+                    <CogIcon className="w-3.5 h-3.5 text-[#eba030]" />
+                    <span>Modelos</span>
+                  </button>
+                </div>
               </>
             )}
           </div>
         )}
+      </div>
+    </>
+  );
+};
+
+/* ---------- 1B. MÁQUINA AUXILIAR / PARALELA (ALA 2) ---------- */
+const AuxMachineSheetBody: React.FC<{
+  auxMachineId: string;
+  snapshot: SimulationSnapshot;
+  onMaintainAuxMachine: (auxId: string) => void;
+  onOpenEquipment: () => void;
+  onClose: () => void;
+}> = ({
+  auxMachineId,
+  snapshot,
+  onMaintainAuxMachine,
+  onOpenEquipment,
+  onClose,
+}) => {
+  const aux = snapshot.management.installedAuxMachines.find(
+    (m) => m.id === auxMachineId
+  );
+  if (!aux) return null;
+  const def = getAuxMachineDefinition(aux.type);
+  const isInstalling = aux.installRemainingMin > 0;
+  const isMaintaining = aux.downtimeRemainingMin > 0;
+  const statusText = isInstalling
+    ? `Instalando · ${Math.max(1, Math.ceil(aux.installRemainingMin))}m`
+    : isMaintaining
+      ? `Manutenção · ${Math.max(1, Math.ceil(aux.downtimeRemainingMin))}m`
+      : aux.status === 'NO_MATERIAL'
+        ? 'Sem matéria-prima'
+        : aux.status === 'BLOCKED'
+          ? 'Sem operação na ala'
+          : `Em operação · ${def.cycleDurationMin.toFixed(1)}m/un.`;
+  const statusColor = isInstalling || isMaintaining
+    ? 'text-[#eba030]'
+    : aux.status === 'RUNNING'
+      ? 'text-[#42ba84]'
+      : 'text-[#f87171]';
+  const canMaintain =
+    !isInstalling &&
+    !isMaintaining &&
+    snapshot.management.cash >= def.maintenanceCost;
+
+  return (
+    <>
+      <SheetHeader
+        icon={<CogIcon className="w-5 h-5 text-[#4ab2d4]" />}
+        title={`${aux.code} · ${def.shortName}`}
+        statusText={statusText}
+        statusColor={statusColor}
+        elapsedMin={snapshot.elapsedMin}
+        onClose={onClose}
+      />
+
+      <div className="p-3.5 space-y-3">
+        <div className="grid grid-cols-3 gap-2">
+          <MiniStat
+            label="Condição"
+            value={`${Math.round(aux.condition)}%`}
+            tone={aux.condition < 55 ? 'text-[#eba030]' : 'text-[#42ba84]'}
+          />
+          <MiniStat
+            label="Produzidas"
+            value={`${aux.totalProcessed}`}
+            tone="text-[#70d4a6]"
+          />
+          <MiniStat
+            label="Energia/T"
+            value={money(def.powerCostPerShift)}
+            tone="text-[#c6d1df]"
+          />
+        </div>
+
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={!canMaintain}
+            onClick={() => onMaintainAuxMachine(aux.id)}
+            className="flex-1 min-h-[48px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <WrenchIcon className="w-4 h-4" />
+            <span>
+              Manutenção · {money(def.maintenanceCost)} · {def.maintenanceMinutes}m
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenEquipment}
+            className="min-h-[48px] px-3.5 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold cursor-pointer"
+          >
+            Catálogo
+          </button>
+        </div>
       </div>
     </>
   );

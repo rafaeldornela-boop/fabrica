@@ -10,6 +10,7 @@ import { TopClockBar } from './components/TopClockBar';
 import { industrialAudio } from './engine/audio';
 import { SimulationEngine } from './engine/simulation';
 import {
+  AuxMachineType,
   EmployeeRole,
   FacilityType,
   GamePhase,
@@ -18,9 +19,11 @@ import {
   InvestigationTool,
   LogisticsStopId,
   MachineId,
+  MachineModelId,
   MaintenanceFallback,
   MaintenanceProvider,
   ProductId,
+  ProductResearchId,
   ResearchProjectId,
   ShiftReport,
   SimulationSnapshot,
@@ -394,6 +397,42 @@ export default function App() {
     [engine]
   );
 
+  const handleStartProductResearch = useCallback(
+    (project: ProductResearchId) => {
+      industrialAudio.playSelect();
+      engine.startProductResearch(project);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleUpgradeMachine = useCallback(
+    (machineId: MachineId, modelId: MachineModelId) => {
+      industrialAudio.playIntervention();
+      engine.upgradeMachineModel(machineId, modelId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleBuyAuxMachine = useCallback(
+    (type: AuxMachineType) => {
+      industrialAudio.playIntervention();
+      engine.buyAuxMachine(type);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleMaintainAuxMachine = useCallback(
+    (auxId: string) => {
+      industrialAudio.playIntervention();
+      engine.maintainAuxMachine(auxId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
   // Atalhos de teclado: Enter/Espaço inicia turno, 1/3 altera velocidade, M silencia, Esc fecha painel
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -564,6 +603,7 @@ export default function App() {
               onCallEmployeeBack={handleCallEmployeeBack}
               onDispatchVehicle={handleDispatchVehicle}
               onResolveFacilityIssue={handleResolveFacilityIssue}
+              onMaintainAuxMachine={handleMaintainAuxMachine}
               onSelectEntity={handleSelectEntity}
               onOpenManagement={handleOpenManagement}
               onClose={() => setSelectedEntity(null)}
@@ -600,6 +640,10 @@ export default function App() {
               onPayBonus={handlePayBonus}
               onAuthorizeOvertime={handleAuthorizeOvertime}
               onStartResearch={handleStartResearch}
+              onStartProductResearch={handleStartProductResearch}
+              onUpgradeMachine={handleUpgradeMachine}
+              onBuyAuxMachine={handleBuyAuxMachine}
+              onMaintainAuxMachine={handleMaintainAuxMachine}
             />
           )}
         </>

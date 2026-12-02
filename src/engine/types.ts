@@ -22,13 +22,13 @@ export type SpeedMultiplier = 1 | 3;
 
 export type GamePhase = 'title' | 'playing' | 'gameover';
 
-export type FacilityType = 'locker_room' | 'cafeteria' | 'rest_area' | 'vending' | 'admin_office' | 'warehouse' | 'loading_dock' | 'hr_office' | 'sales_office' | 'research_office' | 'quality_lab' | 'marketing_office' | 'rd_lab' | 'training_center' | 'recreation_area' | 'spare_machine';
+export type FacilityType = 'locker_room' | 'cafeteria' | 'rest_area' | 'vending' | 'admin_office' | 'warehouse' | 'loading_dock' | 'hr_office' | 'sales_office' | 'research_office' | 'quality_lab' | 'marketing_office' | 'rd_lab' | 'training_center' | 'recreation_area' | 'spare_machine' | 'production_hall';
 export type ContractKind = 'purchase' | 'sale';
 export type ContractStatus = 'offered' | 'active' | 'completed' | 'expired' | 'failed';
 export type EmployeeRole = 'operator' | 'mechanic' | 'supervisor' | 'manager' | 'cleaner' | 'hr' | 'sales' | 'researcher' | 'quality' | 'marketer' | 'engineer' | 'trainer';
 export type AccountingCategory = 'capital' | 'revenue' | 'payroll' | 'fgts' | 'severance' | 'investment' | 'purchase' | 'logistics' | 'maintenance' | 'penalty' | 'utilities' | 'recruitment' | 'overtime' | 'bonus' | 'training' | 'promotion' | 'marketing' | 'tax';
 export type LogisticsStopId = 'supplier_steel' | 'supplier_supplies' | 'client_aurora' | 'client_rede';
-export type ProductId = 'basic_component' | 'reinforced_panel' | 'precision_assembly';
+export type ProductId = 'basic_component' | 'reinforced_panel' | 'precision_assembly' | 'automotive_module' | 'smart_enclosure';
 export type MaintenanceProvider = 'internal' | 'outsourced';
 export type MaintenanceFallback = 'stop' | 'manual' | 'backup';
 export interface NightMaintenanceJob { machineId: MachineId; provider: MaintenanceProvider; fallback: MaintenanceFallback; durationMin: number; cost: number; scheduledAtMin: number; }
@@ -36,6 +36,37 @@ export interface NightMaintenanceJob { machineId: MachineId; provider: Maintenan
 export type InterviewTopic = 'experience' | 'problem_solving' | 'teamwork' | 'pressure';
 export type TrainingCourseId = 'machine_operation' | 'quality_basics' | 'maintenance_safety' | 'leadership' | 'process_improvement';
 export type ResearchProjectId = 'cycle_optimization' | 'defect_prevention' | 'preventive_maintenance' | 'material_efficiency';
+export type ProductResearchId = 'prod_automotive_module' | 'prod_smart_enclosure';
+export type MachineModelId =
+  | 'press_std'
+  | 'press_servo'
+  | 'press_cnc'
+  | 'assembly_std'
+  | 'assembly_semi'
+  | 'assembly_robot'
+  | 'packaging_std'
+  | 'packaging_auto'
+  | 'packaging_highspeed';
+export type AuxMachineType = 'aux_cnc_cell' | 'aux_compact_line';
+
+export interface InstalledAuxMachine {
+  id: string;
+  type: AuxMachineType;
+  code: string;
+  name: string;
+  bayIndex: number;
+  status: 'INSTALLING' | 'RUNNING' | 'NO_MATERIAL' | 'BLOCKED' | 'MAINTENANCE';
+  installDurationMin: number;
+  installRemainingMin: number;
+  cycleDurationMin: number;
+  cycleProgress: number;
+  wear: number;
+  condition: number;
+  downtimeRemainingMin: number;
+  totalProcessed: number;
+  defectsGenerated: number;
+  powerCostPerShift: number;
+}
 
 export interface CandidateState {
   id: string;
@@ -107,6 +138,14 @@ export interface MachineState {
   starvedAccumulatorMin: number;
   starvedLogEmitted: boolean;
   jamLogEmitted: boolean;
+  modelId: MachineModelId;
+  modelTier: 1 | 2 | 3;
+  installDurationMin: number;
+  installRemainingMin: number;
+  speedMultiplier: number;
+  qualityBonus: number;
+  wearMultiplier: number;
+  powerCostPerShift: number;
 }
 
 export type WorkerBehavior =
@@ -469,6 +508,12 @@ export interface ManagementState {
   pendingNightMaintenance: NightMaintenanceJob[];
   maintenanceFallback: Record<MachineId, MaintenanceFallback>;
   supervisorAlertFlags: string[];
+  installedAuxMachines: InstalledAuxMachine[];
+  nextAuxMachineId: number;
+  unlockedProducts: ProductId[];
+  activeProductResearch: ProductResearchId | null;
+  productResearchProgress: number;
+  completedProductResearch: ProductResearchId[];
 }
 
 export interface SimulationSnapshot {
