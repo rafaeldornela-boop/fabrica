@@ -14,6 +14,7 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       name: 'Prensa Hidráulica P-01',
       sectorName: 'Prensagem',
       workerId: 'marcos',
+      assignedEmployeeId: 'EMP-001',
       status: 'RUNNING',
       cycleDurationMin: 3.5,
       cycleProgress: 0.15,
@@ -78,6 +79,9 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       qualityBonus: 0,
       wearMultiplier: 1,
       powerCostPerShift: 0,
+      spontaneousFault: null,
+      commissioningStalled: false,
+      commissioningStallReason: null,
     },
     assembly: {
       id: 'assembly',
@@ -85,6 +89,7 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       name: 'Estação de Montagem M-02',
       sectorName: 'Montagem',
       workerId: 'clara',
+      assignedEmployeeId: 'EMP-002',
       status: 'STARVED',
       cycleDurationMin: 3.5,
       cycleProgress: 0,
@@ -140,6 +145,9 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       qualityBonus: 0,
       wearMultiplier: 1,
       powerCostPerShift: 0,
+      spontaneousFault: null,
+      commissioningStalled: false,
+      commissioningStallReason: null,
     },
     packaging: {
       id: 'packaging',
@@ -147,6 +155,7 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       name: 'Empacotadora E-03',
       sectorName: 'Embalagem',
       workerId: 'tiago',
+      assignedEmployeeId: 'EMP-003',
       status: 'STARVED',
       cycleDurationMin: 3.5,
       cycleProgress: 0,
@@ -202,6 +211,9 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       qualityBonus: 0,
       wearMultiplier: 1,
       powerCostPerShift: 0,
+      spontaneousFault: null,
+      commissioningStalled: false,
+      commissioningStallReason: null,
     },
   };
 }
@@ -226,7 +238,7 @@ export function updateMachineInternalMetrics(
   const packComm = computeCommissioningPenalties(packaging.commissioningChecklist);
   const packUpg = computeMachineUpgradeModifiers(packaging.installedUpgrades);
 
-  // Prensa P-01: reage diretamente ao desalinhamento, comissionamento e upgrades
+  // Prensa P-01: desgaste normal bem mais lento; reage a desalinhamento, falha espontânea, comissionamento e upgrades
   if (press.status === 'MAINTENANCE') {
     press.temperature = Math.max(36, press.temperature - gameDt * 1.4);
     press.vibration = Math.max(0.2, press.vibration - gameDt * 1.8);
@@ -237,21 +249,30 @@ export function updateMachineInternalMetrics(
     press.efficiency = 0;
   } else {
     const pressWearMult = press.wearMultiplier * pressUpg.wearFactor * pressComm.wearFactor;
+    const faultSev = press.spontaneousFault?.severity ?? 0;
     const targetTemp =
-      44 + misalignment * 0.44 + pressComm.wearPendingRatio * 3.5 - (1 - pressUpg.wearFactor) * 3;
+      44 +
+      misalignment * 0.44 +
+      faultSev * 11 +
+      pressComm.wearPendingRatio * 3.5 -
+      (1 - pressUpg.wearFactor) * 3;
     const targetVib =
-      1.7 + misalignment * 0.088 + pressComm.wearPendingRatio * 0.45 - (1 - pressUpg.wearFactor) * 0.35;
+      1.7 +
+      misalignment * 0.088 +
+      faultSev * 2.1 +
+      pressComm.wearPendingRatio * 0.45 -
+      (1 - pressUpg.wearFactor) * 0.35;
     const targetEff =
       press.status === 'BLOCKED'
         ? 45
-        : Math.max(52, 100 - misalignment * 0.42 - pressComm.qualityPendingRatio * 4);
+        : Math.max(52, 100 - misalignment * 0.42 - faultSev * 16 - pressComm.qualityPendingRatio * 4);
     const baseQuality =
       misalignment <= 8
         ? 100
         : Math.max(35, 100 - ((misalignment - 8) / 92) * 62);
     const targetQuality = Math.min(
       100,
-      Math.max(35, baseQuality - pressComm.qualityDisplayDrop + pressUpg.qualityBonus * 10)
+      Math.max(35, baseQuality - faultSev * 14 - pressComm.qualityDisplayDrop + pressUpg.qualityBonus * 10)
     );
 
     press.temperature +=
@@ -264,37 +285,39 @@ export function updateMachineInternalMetrics(
       (targetQuality - press.productionQuality) * Math.min(1, gameDt * 0.4);
 
     if (press.status === 'RUNNING' || misalignment > 15) {
-      const baseRunWear = press.status === 'RUNNING' ? 0.012 : 0;
+      const baseRunWear = press.status === 'RUNNING' ? 0.0012 : 0;
       const misalignWear = misalignment > 15 ? (misalignment / 100) * 0.14 : 0;
+      const faultWear = faultSev * 0.022;
       press.wear = Math.min(
         88,
-        press.wear + gameDt * (baseRunWear + misalignWear + pressComm.extraWearPerMin) * pressWearMult
+        press.wear + gameDt * (baseRunWear + misalignWear + faultWear + pressComm.extraWearPerMin) * pressWearMult
       );
       press.conservation = Math.max(20, 100 - press.wear * 0.92);
     }
   }
 
-  // Montagem M-02: afetada por chapas tortas, vazamento, comissionamento e upgrades
+  // Montagem M-02: desgaste normal reduzido; afetada por chapas tortas, vazamento, falha espontânea, comissionamento e upgrades
   if (assembly.status === 'MAINTENANCE' || assembly.status === 'ADJUSTING') {
     assembly.temperature = Math.max(35, assembly.temperature - gameDt * 1.0);
     assembly.vibration = Math.max(0.2, assembly.vibration - gameDt * 1.2);
     assembly.efficiency = 0;
   } else {
     const leak = issues?.assemblyLeak ?? 0;
+    const faultSev = assembly.spontaneousFault?.severity ?? 0;
     const asmWearMult = assembly.wearMultiplier * asmUpg.wearFactor * asmComm.wearFactor;
     const targetTemp =
-      41 + assemblyDefectPressure * 5.5 + leak * 0.11 + asmComm.wearPendingRatio * 2.5;
+      41 + assemblyDefectPressure * 5.5 + leak * 0.11 + faultSev * 9 + asmComm.wearPendingRatio * 2.5;
     const targetVib =
-      1.4 + assemblyDefectPressure * 1.1 + leak * 0.045 + asmComm.wearPendingRatio * 0.35;
+      1.4 + assemblyDefectPressure * 1.1 + leak * 0.045 + faultSev * 1.9 + asmComm.wearPendingRatio * 0.35;
     const targetEff =
       assembly.status === 'STARVED'
         ? 62
-        : Math.max(44, 100 - assemblyDefectPressure * 34 - leak * 0.30 - asmComm.qualityPendingRatio * 4);
+        : Math.max(44, 100 - assemblyDefectPressure * 34 - leak * 0.30 - faultSev * 15 - asmComm.qualityPendingRatio * 4);
     const targetQuality = Math.min(
       100,
       Math.max(
         40,
-        100 - assemblyDefectPressure * 24 - leak * 0.22 - asmComm.qualityDisplayDrop + asmUpg.qualityBonus * 10
+        100 - assemblyDefectPressure * 24 - leak * 0.22 - faultSev * 12 - asmComm.qualityDisplayDrop + asmUpg.qualityBonus * 10
       )
     );
 
@@ -309,28 +332,30 @@ export function updateMachineInternalMetrics(
 
     if (assembly.status === 'RUNNING') {
       const leakWear = leak > 15 ? (leak / 100) * 0.04 : 0;
+      const faultWear = faultSev * 0.02;
       assembly.wear = Math.min(
         88,
-        assembly.wear + gameDt * (0.01 + leakWear + asmComm.extraWearPerMin) * asmWearMult
+        assembly.wear + gameDt * (0.0011 + leakWear + faultWear + asmComm.extraWearPerMin) * asmWearMult
       );
       assembly.conservation = Math.max(20, 100 - assembly.wear * 0.9);
     }
   }
 
-  // Embalagem E-03: afetada por rolamento, ociosidade, comissionamento e upgrades
+  // Embalagem E-03: desgaste normal reduzido; afetada por rolamento, falha espontânea, ociosidade, comissionamento e upgrades
   if (packaging.status === 'MAINTENANCE' || packaging.status === 'ADJUSTING') {
     packaging.temperature = Math.max(35, packaging.temperature - gameDt * 1.0);
     packaging.vibration = Math.max(0.2, packaging.vibration - gameDt * 1.2);
     packaging.efficiency = 0;
   } else {
     const bearing = issues?.packagingBearingWear ?? 0;
+    const faultSev = packaging.spontaneousFault?.severity ?? 0;
     const packWearMult = packaging.wearMultiplier * packUpg.wearFactor * packComm.wearFactor;
     const targetEff =
       packaging.status === 'STARVED' || packaging.status === 'NO_MATERIAL'
-        ? Math.max(35, 76 - packagingStarvedRatio * 24 - bearing * 0.32)
-        : Math.max(42, 100 - packagingStarvedRatio * 28 - bearing * 0.42 - packComm.qualityPendingRatio * 4);
-    const targetTemp = 39 + bearing * 0.24 + packComm.wearPendingRatio * 2.5;
-    const targetVibration = 1.2 + bearing * 0.052 + packComm.wearPendingRatio * 0.35;
+        ? Math.max(35, 76 - packagingStarvedRatio * 24 - bearing * 0.32 - faultSev * 12)
+        : Math.max(42, 100 - packagingStarvedRatio * 28 - bearing * 0.42 - faultSev * 15 - packComm.qualityPendingRatio * 4);
+    const targetTemp = 39 + bearing * 0.24 + faultSev * 9 + packComm.wearPendingRatio * 2.5;
+    const targetVibration = 1.2 + bearing * 0.052 + faultSev * 1.8 + packComm.wearPendingRatio * 0.35;
     packaging.temperature +=
       (targetTemp - packaging.temperature) * Math.min(1, gameDt * 0.3);
     packaging.vibration +=
@@ -341,7 +366,7 @@ export function updateMachineInternalMetrics(
       100,
       Math.max(
         45,
-        100 - assemblyDefectPressure * 16 - packComm.qualityDisplayDrop + packUpg.qualityBonus * 10
+        100 - assemblyDefectPressure * 16 - faultSev * 12 - packComm.qualityDisplayDrop + packUpg.qualityBonus * 10
       )
     );
     packaging.productionQuality +=
@@ -350,9 +375,10 @@ export function updateMachineInternalMetrics(
 
     if (packaging.status === 'RUNNING') {
       const bearingWearRate = bearing > 15 ? (bearing / 100) * 0.04 : 0;
+      const faultWear = faultSev * 0.02;
       packaging.wear = Math.min(
         88,
-        packaging.wear + gameDt * (0.01 + bearingWearRate + packComm.extraWearPerMin) * packWearMult
+        packaging.wear + gameDt * (0.0011 + bearingWearRate + faultWear + packComm.extraWearPerMin) * packWearMult
       );
       packaging.conservation = Math.max(20, 100 - packaging.wear * 0.9);
     }

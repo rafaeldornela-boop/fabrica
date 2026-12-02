@@ -2,6 +2,7 @@ import {
   AccountingCategory,
   AuxMachineType,
   CandidateState,
+  EquipmentTechId,
   InstalledAuxMachine,
   InterviewTopic,
   TrainingCourseId,
@@ -23,11 +24,18 @@ import {
   LogisticsStopId,
   ManagementState,
   TimelineEvent,
+  WorkerPersonality,
 } from './types';
+import { formatShiftTime } from './formatters';
 import {
   getAuxMachineDefinition,
+  getEquipmentTechDefinition,
   getProductResearchDefinition,
 } from './equipmentCatalog';
+import {
+  createDefaultCondition,
+  evolveConditionStep,
+} from './workers';
 import {
   canPlaceMachineInHall,
   findFreePlacementInHalls,
@@ -49,23 +57,23 @@ export interface FacilityDefinition {
 }
 
 export const FACILITY_DEFINITIONS: FacilityDefinition[] = [
-  { type: 'locker_room', name: 'Vestiário', description: 'Organiza a troca de turno e reduz o desgaste no início e no fim da jornada.', cost: 1800, buildMinutes: 35, expansionRequired: 0, productivityBonus: 0.018 },
-  { type: 'cafeteria', name: 'Refeitório e café', description: 'Melhora o moral e reduz a fadiga ao longo do turno.', cost: 3200, buildMinutes: 55, expansionRequired: 0, productivityBonus: 0.032 },
-  { type: 'rest_area', name: 'Área de descanso', description: 'Recuperação mais eficiente, especialmente em turnos longos.', cost: 2600, buildMinutes: 45, expansionRequired: 0, productivityBonus: 0.045 },
-  { type: 'vending', name: 'Máquina de lanches', description: 'Pequena recuperação rápida, sem substituir uma pausa de verdade.', cost: 950, buildMinutes: 18, expansionRequired: 0, productivityBonus: 0.012 },
-  { type: 'admin_office', name: 'Área administrativa', description: 'Organiza compras, contratos, escalas e documentação. Também pode acumular problemas próprios.', cost: 4300, buildMinutes: 70, expansionRequired: 0, productivityBonus: 0.022 },
-  { type: 'warehouse', name: 'Almoxarifado ampliado', description: 'Aumenta a capacidade de matéria-prima e reduz perdas no recebimento.', cost: 5200, buildMinutes: 75, expansionRequired: 1, productivityBonus: 0.012 },
-  { type: 'loading_dock', name: 'Doca de carga', description: 'Agiliza embarques, coletas e retornos dos veículos.', cost: 6400, buildMinutes: 90, expansionRequired: 1, productivityBonus: 0.018 },
-  { type: 'hr_office', name: 'Departamento de RH', description: 'Melhora recrutamento, retenção, entrevistas e desenvolvimento profissional.', cost: 5800, buildMinutes: 105, expansionRequired: 1, productivityBonus: 0.012 },
-  { type: 'sales_office', name: 'Divisão de vendas', description: 'Atrai contratos, melhora propostas comerciais e reduz atrasos de negociação.', cost: 6200, buildMinutes: 110, expansionRequired: 1, productivityBonus: 0.018 },
-  { type: 'research_office', name: 'Divisão de pesquisas', description: 'Gera conhecimento operacional e acelera projetos de melhoria.', cost: 7600, buildMinutes: 130, expansionRequired: 1, productivityBonus: 0.012 },
-  { type: 'quality_lab', name: 'Controle de qualidade', description: 'Inspeciona lotes e identifica defeitos antes de expedir ao cliente.', cost: 6900, buildMinutes: 120, expansionRequired: 1, productivityBonus: 0.022 },
-  { type: 'marketing_office', name: 'Departamento de marketing', description: 'Fortalece a reputação e melhora o valor das oportunidades comerciais.', cost: 6800, buildMinutes: 120, expansionRequired: 2, productivityBonus: 0.014 },
-  { type: 'rd_lab', name: 'Pesquisa e desenvolvimento', description: 'Transforma pesquisa em melhorias permanentes de processo, qualidade e manutenção.', cost: 9400, buildMinutes: 160, expansionRequired: 2, productivityBonus: 0.026 },
-  { type: 'training_center', name: 'Centro de treinamento', description: 'Permite cursos mais rápidos, certificações e ganho maior de conhecimento.', cost: 6200, buildMinutes: 115, expansionRequired: 2, productivityBonus: 0.016 },
-  { type: 'recreation_area', name: 'Área de lazer', description: 'Melhora moral, recuperação e retenção dos funcionários.', cost: 5100, buildMinutes: 95, expansionRequired: 2, productivityBonus: 0.028 },
-  { type: 'spare_machine', name: 'Máquina reserva antiga', description: 'Equipamento usado, mais lento, mas permite manter parte da produção durante uma manutenção prolongada.', cost: 7900, buildMinutes: 180, expansionRequired: 1, productivityBonus: 0.007 },
-  { type: 'production_hall', name: 'Galpão produtivo modular', description: 'Constrói uma nova ala produtiva com piso técnico, ponte rolante e 8 espaços (4×2) para instalar máquinas.', cost: 7400, buildMinutes: 85, expansionRequired: 1, productivityBonus: 0.032 },
+  { type: 'locker_room', name: 'Vestiário', description: 'Vestiário com armários, bancos e área de troca para entrada e saída de turno.', cost: 1800, buildMinutes: 35, expansionRequired: 0, productivityBonus: 0.018 },
+  { type: 'cafeteria', name: 'Refeitório e café', description: 'Refeitório equipado com mesas, balcão térmico, água filtrada e café.', cost: 3200, buildMinutes: 55, expansionRequired: 0, productivityBonus: 0.032 },
+  { type: 'rest_area', name: 'Área de descanso', description: 'Espaço reservado com assentos, sombra e ventilação para intervalos da equipe.', cost: 2600, buildMinutes: 45, expansionRequired: 0, productivityBonus: 0.045 },
+  { type: 'vending', name: 'Máquina de lanches', description: 'Máquina automática de café e lanches rápidos instalada no corredor.', cost: 950, buildMinutes: 18, expansionRequired: 0, productivityBonus: 0.012 },
+  { type: 'admin_office', name: 'Área administrativa', description: 'Escritório destinado a compras, contratos, escalas e arquivos da planta.', cost: 4300, buildMinutes: 70, expansionRequired: 0, productivityBonus: 0.022 },
+  { type: 'warehouse', name: 'Almoxarifado ampliado', description: 'Depósito fechado que amplia a capacidade física de estoque de insumos e caixas.', cost: 5200, buildMinutes: 75, expansionRequired: 1, productivityBonus: 0.012 },
+  { type: 'loading_dock', name: 'Doca de carga', description: 'Plataforma coberta para embarque, descarga e manobra de caminhões.', cost: 6400, buildMinutes: 90, expansionRequired: 1, productivityBonus: 0.018 },
+  { type: 'hr_office', name: 'Departamento de RH', description: 'Sala dedicada a entrevistas, registros de pessoal e atendimento interno.', cost: 5800, buildMinutes: 105, expansionRequired: 1, productivityBonus: 0.012 },
+  { type: 'sales_office', name: 'Divisão de vendas', description: 'Escritório comercial para contato com compradores e acompanhamento de pedidos.', cost: 6200, buildMinutes: 110, expansionRequired: 1, productivityBonus: 0.018 },
+  { type: 'research_office', name: 'Divisão de pesquisas', description: 'Sala técnica para estudos de novos produtos e levantamentos de processo.', cost: 7600, buildMinutes: 130, expansionRequired: 1, productivityBonus: 0.012 },
+  { type: 'quality_lab', name: 'Controle de qualidade', description: 'Bancada de medição e amostragem para inspeção de lotes antes da expedição.', cost: 6900, buildMinutes: 120, expansionRequired: 1, productivityBonus: 0.022 },
+  { type: 'marketing_office', name: 'Departamento de marketing', description: 'Setor focado em divulgação comercial, catálogo e presença de mercado.', cost: 6800, buildMinutes: 120, expansionRequired: 2, productivityBonus: 0.014 },
+  { type: 'rd_lab', name: 'Pesquisa e desenvolvimento', description: 'Laboratório completo para protótipos, testes de pintura e engenharia industrial.', cost: 9400, buildMinutes: 160, expansionRequired: 2, productivityBonus: 0.026 },
+  { type: 'training_center', name: 'Centro de treinamento', description: 'Sala de aula com bancadas didáticas para cursos internos e certificações.', cost: 6200, buildMinutes: 115, expansionRequired: 2, productivityBonus: 0.016 },
+  { type: 'recreation_area', name: 'Área de lazer', description: 'Espaço de convivência com mesas e área aberta para pausas entre jornadas.', cost: 5100, buildMinutes: 95, expansionRequired: 2, productivityBonus: 0.028 },
+  { type: 'spare_machine', name: 'Máquina reserva antiga', description: 'Equipamento antigo de apoio que assume parte do fluxo quando uma estação principal para.', cost: 7900, buildMinutes: 180, expansionRequired: 1, productivityBonus: 0.007 },
+  { type: 'production_hall', name: 'Galpão produtivo modular', description: 'Nova ala produtiva com piso técnico, ponte rolante e 8 espaços (4×2) para máquinas.', cost: 7400, buildMinutes: 85, expansionRequired: 1, productivityBonus: 0.032 },
 ];
 
 
@@ -137,29 +145,30 @@ export interface StaffRoleDefinition {
 }
 
 export const STAFF_ROLE_DEFINITIONS: StaffRoleDefinition[] = [
-  { role: 'operator', name: 'Operador', description: 'Mantém a linha atendida. São necessários três operadores por turno para a produção plena.', salaryPerShift: 165 },
-  { role: 'mechanic', name: 'Mecânico', description: 'Reduz o desgaste acumulado das máquinas e acelera a recuperação de falhas.', salaryPerShift: 235 },
-  { role: 'supervisor', name: 'Supervisor', description: 'Melhora a comunicação, a detecção de desvios e a coordenação do turno.', salaryPerShift: 245 },
-  { role: 'manager', name: 'Gerente', description: 'Desafoga o administrativo e melhora o controle de contratos e escalas.', salaryPerShift: 315 },
-  { role: 'cleaner', name: 'Faxineiro', description: 'Conserva instalações, reduz desgaste do ambiente e melhora o bem-estar.', salaryPerShift: 135 },
-  { role: 'hr', name: 'Analista de RH', description: 'Melhora retenção, recrutamento e aproveitamento dos treinamentos.', salaryPerShift: 225 },
-  { role: 'sales', name: 'Vendedor', description: 'Gera oportunidades e melhora a negociação de contratos de venda.', salaryPerShift: 220 },
-  { role: 'researcher', name: 'Pesquisador', description: 'Gera pontos de pesquisa para melhorias operacionais.', salaryPerShift: 255 },
-  { role: 'quality', name: 'Inspetor de qualidade', description: 'Detecta defeitos e impede que parte dos produtos ruins chegue ao cliente.', salaryPerShift: 215 },
-  { role: 'marketer', name: 'Analista de marketing', description: 'Eleva reputação e valor percebido dos produtos.', salaryPerShift: 230 },
-  { role: 'engineer', name: 'Engenheiro de processos', description: 'Converte pesquisa em melhorias permanentes de produtividade.', salaryPerShift: 295 },
-  { role: 'trainer', name: 'Instrutor', description: 'Aumenta o aproveitamento e reduz o tempo dos cursos internos.', salaryPerShift: 205 },
+  { role: 'operator', name: 'Operador', description: 'Opera as estações da linha principal (três postos por turno: P-01, M-02 e E-03).', salaryPerShift: 165 },
+  { role: 'mechanic', name: 'Mecânico', description: 'Atua nas intervenções técnicas, lubrificação e reparos mecânicos das máquinas.', salaryPerShift: 235 },
+  { role: 'supervisor', name: 'Supervisor', description: 'Acompanha os postos do turno, observa ausências e sinaliza ocorrências no chão de fábrica.', salaryPerShift: 245 },
+  { role: 'manager', name: 'Gerente', description: 'Cuida da rotina administrativa, escalas, contratos e acompanhamento documental.', salaryPerShift: 315 },
+  { role: 'cleaner', name: 'Faxineiro', description: 'Realiza a limpeza e conservação dos corredores, banheiros, refeitório e vestiários.', salaryPerShift: 135 },
+  { role: 'hr', name: 'Analista de RH', description: 'Conduz entrevistas, admissões, atendimentos internos e acompanhamento de cursos.', salaryPerShift: 225 },
+  { role: 'sales', name: 'Vendedor', description: 'Prospeta compradores, negocia propostas e acompanha contratos comerciais.', salaryPerShift: 220 },
+  { role: 'researcher', name: 'Pesquisador', description: 'Executa estudos técnicos de produtos, processos e novas tecnologias.', salaryPerShift: 255 },
+  { role: 'quality', name: 'Inspetor de qualidade', description: 'Confere lotes na saída da linha para reter peças defeituosas antes da expedição.', salaryPerShift: 215 },
+  { role: 'marketer', name: 'Analista de marketing', description: 'Atua na divulgação da marca, catálogo e relacionamento comercial da fábrica.', salaryPerShift: 230 },
+  { role: 'engineer', name: 'Engenheiro de processos', description: 'Conduz projetos industriais no laboratório de P&D e padronização de estações.', salaryPerShift: 295 },
+  { role: 'trainer', name: 'Instrutor', description: 'Ministra treinamentos práticos e acompanha certificações no centro de ensino.', salaryPerShift: 205 },
 ];
 
 const recruitmentNames = ['Ana Paula', 'João Vitor', 'Paulo Henrique', 'Denise', 'Carlos', 'Letícia', 'André', 'Marta', 'Robson', 'Sueli', 'Bruno', 'Camila', 'Diego', 'Patrícia', 'Érica', 'Samuel', 'Júlia', 'Renato', 'Michele', 'Fábio', 'Tatiane', 'Vitor', 'Luana', 'Eduardo'];
 const recruitableRoles = STAFF_ROLE_DEFINITIONS.map((item) => item.role);
 
 export const TRAINING_COURSES: Array<{ id: TrainingCourseId; name: string; description: string; durationMin: number; cost: number; skillGain: number; knowledgeGain: number; certification: string }> = [
-  { id: 'machine_operation', name: 'Operação de máquinas', description: 'Melhora a execução e reduz erros de operação.', durationMin: 90, cost: 260, skillGain: 13, knowledgeGain: 8, certification: 'Operação industrial' },
-  { id: 'quality_basics', name: 'Qualidade e inspeção', description: 'Ensina padrões, amostragem e identificação de defeitos.', durationMin: 75, cost: 230, skillGain: 8, knowledgeGain: 14, certification: 'Controle básico de qualidade' },
-  { id: 'maintenance_safety', name: 'Manutenção e segurança', description: 'Melhora práticas de prevenção, bloqueio e inspeção.', durationMin: 120, cost: 390, skillGain: 13, knowledgeGain: 16, certification: 'Segurança e manutenção' },
-  { id: 'leadership', name: 'Liderança de equipe', description: 'Desenvolve comunicação, iniciativa e coordenação.', durationMin: 105, cost: 330, skillGain: 8, knowledgeGain: 12, certification: 'Liderança operacional' },
-  { id: 'process_improvement', name: 'Melhoria de processos', description: 'Capacita para reduzir perdas e gargalos.', durationMin: 150, cost: 520, skillGain: 12, knowledgeGain: 18, certification: 'Melhoria contínua' },
+  { id: 'machine_operation', name: 'Operação de máquinas', description: 'Treinamento prático em setup, ciclo e rotina de estação industrial.', durationMin: 90, cost: 260, skillGain: 13, knowledgeGain: 8, certification: 'Operação industrial' },
+  { id: 'quality_basics', name: 'Qualidade e inspeção', description: 'Estudo de gabaritos, amostragem e identificação de avarias.', durationMin: 75, cost: 230, skillGain: 8, knowledgeGain: 14, certification: 'Controle básico de qualidade' },
+  { id: 'maintenance_safety', name: 'Manutenção e segurança', description: 'Práticas de bloqueio, inspeção mecânica e prevenção de acidentes.', durationMin: 120, cost: 390, skillGain: 13, knowledgeGain: 16, certification: 'Segurança e manutenção' },
+  { id: 'leadership', name: 'Liderança de equipe', description: 'Comunicação operacional, passagem de turno e coordenação de setor.', durationMin: 105, cost: 330, skillGain: 8, knowledgeGain: 12, certification: 'Liderança operacional' },
+  { id: 'process_improvement', name: 'Melhoria de processos', description: 'Análise de fluxo, apontamento de paradas e organização de posto.', durationMin: 150, cost: 520, skillGain: 12, knowledgeGain: 18, certification: 'Melhoria contínua' },
+  { id: 'painting_finishing', name: 'Pintura e acabamento eletrostático', description: 'Habilitação técnica para cabines eletrostáticas e robôs de pintura.', durationMin: 95, cost: 340, skillGain: 10, knowledgeGain: 14, certification: 'Pintura industrial' },
 ];
 
 const interviewTopics: Record<InterviewTopic, { label: string; reveal: (candidate: CandidateState) => string }> = {
@@ -194,8 +203,10 @@ export function interviewCandidate(state: ManagementState, candidateId: string, 
   const answer = interviewTopics[topic].reveal(candidate);
   candidate.interviewed.push(topic);
   candidate.revealed[topic] = answer;
-  // Entrevistas revelam sinais, não uma ficha completa: candidatos menos confiáveis podem exagerar.
-  if (candidate.reliability < 32 && topic !== 'teamwork') candidate.revealed[topic] = `${answer} (relato pouco consistente; confirme na prática)`;
+  // Entrevistas mostram a fala do candidato, sem revelar variáveis internas diretamente.
+  if (candidate.reliability < 32 && topic !== 'teamwork') {
+    candidate.revealed[topic] = `${answer} Disse ainda: "Na antiga firma eu tocava três setores sozinho, sem errar nenhuma peça."`;
+  }
   return candidate.revealed[topic] ?? null;
 }
 
@@ -233,6 +244,154 @@ export function estimateSeverance(employee: EmployeeState): number {
   return Math.ceil(employee.fgtsBalance * 0.40 + employee.salaryPerShift);
 }
 
+export function recordEmployeeHistory(
+  state: ManagementState,
+  employee: EmployeeState,
+  event: string,
+  elapsedMin = 0
+): void {
+  if (!employee.history) employee.history = [];
+  const label = `D${state.companyDay} ${formatShiftTime(Math.max(0, elapsedMin % 480))}`;
+  employee.history.push({ timeLabel: label, event });
+  if (employee.history.length > 24) {
+    employee.history.splice(0, employee.history.length - 24);
+  }
+}
+
+export function isRoleAvailableForSwitch(state: ManagementState, role: EmployeeRole): boolean {
+  const departmentByRole: Partial<Record<EmployeeRole, FacilityType>> = {
+    manager: 'admin_office',
+    hr: 'hr_office',
+    sales: 'sales_office',
+    researcher: 'research_office',
+    marketer: 'marketing_office',
+    engineer: 'rd_lab',
+    trainer: 'training_center',
+  };
+  const required = departmentByRole[role];
+  if (!required) return true;
+  return state.facilities.some(
+    (facility) =>
+      facility.type === required &&
+      facility.constructionRemainingMin <= 0 &&
+      facility.repairRemainingMin <= 0 &&
+      !facility.issue
+  );
+}
+
+export function syncDutyCounts(
+  state: ManagementState,
+  absoluteTimeMin = state.currentTimeMin
+): void {
+  const shift = state.activeShift;
+  const trainingIds = new Set(state.trainingAssignments.map((item) => item.employeeId));
+  const onDuty = state.employees.filter((employee) => {
+    if (!employee.active || employee.onDayOff) return false;
+    const shiftEnd = employee.shift * 480;
+    const absShiftEnd = state.totalElapsedMin + shiftEnd;
+    const inShift = employee.shift === shift;
+    const inOvertime =
+      employee.overtimeUntilMin >= absoluteTimeMin &&
+      absoluteTimeMin >= absShiftEnd &&
+      absoluteTimeMin <= absShiftEnd + 120;
+    return inShift || inOvertime;
+  });
+  const productiveDuty = onDuty.filter(
+    (employee) =>
+      !trainingIds.has(employee.id) &&
+      employee.refusingUntilMin <= absoluteTimeMin &&
+      (employee.breakBehavior ?? 'working') === 'working'
+  );
+  state.operatorsOnDuty = productiveDuty.filter(
+    (employee) => employee.role === 'operator' || employee.assignedMachineId !== null
+  ).length;
+  state.mechanicsOnDuty = productiveDuty.filter((employee) => employee.role === 'mechanic').length;
+  state.supervisorsOnDuty = productiveDuty.filter(
+    (employee) => employee.role === 'supervisor'
+  ).length;
+  state.managersOnDuty = productiveDuty.filter((employee) => employee.role === 'manager').length;
+  state.cleanersOnDuty = productiveDuty.filter((employee) => employee.role === 'cleaner').length;
+  const activeOperators = productiveDuty.filter(
+    (employee) => employee.role === 'operator' || employee.assignedMachineId !== null
+  );
+  state.averageSkill = activeOperators.length
+    ? activeOperators.reduce((sum, employee) => sum + employee.skill, 0) / activeOperators.length
+    : 0;
+  state.averageKnowledge = activeOperators.length
+    ? activeOperators.reduce((sum, employee) => sum + employee.knowledge, 0) / activeOperators.length
+    : 0;
+}
+
+export function assignEmployeeToMachine(
+  state: ManagementState,
+  employeeId: string,
+  machineId: MachineId | null,
+  elapsedMin: number
+): { ok: boolean; displacedName?: string } {
+  const employee = state.employees.find((item) => item.id === employeeId && item.active);
+  if (!employee) return { ok: false };
+  if (employee.assignedMachineId === machineId) return { ok: false };
+
+  let displacedName: string | undefined;
+  if (machineId !== null) {
+    const previousHolder = state.employees.find(
+      (item) =>
+        item.active &&
+        item.id !== employee.id &&
+        item.shift === employee.shift &&
+        item.assignedMachineId === machineId
+    );
+    if (previousHolder) {
+      previousHolder.assignedMachineId = null;
+      displacedName = previousHolder.name;
+      recordEmployeeHistory(
+        state,
+        previousHolder,
+        `Posto liberado (${machineId.toUpperCase()}) para ${employee.name}`,
+        elapsedMin
+      );
+    }
+  }
+
+  const labels: Record<MachineId, string> = {
+    press: 'Prensa P-01',
+    assembly: 'Montagem M-02',
+    packaging: 'Embalagem E-03',
+  };
+  employee.assignedMachineId = machineId;
+  recordEmployeeHistory(
+    state,
+    employee,
+    machineId ? `Designado para ${labels[machineId]}` : 'Ficou sem máquina designada',
+    elapsedMin
+  );
+  syncDutyCounts(state, state.totalElapsedMin + elapsedMin);
+  return { ok: true, displacedName };
+}
+
+export function changeEmployeeRole(
+  state: ManagementState,
+  employeeId: string,
+  newRole: EmployeeRole,
+  elapsedMin: number
+): boolean {
+  const employee = state.employees.find((item) => item.id === employeeId && item.active);
+  if (!employee || employee.role === newRole) return false;
+  if (!isRoleAvailableForSwitch(state, newRole)) return false;
+
+  const def = STAFF_ROLE_DEFINITIONS.find((item) => item.role === newRole);
+  if (!def) return false;
+
+  employee.role = newRole;
+  employee.salaryPerShift = Math.max(employee.salaryPerShift, def.salaryPerShift);
+  if (newRole !== 'operator' && employee.assignedMachineId !== null) {
+    employee.assignedMachineId = null;
+  }
+  recordEmployeeHistory(state, employee, `Função alterada para ${def.name}`, elapsedMin);
+  syncDutyCounts(state, state.totalElapsedMin + elapsedMin);
+  return true;
+}
+
 export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 1 | 2 | 3, elapsedMin: number, candidateId?: string): EmployeeState | null {
   if (shift > state.shiftCount) return null;
   const definition = STAFF_ROLE_DEFINITIONS.find((item) => item.role === role);
@@ -248,13 +407,32 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
   const candidateIndex = candidateId ? state.candidates.findIndex((item) => item.id === candidateId) : -1;
   const candidate = candidateIndex >= 0 ? state.candidates[candidateIndex] : null;
   const id = `EMP-${String(state.nextEmployeeId++).padStart(3, '0')}`;
-  // Os três avatares originais representam apenas os funcionários iniciais.
-  // Novas contratações recebem personagens próprios no Canvas, inclusive em outros turnos.
   const linkedWorkerId: EmployeeState['linkedWorkerId'] = undefined;
+  const personalities: WorkerPersonality[] = [
+    'dedicated', 'grumpy', 'ambitious', 'distracted', 'slacker', 'gossip',
+    'sycophant', 'sincere', 'liar', 'calm', 'explosive', 'insecure', 'competitive', 'responsible',
+  ];
+  const personality = personalities[(state.nextEmployeeId + Math.round(candidate?.reliability ?? 50)) % personalities.length];
+
+  let assignedMachineId: MachineId | null = null;
+  if (role === 'operator') {
+    const stations: MachineId[] = ['press', 'assembly', 'packaging'];
+    assignedMachineId =
+      stations.find(
+        (mId) =>
+          !state.employees.some(
+            (e) => e.active && e.shift === shift && e.assignedMachineId === mId
+          )
+      ) ?? null;
+  }
+
+  const absNow = state.totalElapsedMin + elapsedMin;
   const employee: EmployeeState = {
     id,
     name: candidate?.name ?? recruitmentNames[(state.nextEmployeeId - 2) % recruitmentNames.length],
+    hiredRole: role,
     role,
+    assignedMachineId,
     shift,
     salaryPerShift: definition.salaryPerShift,
     hiredAtMin: elapsedMin,
@@ -273,6 +451,29 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
     certifications: [],
     warnings: [],
     hrCaseOpen: false,
+    personality,
+    condition: createDefaultCondition({
+      hunger: 16,
+      sleep: shift === 3 ? 28 : 16,
+      stress: 16,
+      motivation: candidate?.loyalty ?? 62,
+    }),
+    pressuredUntilMin: -1,
+    restBreakUntilMin: -1,
+    refusingUntilMin: -1,
+    pressureCountToday: 0,
+    onDayOff: false,
+    pendingRequest: null,
+    lastDialogue: null,
+    history: [
+      {
+        timeLabel: `D${state.companyDay} ${formatShiftTime(Math.max(0, elapsedMin % 480))}`,
+        event: `Admitido como ${definition.name}${assignedMachineId ? ` (${assignedMachineId === 'press' ? 'P-01' : assignedMachineId === 'assembly' ? 'M-02' : 'E-03'})` : ''}`,
+      },
+    ],
+    activeBubble: null,
+    nextBubbleAtMin: absNow + 18 + ((state.nextEmployeeId * 7) % 18),
+    colleagueTargetId: null,
     breakBehavior: 'working',
     breakStartedAtMin: 0,
     nextBreakAtMin: state.totalElapsedMin + Math.max(elapsedMin, (shift - 1) * 480) + 82 + ((id.charCodeAt(id.length - 1) * 17) % 43),
@@ -281,6 +482,7 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
   state.employees.push(employee);
   state.hiresToday += 1;
   if (candidateIndex >= 0) state.candidates.splice(candidateIndex, 1);
+  syncDutyCounts(state, absNow);
   return employee;
 }
 
@@ -291,6 +493,7 @@ export function warnEmployee(state: ManagementState, employeeId: string, elapsed
   employee.warnings = (employee.warnings ?? []).filter((time) => now - time <= 10080);
   employee.warnings.push(now);
   employee.hrCaseOpen = employee.warnings.length >= 2 || employee.loyalty < 42;
+  recordEmployeeHistory(state, employee, `Advertência: ${reason}`, elapsedMin);
   return employee.warnings.length;
 }
 
@@ -321,6 +524,7 @@ export function dismissEmployee(state: ManagementState, employeeId: string, elap
   if (fgtsFine > 0) postAccounting(state, 'severance', `Multa rescisória de FGTS (40%): ${employee.name}`, -fgtsFine, elapsedMin);
   if (noticePay > 0) postAccounting(state, 'severance', `Aviso prévio simulado: ${employee.name}`, -noticePay, elapsedMin);
   if (cause === 'just_cause') postAccounting(state, 'severance', `Desligamento por justa causa: ${employee.name}`, 0, elapsedMin);
+  syncDutyCounts(state, now);
   return { employee: { ...employee }, cost };
 }
 
@@ -370,9 +574,30 @@ export function createInitialManagementState(): ManagementState {
     shiftCount: 1,
     activeShift: 1,
     employees: [
-      { id: 'EMP-001', name: 'Marcos', role: 'operator', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'marcos', experienceYears: 5.2, knowledge: 74, skill: 78, reliability: 78, initiative: 58, loyalty: 70, promotionLevel: 0, overtimeUntilMin: -1, certifications: ['Operação industrial'], warnings: [], hrCaseOpen: false },
-      { id: 'EMP-002', name: 'Clara', role: 'operator', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'clara', experienceYears: 3.6, knowledge: 62, skill: 68, reliability: 84, initiative: 82, loyalty: 76, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false },
-      { id: 'EMP-003', name: 'Tiago', role: 'operator', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'tiago', experienceYears: 1.4, knowledge: 42, skill: 48, reliability: 68, initiative: 54, loyalty: 64, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false },
+      {
+        id: 'EMP-001', name: 'Marcos', hiredRole: 'operator', role: 'operator', assignedMachineId: 'press', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'marcos', experienceYears: 5.2, knowledge: 74, skill: 78, reliability: 78, initiative: 58, loyalty: 70, promotionLevel: 0, overtimeUntilMin: -1, certifications: ['Operação industrial'], warnings: [], hrCaseOpen: false,
+        personality: 'meticulous',
+        condition: createDefaultCondition({ hunger: 16, sleep: 14, stress: 18, motivation: 72 }),
+        pressuredUntilMin: -1, restBreakUntilMin: -1, refusingUntilMin: -1, pressureCountToday: 0, onDayOff: false, pendingRequest: null, lastDialogue: null,
+        history: [{ timeLabel: 'Admissão', event: 'Contratado como Operador · lotado na Prensa P-01' }],
+        activeBubble: null, nextBubbleAtMin: 18, colleagueTargetId: null, breakBehavior: 'working',
+      },
+      {
+        id: 'EMP-002', name: 'Clara', hiredRole: 'operator', role: 'operator', assignedMachineId: 'assembly', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'clara', experienceYears: 3.6, knowledge: 62, skill: 68, reliability: 84, initiative: 82, loyalty: 76, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false,
+        personality: 'ambitious',
+        condition: createDefaultCondition({ hunger: 15, sleep: 15, stress: 16, motivation: 76 }),
+        pressuredUntilMin: -1, restBreakUntilMin: -1, refusingUntilMin: -1, pressureCountToday: 0, onDayOff: false, pendingRequest: null, lastDialogue: null,
+        history: [{ timeLabel: 'Admissão', event: 'Contratada como Operadora · lotada na Montagem M-02' }],
+        activeBubble: null, nextBubbleAtMin: 26, colleagueTargetId: null, breakBehavior: 'working',
+      },
+      {
+        id: 'EMP-003', name: 'Tiago', hiredRole: 'operator', role: 'operator', assignedMachineId: 'packaging', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'tiago', experienceYears: 1.4, knowledge: 42, skill: 48, reliability: 68, initiative: 54, loyalty: 64, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false,
+        personality: 'talkative',
+        condition: createDefaultCondition({ hunger: 20, sleep: 20, stress: 19, motivation: 64 }),
+        pressuredUntilMin: -1, restBreakUntilMin: -1, refusingUntilMin: -1, pressureCountToday: 0, onDayOff: false, pendingRequest: null, lastDialogue: null,
+        history: [{ timeLabel: 'Admissão', event: 'Contratado como Operador · lotado na Embalagem E-03' }],
+        activeBubble: null, nextBubbleAtMin: 34, colleagueTargetId: null, breakBehavior: 'working',
+      },
     ],
     ledger: [],
     nextEmployeeId: 4,
@@ -426,6 +651,11 @@ export function createInitialManagementState(): ManagementState {
     activeProductResearch: null,
     productResearchProgress: 0,
     completedProductResearch: [],
+    unlockedTech: [],
+    activeTechResearch: null,
+    techResearchProgress: 0,
+    completedTechResearch: [],
+    paintCoatedUnitsToday: 0,
   };
   postAccounting(state, 'capital', 'Capital inicial da empresa', 18000, 0);
   refreshCandidates(state, 0);
@@ -767,8 +997,39 @@ export function updateManagement(
     }
   }
 
+  for (const employee of state.employees) {
+    if (!employee.active || employee.linkedWorkerId) continue;
+    if (!employee.condition) {
+      employee.condition = createDefaultCondition();
+    }
+    const shiftStart = (employee.shift - 1) * 480;
+    const shiftEnd = employee.shift * 480;
+    const inShift = (elapsedMin >= shiftStart && elapsedMin < shiftEnd) || employee.overtimeUntilMin >= absoluteTimeMin;
+    if (employee.onDayOff || inShift) {
+      evolveConditionStep(employee.condition, {
+        dt,
+        behavior: employee.onDayOff ? 'day_off' : (employee.breakBehavior ?? 'working'),
+        pressured: employee.pressuredUntilMin > absoluteTimeMin,
+        onDayOff: employee.onDayOff,
+        facilities: state.facilities,
+        cleanersOnDuty: state.cleanersOnDuty,
+        comfortRelief: 0,
+        workerMorale: state.workerMorale,
+        shift: employee.shift,
+        overtimeActive: employee.overtimeUntilMin >= absoluteTimeMin,
+        machineFault: false,
+        personality: employee.personality,
+      });
+      employee.condition.warningsCount = employee.warnings.length;
+      if (employee.pressuredUntilMin > absoluteTimeMin && employee.condition.stress >= 68 && !employee.pendingRequest) {
+        const seed = (Math.floor(elapsedMin) + employee.id.charCodeAt(employee.id.length - 1)) % 2;
+        employee.pendingRequest = seed === 0 ? 'day_off' : 'raise';
+      }
+    }
+  }
+
   const onDuty = state.employees.filter((employee) => {
-    if (!employee.active) return false;
+    if (!employee.active || employee.onDayOff) return false;
     const shiftStart = (employee.shift - 1) * 480;
     const shiftEnd = employee.shift * 480;
     const absoluteShiftEnd = state.totalElapsedMin + shiftEnd;
@@ -776,37 +1037,119 @@ export function updateManagement(
     const inAuthorizedOvertime = employee.overtimeUntilMin >= absoluteTimeMin && absoluteTimeMin >= absoluteShiftEnd && absoluteTimeMin <= absoluteShiftEnd + 120;
     return inRegularShift || inAuthorizedOvertime;
   });
-  const supervisorsAvailable = onDuty.filter((employee) => employee.role === 'supervisor' && employee.breakBehavior !== 'coffee_break' && employee.breakBehavior !== 'chatting' && employee.breakBehavior !== 'bathroom');
-  const attentiveSupervisor = supervisorsAvailable.some((employee) => employee.initiative >= 70 && employee.reliability >= 50);
-  // Funcionários sem avatar operacional próprio também fazem pausas visíveis e retiram capacidade do setor.
+  const supervisorsAvailable = onDuty.filter((employee) => employee.role === 'supervisor' && !['coffee_break', 'chatting', 'bathroom', 'resting', 'napping', 'slacking', 'wandering', 'loitering', 'seeking_colleague', 'refusing', 'training'].includes(employee.breakBehavior ?? 'working'));
+  const attentiveSupervisor = supervisorsAvailable.some((employee) => employee.initiative >= 68 && employee.reliability >= 55);
+  const weakSupervisor = supervisorsAvailable.length > 0 && !attentiveSupervisor;
+  const trainingIds = new Set(state.trainingAssignments.map((assignment) => assignment.employeeId));
+
+  // Funcionários sem avatar operacional próprio também executam rotinas, recusa e pausas visíveis.
   for (const employee of onDuty) {
+    if (employee.activeBubble && absoluteTimeMin >= employee.activeBubble.expiresAtMin) {
+      employee.activeBubble = null;
+    }
+    if (employee.refusingUntilMin > 0 && absoluteTimeMin >= employee.refusingUntilMin) {
+      employee.refusingUntilMin = -1;
+      if (employee.breakBehavior === 'refusing') employee.breakBehavior = 'working';
+      recordEmployeeHistory(state, employee, 'Retomou trabalho após período de recusa', elapsedMin);
+    }
+    if (trainingIds.has(employee.id)) {
+      employee.breakBehavior = 'training';
+      continue;
+    } else if (employee.breakBehavior === 'training') {
+      employee.breakBehavior = 'working';
+    }
+
     if (employee.linkedWorkerId) continue;
     if (employee.breakBehavior === undefined) employee.breakBehavior = 'working';
     if (employee.nextBreakAtMin === undefined) employee.nextBreakAtMin = absoluteTimeMin + 82 + ((employee.id.charCodeAt(employee.id.length - 1) * 17) % 43);
-    if (employee.breakBehavior !== 'working') {
-      if (attentiveSupervisor && absoluteTimeMin - (employee.breakStartedAtMin ?? absoluteTimeMin) >= 9) {
+    if (employee.breakBehavior === 'refusing') continue;
+    if (employee.breakBehavior === 'resting') {
+      if (employee.restBreakUntilMin > 0 && absoluteTimeMin >= employee.restBreakUntilMin) {
         employee.breakBehavior = 'working';
-        employee.nextBreakAtMin = absoluteTimeMin + 112;
-        warnEmployee(state, employee.id, elapsedMin, 'Retorno ao posto solicitado pelo supervisor');
-        emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} retornou ao posto`, 'O supervisor percebeu a ausência e solicitou o retorno ao trabalho.');
+        employee.restBreakUntilMin = -1;
+        employee.nextBreakAtMin = absoluteTimeMin + 108;
       }
-    } else if (absoluteTimeMin >= employee.nextBreakAtMin && state.workerFatigue > 18) {
-      const seed = employee.id.charCodeAt(employee.id.length - 1) + Math.floor(absoluteTimeMin / 90);
-      employee.breakBehavior = seed % 3 === 0 ? 'bathroom' : seed % 3 === 1 ? 'coffee_break' : 'chatting';
-      employee.breakStartedAtMin = absoluteTimeMin;
-      employee.nextBreakAtMin = absoluteTimeMin + 112 + (seed % 38);
-      const reason = employee.breakBehavior === 'bathroom' ? 'foi ao banheiro' : employee.breakBehavior === 'coffee_break' ? 'saiu para tomar café' : 'parou para conversar';
-      emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} ${reason}`, 'O posto fica temporariamente sem cobertura até o retorno do funcionário ou a intervenção de um supervisor.');
+    } else if (employee.breakBehavior !== 'working') {
+      const elapsedAway = absoluteTimeMin - (employee.breakStartedAtMin ?? absoluteTimeMin);
+      const naturalReturn = elapsedAway >= 14;
+      const caughtBySupervisor =
+        (attentiveSupervisor && elapsedAway >= 7) ||
+        (weakSupervisor && elapsedAway >= 24);
+      if (caughtBySupervisor || naturalReturn) {
+        employee.breakBehavior = 'working';
+        employee.colleagueTargetId = null;
+        employee.nextBreakAtMin = absoluteTimeMin + 112;
+        if (caughtBySupervisor) {
+          warnEmployee(state, employee.id, elapsedMin, 'Retorno ao posto solicitado pelo supervisor');
+          emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} retornou ao posto`, 'O supervisor percebeu a ausência e solicitou o retorno ao trabalho.');
+        }
+      }
+    } else {
+      const isSlackerish =
+        employee.personality === 'slacker' ||
+        employee.personality === 'distracted' ||
+        employee.personality === 'gossip';
+      const isDedicated =
+        employee.personality === 'dedicated' || employee.personality === 'responsible';
+      if (
+        absoluteTimeMin >= employee.nextBreakAtMin &&
+        (state.workerFatigue > (isDedicated ? 26 : 18) ||
+          employee.condition.sleep > 58 ||
+          employee.condition.bathroom > 64 ||
+          (isSlackerish && state.workerFatigue > 12))
+      ) {
+        const seed = employee.id.charCodeAt(employee.id.length - 1) + Math.floor(absoluteTimeMin / 90);
+        if (employee.condition.bathroom >= 62) {
+          employee.breakBehavior = 'bathroom';
+        } else if (employee.personality === 'slacker' && employee.condition.sleep >= 60) {
+          employee.breakBehavior = 'napping';
+        } else if (employee.personality === 'slacker' && employee.condition.motivation < 65) {
+          employee.breakBehavior = 'slacking';
+        } else if (employee.personality === 'gossip' && seed % 2 === 0) {
+          employee.breakBehavior = 'seeking_colleague';
+          const peers = onDuty.filter((p) => p.id !== employee.id);
+          employee.colleagueTargetId = peers.length ? peers[seed % peers.length].id : null;
+        } else if (employee.personality === 'distracted' && seed % 2 === 1) {
+          employee.breakBehavior = 'wandering';
+        } else if (seed % 5 === 0) {
+          employee.breakBehavior = 'loitering';
+        } else {
+          employee.breakBehavior = seed % 3 === 0 ? 'bathroom' : seed % 3 === 1 ? 'coffee_break' : 'chatting';
+        }
+        employee.breakStartedAtMin = absoluteTimeMin;
+        employee.nextBreakAtMin = absoluteTimeMin + 112 + (seed % 38);
+        const reason =
+          employee.breakBehavior === 'bathroom'
+            ? 'foi ao banheiro'
+            : employee.breakBehavior === 'coffee_break'
+              ? 'saiu para tomar café'
+              : employee.breakBehavior === 'napping'
+                ? 'parou para cochilar no descanso'
+                : employee.breakBehavior === 'slacking'
+                  ? 'está enrolando fora do posto'
+                  : employee.breakBehavior === 'seeking_colleague'
+                    ? 'foi procurar um colega para conversar'
+                    : employee.breakBehavior === 'wandering'
+                      ? 'saiu andando pelo galpão'
+                      : employee.breakBehavior === 'loitering'
+                        ? 'ficou peruando longe do posto'
+                        : 'parou para conversar';
+        emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} ${reason}`, 'O posto fica temporariamente sem cobertura até o retorno do funcionário ou a intervenção de um supervisor.');
+      }
     }
   }
-  const trainingIds = new Set(state.trainingAssignments.map((assignment) => assignment.employeeId));
-  const productiveDuty = onDuty.filter((employee) => !trainingIds.has(employee.id) && (employee.breakBehavior ?? 'working') === 'working');
-  state.operatorsOnDuty = productiveDuty.filter((employee) => employee.role === 'operator').length;
+  const productiveDuty = onDuty.filter(
+    (employee) =>
+      !trainingIds.has(employee.id) &&
+      employee.refusingUntilMin <= absoluteTimeMin &&
+      (employee.breakBehavior ?? 'working') === 'working'
+  );
+  state.operatorsOnDuty = productiveDuty.filter((employee) => employee.role === 'operator' || employee.assignedMachineId !== null).length;
   state.mechanicsOnDuty = productiveDuty.filter((employee) => employee.role === 'mechanic').length;
   state.supervisorsOnDuty = productiveDuty.filter((employee) => employee.role === 'supervisor').length;
   state.managersOnDuty = productiveDuty.filter((employee) => employee.role === 'manager').length;
   state.cleanersOnDuty = productiveDuty.filter((employee) => employee.role === 'cleaner').length;
-  const activeOperators = productiveDuty.filter((employee) => employee.role === 'operator');
+  const activeOperators = productiveDuty.filter((employee) => employee.role === 'operator' || employee.assignedMachineId !== null);
   state.averageSkill = activeOperators.length ? activeOperators.reduce((sum, employee) => sum + employee.skill, 0) / activeOperators.length : 0;
   state.averageKnowledge = activeOperators.length ? activeOperators.reduce((sum, employee) => sum + employee.knowledge, 0) / activeOperators.length : 0;
   const hrOnDuty = productiveDuty.filter((employee) => employee.role === 'hr').length;
@@ -945,6 +1288,33 @@ export function updateManagement(
       );
     }
   }
+
+  // Pesquisa de Tecnologia & Máquinas (P&D): desbloqueia cabines de pintura e máquinas Tier 3.
+  if (state.activeTechResearch) {
+    const def = getEquipmentTechDefinition(state.activeTechResearch);
+    const baseLabRate = (researchPresent ? 0.28 : 0) + (rdPresent ? 0.34 : 0);
+    const teamRate = researchersOnDuty * 0.26 + engineersOnDuty * 0.32;
+    const rate = Math.max(0.20, baseLabRate + teamRate);
+    state.techResearchProgress = Math.min(def.pointsRequired, state.techResearchProgress + dt * rate);
+    if (state.techResearchProgress >= def.pointsRequired) {
+      const completedId = state.activeTechResearch;
+      state.activeTechResearch = null;
+      if (!state.completedTechResearch.includes(completedId)) {
+        state.completedTechResearch.push(completedId);
+      }
+      if (!state.unlockedTech.includes(completedId)) {
+        state.unlockedTech.push(completedId);
+      }
+      state.reputation = Math.min(100, state.reputation + 4);
+      emitManagementEvent(
+        emit,
+        elapsedMin,
+        'management',
+        `Tecnologia concluída: ${def.name}`,
+        `O P&D liberou: ${def.unlocksSummary}.`
+      );
+    }
+  }
   // Cursos seguem consumindo o tempo do turno; funcionário em aula sai temporariamente da linha.
   for (const assignment of [...state.trainingAssignments]) {
     assignment.remainingMin = Math.max(0, assignment.remainingMin - dt * (1 + (trainingPresent ? 0.20 : 0) + trainersOnDuty * 0.14 + hrOnDuty * 0.05));
@@ -953,8 +1323,12 @@ export function updateManagement(
       if (employee) {
         employee.skill = Math.min(100, employee.skill + assignment.skillGain + (hrOnDuty > 0 ? 2 : 0));
         employee.knowledge = Math.min(100, employee.knowledge + assignment.knowledgeGain + (trainingPresent ? 3 : 0));
-        employee.certifications.push(assignment.certification);
+        if (!employee.certifications.includes(assignment.certification)) {
+          employee.certifications.push(assignment.certification);
+        }
         employee.loyalty = Math.min(100, employee.loyalty + 3);
+        employee.breakBehavior = 'working';
+        recordEmployeeHistory(state, employee, `Concluiu curso: ${assignment.courseName}`, elapsedMin);
       }
       state.trainingAssignments = state.trainingAssignments.filter((item) => item.id !== assignment.id);
       emitManagementEvent(emit, elapsedMin, 'management', `Curso concluído: ${assignment.courseName}`, `${employeeName(state, assignment.employeeId)} recebeu certificação e melhorou sua qualificação.`);
@@ -1090,6 +1464,29 @@ export function startProductResearch(
   return true;
 }
 
+export function startEquipmentTechResearch(
+  state: ManagementState,
+  techId: EquipmentTechId,
+  elapsedMin: number
+): boolean {
+  const def = getEquipmentTechDefinition(techId);
+  if (!def) return false;
+  if (state.activeTechResearch || state.completedTechResearch.includes(techId)) return false;
+  if (def.prerequisiteTech && !state.completedTechResearch.includes(def.prerequisiteTech)) return false;
+  const facilityReady = state.facilities.some(
+    (f) =>
+      f.type === def.requiresFacility &&
+      f.constructionRemainingMin <= 0 &&
+      f.repairRemainingMin <= 0 &&
+      !f.issue
+  );
+  if (!facilityReady || state.cash < def.cost) return false;
+  postAccounting(state, 'investment', `P&D tecnológico: ${def.name}`, -def.cost, elapsedMin);
+  state.activeTechResearch = techId;
+  state.techResearchProgress = 0;
+  return true;
+}
+
 export function buyAuxMachine(
   state: ManagementState,
   type: AuxMachineType,
@@ -1098,6 +1495,15 @@ export function buyAuxMachine(
 ): InstalledAuxMachine | null {
   const def = getAuxMachineDefinition(type);
   if (state.expansionLevel < def.expansionRequired) return null;
+  if (def.requiresResearch && !state.completedTechResearch.includes(def.requiresResearch)) return null;
+  if (
+    def.requiresCertification &&
+    !state.employees.some(
+      (employee) => employee.active && employee.certifications.includes(def.requiresCertification!)
+    )
+  ) {
+    return null;
+  }
 
   const operationalHalls = getOperationalHalls(state.facilities);
   if (operationalHalls.length === 0) return null;
@@ -1172,6 +1578,8 @@ export function buyAuxMachine(
     totalProcessed: 0,
     defectsGenerated: 0,
     powerCostPerShift: def.powerCostPerShift,
+    faultKind: null,
+    paintFinishValueBonus: def.paintFinishValueBonus ?? 0,
   };
   state.installedAuxMachines.push(unit);
   return unit;
@@ -1248,6 +1656,8 @@ export function startTraining(state: ManagementState, employeeId: string, course
   };
   state.trainingAssignments.push(assignment);
   state.trainingCostToday += cost;
+  employee.breakBehavior = 'training';
+  recordEmployeeHistory(state, employee, `Iniciou curso: ${course.name}`, elapsedMin);
   return assignment;
 }
 
@@ -1328,6 +1738,30 @@ export function advanceToNextCompanyDay(state: ManagementState, previousDayDurat
   state.offers = [];
   state.lastOfferRefreshMin = state.totalElapsedMin;
   state.supervisorAlertFlags = [];
+  state.paintCoatedUnitsToday = 0;
+  for (const emp of state.employees) {
+    if (!emp.active) continue;
+    emp.onDayOff = false;
+    emp.pressuredUntilMin = -1;
+    emp.restBreakUntilMin = -1;
+    emp.refusingUntilMin = -1;
+    emp.pressureCountToday = 0;
+    emp.activeBubble = null;
+    emp.nextBubbleAtMin = state.totalElapsedMin + 14 + ((emp.id.charCodeAt(emp.id.length - 1) * 7) % 24);
+    emp.colleagueTargetId = null;
+    emp.pendingRequest = null;
+    if (emp.breakBehavior && emp.breakBehavior !== 'working' && emp.breakBehavior !== 'training') {
+      emp.breakBehavior = 'working';
+    }
+    if (emp.condition) {
+      emp.condition.hunger = 14;
+      emp.condition.bathroom = 10;
+      emp.condition.sleep = Math.max(8, emp.condition.sleep - 42);
+      emp.condition.stress = Math.max(10, emp.condition.stress - 28);
+      emp.condition.discomfort = Math.max(10, emp.condition.discomfort - 32);
+      emp.condition.motivation = Math.min(92, emp.condition.motivation + 8);
+    }
+  }
   refreshCandidates(state, state.totalElapsedMin);
 }
 
@@ -1339,7 +1773,14 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
     contracts: state.contracts.map((item) => ({ ...item })),
     route: [...state.route],
     trip: { ...state.trip },
-    employees: state.employees.map((item) => ({ ...item, certifications: [...item.certifications], warnings: [...(item.warnings ?? [])] })),
+    employees: state.employees.map((item) => ({
+      ...item,
+      certifications: [...item.certifications],
+      warnings: [...(item.warnings ?? [])],
+      condition: { ...item.condition },
+      history: [...(item.history ?? [])],
+      activeBubble: item.activeBubble ? { ...item.activeBubble } : null,
+    })),
     candidates: state.candidates.map((item) => ({ ...item, interviewed: [...item.interviewed], revealed: { ...item.revealed } })),
     trainingAssignments: state.trainingAssignments.map((item) => ({ ...item })),
     pendingNightMaintenance: state.pendingNightMaintenance.map((item) => ({ ...item })),
@@ -1350,6 +1791,8 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
     installedAuxMachines: state.installedAuxMachines.map((item) => ({ ...item })),
     unlockedProducts: [...state.unlockedProducts],
     completedProductResearch: [...state.completedProductResearch],
+    unlockedTech: [...state.unlockedTech],
+    completedTechResearch: [...state.completedTechResearch],
     ledger: state.ledger.map((item) => ({ ...item })),
   };
 }

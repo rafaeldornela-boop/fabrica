@@ -34,9 +34,10 @@ export type MaintenanceFallback = 'stop' | 'manual' | 'backup';
 export interface NightMaintenanceJob { machineId: MachineId; provider: MaintenanceProvider; fallback: MaintenanceFallback; durationMin: number; cost: number; scheduledAtMin: number; }
 
 export type InterviewTopic = 'experience' | 'problem_solving' | 'teamwork' | 'pressure';
-export type TrainingCourseId = 'machine_operation' | 'quality_basics' | 'maintenance_safety' | 'leadership' | 'process_improvement';
+export type TrainingCourseId = 'machine_operation' | 'quality_basics' | 'maintenance_safety' | 'leadership' | 'process_improvement' | 'painting_finishing';
 export type ResearchProjectId = 'cycle_optimization' | 'defect_prevention' | 'preventive_maintenance' | 'material_efficiency';
 export type ProductResearchId = 'prod_automotive_module' | 'prod_smart_enclosure';
+export type EquipmentTechId = 'tech_electrostatic_painting' | 'tech_robotic_finishing';
 export type MachineModelId =
   | 'press_std'
   | 'press_servo'
@@ -47,7 +48,7 @@ export type MachineModelId =
   | 'packaging_std'
   | 'packaging_auto'
   | 'packaging_highspeed';
-export type AuxMachineType = 'aux_cnc_cell' | 'aux_assembly_cell' | 'aux_compact_line';
+export type AuxMachineType = 'aux_cnc_cell' | 'aux_assembly_cell' | 'aux_compact_line' | 'aux_paint_booth' | 'aux_paint_auto';
 
 export interface FactoryHall {
   id: string;
@@ -85,6 +86,8 @@ export interface InstalledAuxMachine {
   totalProcessed: number;
   defectsGenerated: number;
   powerCostPerShift: number;
+  faultKind?: SpontaneousFaultKind | null;
+  paintFinishValueBonus?: number;
 }
 
 export interface CandidateState {
@@ -166,6 +169,7 @@ export interface MachineState {
   name: string;
   sectorName: string;
   workerId: WorkerId;
+  assignedEmployeeId: string | null;
   status: MachineStatus;
   cycleDurationMin: number;
   cycleProgress: number;
@@ -202,6 +206,47 @@ export interface MachineState {
   qualityBonus: number;
   wearMultiplier: number;
   powerCostPerShift: number;
+  spontaneousFault: SpontaneousFaultState | null;
+  commissioningStalled: boolean;
+  commissioningStallReason: string | null;
+}
+
+export type SpontaneousFaultKind = 'bearing_knock' | 'pressure_surge' | 'sensor_drift' | 'belt_slip';
+
+export interface SpontaneousFaultState {
+  kind: SpontaneousFaultKind;
+  severity: number; // 0..1
+  occurredAtMin: number;
+  discoveredByPlayer: boolean;
+}
+
+export type WorkerPersonality =
+  | 'calm'
+  | 'grumpy'
+  | 'ambitious'
+  | 'slacker'
+  | 'meticulous'
+  | 'talkative'
+  | 'dedicated'
+  | 'distracted'
+  | 'gossip'
+  | 'sycophant'
+  | 'sincere'
+  | 'liar'
+  | 'explosive'
+  | 'insecure'
+  | 'competitive'
+  | 'responsible';
+
+export interface OperatorCondition {
+  hunger: number;      // 0..100 (internal only, never bar-rendered)
+  sleep: number;       // 0..100
+  bathroom: number;    // 0..100
+  stress: number;      // 0..100
+  discomfort: number;  // 0..100
+  motivation: number;  // 0..100
+  warningsCount: number;
+  environment: number; // 0..100
 }
 
 export type WorkerBehavior =
@@ -213,7 +258,32 @@ export type WorkerBehavior =
   | 'checking_clipboard'
   | 'coffee_break'
   | 'chatting'
-  | 'bathroom';
+  | 'bathroom'
+  | 'resting'
+  | 'napping'
+  | 'slacking'
+  | 'wandering'
+  | 'loitering'
+  | 'seeking_colleague'
+  | 'refusing'
+  | 'complaining'
+  | 'training'
+  | 'day_off';
+
+export interface EmployeeBubble {
+  text: string;
+  kind: 'alert' | 'complaint' | 'gossip' | 'request' | 'chatter';
+  unreliable: boolean;
+  targetMachineId?: MachineId;
+  aboutEmployeeId?: string;
+  createdAtMin: number;
+  expiresAtMin: number;
+}
+
+export interface EmployeeHistoryEntry {
+  timeLabel: string;
+  event: string;
+}
 
 export interface WorkerState {
   id: WorkerId;
@@ -233,8 +303,16 @@ export interface WorkerState {
   initiative: number;
   reliability: number;
   communication: number;
+  personality: WorkerPersonality;
+  condition: OperatorCondition;
+  pressuredUntilMin: number;
+  restBreakUntilMin: number;
+  onDayOff: boolean;
+  pendingRequest: 'day_off' | 'raise' | null;
+  lastDialogue: string | null;
   rememberedObservations: string[];
   lastBreakAtMin?: number;
+  activeBubble?: EmployeeBubble | null;
 }
 
 export interface IncidentState {
@@ -395,7 +473,7 @@ export interface ShiftReport {
 
 export interface VisualPulse {
   active: boolean;
-  kind: 'press_stroke' | 'oil_puff' | 'scrap_toss' | 'box_done' | 'spark';
+  kind: 'press_stroke' | 'oil_puff' | 'scrap_toss' | 'box_done' | 'spark' | 'paint_mist';
   x: number;
   y: number;
   z: number;
@@ -454,12 +532,28 @@ export interface LogisticsTripState {
 }
 
 
-export type EmployeeBehavior = 'working' | 'coffee_break' | 'chatting' | 'bathroom';
+export type EmployeeBehavior =
+  | 'working'
+  | 'coffee_break'
+  | 'chatting'
+  | 'bathroom'
+  | 'resting'
+  | 'napping'
+  | 'slacking'
+  | 'wandering'
+  | 'loitering'
+  | 'seeking_colleague'
+  | 'refusing'
+  | 'complaining'
+  | 'training'
+  | 'day_off';
 
 export interface EmployeeState {
   id: string;
   name: string;
+  hiredRole: EmployeeRole;
   role: EmployeeRole;
+  assignedMachineId: MachineId | null;
   shift: 1 | 2 | 3;
   salaryPerShift: number;
   hiredAtMin: number;
@@ -478,9 +572,26 @@ export interface EmployeeState {
   certifications: string[];
   warnings: number[];
   hrCaseOpen: boolean;
+  personality: WorkerPersonality;
+  condition: OperatorCondition;
+  pressuredUntilMin: number;
+  restBreakUntilMin: number;
+  refusingUntilMin: number;
+  pressureCountToday: number;
+  onDayOff: boolean;
+  pendingRequest: 'day_off' | 'raise' | null;
+  lastDialogue: string | null;
+  history: EmployeeHistoryEntry[];
+  activeBubble: EmployeeBubble | null;
+  nextBubbleAtMin: number;
+  colleagueTargetId?: string | null;
   breakBehavior?: EmployeeBehavior;
   breakStartedAtMin?: number;
   nextBreakAtMin?: number;
+  worldX?: number;
+  worldY?: number;
+  walkCycle?: number;
+  facingAngle?: number;
 }
 
 export interface AccountingEntry {
@@ -570,6 +681,11 @@ export interface ManagementState {
   activeProductResearch: ProductResearchId | null;
   productResearchProgress: number;
   completedProductResearch: ProductResearchId[];
+  unlockedTech: EquipmentTechId[];
+  activeTechResearch: EquipmentTechId | null;
+  techResearchProgress: number;
+  completedTechResearch: EquipmentTechId[];
+  paintCoatedUnitsToday: number;
 }
 
 export interface SimulationSnapshot {

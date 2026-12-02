@@ -1,4 +1,4 @@
-import { InterventionType, InvestigationTool, MachineStatus } from './types';
+import { InterventionType, InvestigationTool, MachineStatus, WorkerBehavior } from './types';
 
 export const SHIFT_START_HOUR = 8;
 
@@ -30,6 +30,49 @@ export function formatMachineStatus(status: MachineStatus): string {
       return 'Em ajuste rápido';
     case 'MAINTENANCE':
       return 'Em manutenção';
+  }
+}
+
+export function formatWorkerBehavior(behavior: WorkerBehavior): string {
+  switch (behavior) {
+    case 'working':
+      return 'No posto';
+    case 'checking_belt':
+      return 'Conferindo esteira';
+    case 'inspecting_scrap':
+      return 'Avaliando refugo';
+    case 'looking_upstream':
+      return 'Olhando setor anterior';
+    case 'checking_clipboard':
+      return 'Conferindo pedido';
+    case 'repairing':
+      return 'Acompanhando ajuste';
+    case 'coffee_break':
+      return 'Tomando café';
+    case 'chatting':
+      return 'Conversando';
+    case 'bathroom':
+      return 'No banheiro';
+    case 'resting':
+      return 'Em pausa autorizada';
+    case 'napping':
+      return 'Cochilando no descanso';
+    case 'slacking':
+      return 'Enrolando fora do posto';
+    case 'complaining':
+      return 'Reclamando do ritmo';
+    case 'wandering':
+      return 'Circulando no galpão';
+    case 'loitering':
+      return 'Peruando fora do posto';
+    case 'seeking_colleague':
+      return 'Procurando colega';
+    case 'refusing':
+      return 'Recusando serviço';
+    case 'training':
+      return 'Em treinamento';
+    case 'day_off':
+      return 'De folga hoje';
   }
 }
 

@@ -2,6 +2,7 @@ import {
   AuxMachineType,
   CommissioningAffects,
   CommissioningItemState,
+  EquipmentTechId,
   MachineId,
   MachineModelId,
   MachineUpgradeCategory,
@@ -22,6 +23,7 @@ export interface MachineModelDefinition {
   cost: number;
   installMinutes: number;
   expansionRequired: number;
+  requiresResearch?: EquipmentTechId;
   speedMultiplier: number; // >1 means faster cycles
   qualityBonus: number; // 0..0.5 defect rate reduction
   wearMultiplier: number; // <1 means slower wear
@@ -39,7 +41,7 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'P-01',
     name: 'Prensa Excêntrica P-01',
     shortName: 'P-01 Padrão',
-    description: 'Equipamento original de linha, simples e confiável sob carga moderada.',
+    description: 'Prensa excêntrica de acionamento mecânico convencional e coluna simples.',
     cost: 0,
     installMinutes: 0,
     expansionRequired: 0,
@@ -56,7 +58,7 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'P-200',
     name: 'Prensa Servo-Hidráulica P-200',
     shortName: 'P-200 Servo',
-    description: 'Estampagem controlada por servo-motor: mais ritmo, menos empenamento e desgaste reduzido.',
+    description: 'Prensa servo-hidráulica com acionamento por servomotor e painel digital de curso.',
     cost: 6400,
     installMinutes: 28,
     expansionRequired: 0,
@@ -73,10 +75,11 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'P-400',
     name: 'Prensa CNC Alta Capacidade P-400',
     shortName: 'P-400 CNC',
-    description: 'Controle numérico de precisão com compensação automática de guia e alta cadência.',
+    description: 'Prensa CNC de porte industrial com comando numérico integrado e mesa ampla.',
     cost: 11800,
     installMinutes: 42,
     expansionRequired: 1,
+    requiresResearch: 'tech_robotic_finishing',
     speedMultiplier: 1.58,
     qualityBonus: 0.46,
     wearMultiplier: 0.55,
@@ -92,7 +95,7 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'M-02',
     name: 'Bancada Pneumática M-02',
     shortName: 'M-02 Padrão',
-    description: 'Estação pneumática original de encaixe semiautomático.',
+    description: 'Estação pneumática semiautomática de bancada com pinça dupla.',
     cost: 0,
     installMinutes: 0,
     expansionRequired: 0,
@@ -109,7 +112,7 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'M-200',
     name: 'Estação Servo-Assistida M-200',
     shortName: 'M-200 Servo',
-    description: 'Pórtico de torque regulado que acelera encaixes e reduz refugo por folga.',
+    description: 'Pórtico de montagem assistido por servomotor com controle eletrônico de torque.',
     cost: 5900,
     installMinutes: 26,
     expansionRequired: 0,
@@ -126,10 +129,11 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'M-400',
     name: 'Célula Robotizada M-400',
     shortName: 'M-400 Robô',
-    description: 'Braço articulado industrial com sensores de torque para alta cadência e precisão.',
+    description: 'Célula com braço robótico articulado multiposição e leitura óptica de encaixe.',
     cost: 11200,
     installMinutes: 40,
     expansionRequired: 1,
+    requiresResearch: 'tech_robotic_finishing',
     speedMultiplier: 1.54,
     qualityBonus: 0.48,
     wearMultiplier: 0.56,
@@ -145,7 +149,7 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'E-03',
     name: 'Empacotadora E-03',
     shortName: 'E-03 Padrão',
-    description: 'Seladora semiautomática de linha com rolo de fita padrão.',
+    description: 'Seladora semiautomática de caixas com suporte padrão de fita adesiva.',
     cost: 0,
     installMinutes: 0,
     expansionRequired: 0,
@@ -163,7 +167,7 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'E-200',
     name: 'Empacotadora Automática E-200',
     shortName: 'E-200 Auto',
-    description: 'Dobramento automático de abas, maior autonomia de fita e selagem uniforme.',
+    description: 'Empacotadora automática com dobrador mecânico de abas e cabeçote motorizado.',
     cost: 5200,
     installMinutes: 24,
     expansionRequired: 0,
@@ -181,10 +185,11 @@ export const MACHINE_MODEL_CATALOG: MachineModelDefinition[] = [
     code: 'E-400',
     name: 'Linha Contínua de Selagem E-400',
     shortName: 'E-400 Pro',
-    description: 'Selagem contínua de alto fluxo com inspeção óptica e bobina industrial estendida.',
+    description: 'Linha contínua de selagem com túnel inox, leitor de passagem e bobina dupla.',
     cost: 9800,
     installMinutes: 36,
     expansionRequired: 1,
+    requiresResearch: 'tech_robotic_finishing',
     speedMultiplier: 1.6,
     qualityBonus: 0.48,
     wearMultiplier: 0.52,
@@ -214,6 +219,8 @@ export interface AuxMachineDefinition {
   installMinutes: number;
   expansionRequired: number;
   requiresProductionHall: boolean;
+  requiresResearch?: EquipmentTechId;
+  requiresCertification?: string;
   footprintW: number;
   footprintH: number;
   footprintLabel: string;
@@ -223,6 +230,7 @@ export interface AuxMachineDefinition {
   powerCostPerShift: number;
   maintenanceCost: number;
   maintenanceMinutes: number;
+  paintFinishValueBonus?: number;
 }
 
 export const AUX_MACHINE_CATALOG: AuxMachineDefinition[] = [
@@ -242,7 +250,7 @@ export const AUX_MACHINE_CATALOG: AuxMachineDefinition[] = [
     footprintLabel: '1×1',
     cycleDurationMin: 4.8,
     qualityRate: 0.96,
-    wearPerCycle: 0.42,
+    wearPerCycle: 0.11,
     powerCostPerShift: 195,
     maintenanceCost: 310,
     maintenanceMinutes: 20,
@@ -253,7 +261,7 @@ export const AUX_MACHINE_CATALOG: AuxMachineDefinition[] = [
     name: 'Estação de Montagem Automática',
     shortName: 'Estação Auto',
     description:
-      'Bancada dupla (2×1) com mini-esteira integrada para ampliar ritmo e precisão nos galpões modulares.',
+      'Bancada dupla (2×1) com mini-esteira integrada para montagem em galpões modulares.',
     cost: 10400,
     installMinutes: 38,
     expansionRequired: 1,
@@ -263,7 +271,7 @@ export const AUX_MACHINE_CATALOG: AuxMachineDefinition[] = [
     footprintLabel: '2×1',
     cycleDurationMin: 3.6,
     qualityRate: 0.975,
-    wearPerCycle: 0.38,
+    wearPerCycle: 0.095,
     powerCostPerShift: 260,
     maintenanceCost: 390,
     maintenanceMinutes: 22,
@@ -274,7 +282,7 @@ export const AUX_MACHINE_CATALOG: AuxMachineDefinition[] = [
     name: 'Linha Modular Robotizada',
     shortName: 'Linha Robô',
     description:
-      'Célula industrial de grande porte (2×2) com braço articulado e alta cadência para escalar a fábrica.',
+      'Célula industrial de grande porte (2×2) com braço articulado dedicado no galpão.',
     cost: 13800,
     installMinutes: 46,
     expansionRequired: 1,
@@ -284,15 +292,104 @@ export const AUX_MACHINE_CATALOG: AuxMachineDefinition[] = [
     footprintLabel: '2×2',
     cycleDurationMin: 2.6,
     qualityRate: 0.988,
-    wearPerCycle: 0.32,
+    wearPerCycle: 0.08,
     powerCostPerShift: 340,
     maintenanceCost: 480,
     maintenanceMinutes: 26,
+  },
+  {
+    type: 'aux_paint_booth',
+    codePrefix: 'PNT',
+    name: 'Cabine de Pintura Eletrostática',
+    shortName: 'Pintura Eletrost.',
+    description:
+      'Cabine pressurizada (2×1) desenvolvida em P&D. Aplica pintura técnica e agrega valor direto às peças.',
+    cost: 9200,
+    installMinutes: 34,
+    expansionRequired: 1,
+    requiresProductionHall: true,
+    requiresResearch: 'tech_electrostatic_painting',
+    footprintW: 2,
+    footprintH: 1,
+    footprintLabel: '2×1',
+    cycleDurationMin: 4.1,
+    qualityRate: 0.97,
+    wearPerCycle: 0.075,
+    powerCostPerShift: 230,
+    maintenanceCost: 340,
+    maintenanceMinutes: 22,
+    paintFinishValueBonus: 18,
+  },
+  {
+    type: 'aux_paint_auto',
+    codePrefix: 'PTR',
+    name: 'Cabine Robotizada de Pintura',
+    shortName: 'Pintura Robô',
+    description:
+      'Sistema automatizado (2×2) com bicos pulverizadores e estufa rápida. Requer P&D avançado e equipe certificada em pintura.',
+    cost: 15200,
+    installMinutes: 48,
+    expansionRequired: 1,
+    requiresProductionHall: true,
+    requiresResearch: 'tech_robotic_finishing',
+    requiresCertification: 'Pintura industrial',
+    footprintW: 2,
+    footprintH: 2,
+    footprintLabel: '2×2',
+    cycleDurationMin: 2.9,
+    qualityRate: 0.99,
+    wearPerCycle: 0.07,
+    powerCostPerShift: 360,
+    maintenanceCost: 490,
+    maintenanceMinutes: 28,
+    paintFinishValueBonus: 32,
   },
 ];
 
 export function getAuxMachineDefinition(type: AuxMachineType): AuxMachineDefinition {
   return AUX_MACHINE_CATALOG.find((a) => a.type === type) ?? AUX_MACHINE_CATALOG[0];
+}
+
+export interface EquipmentTechDefinition {
+  id: EquipmentTechId;
+  name: string;
+  shortName: string;
+  description: string;
+  cost: number;
+  pointsRequired: number;
+  requiresFacility: 'research_office' | 'rd_lab';
+  prerequisiteTech?: EquipmentTechId;
+  unlocksSummary: string;
+}
+
+export const EQUIPMENT_TECH_PROJECTS: EquipmentTechDefinition[] = [
+  {
+    id: 'tech_electrostatic_painting',
+    name: 'Pintura Eletrostática Industrial',
+    shortName: 'Pintura Eletrost.',
+    description:
+      'Desenvolve processo de pintura a pó e cura térmica para acabamento de peças nos galpões modulares.',
+    cost: 3200,
+    pointsRequired: 48,
+    requiresFacility: 'research_office',
+    unlocksSummary: 'Libera Cabine de Pintura Eletrostática (+R$ 18/peça)',
+  },
+  {
+    id: 'tech_robotic_finishing',
+    name: 'Automação de Pintura e Linha Pro',
+    shortName: 'Automação & Pintura',
+    description:
+      'Integra braços de pulverização e controle CNC de 3ª geração para toda a linha industrial.',
+    cost: 5400,
+    pointsRequired: 72,
+    requiresFacility: 'rd_lab',
+    prerequisiteTech: 'tech_electrostatic_painting',
+    unlocksSummary: 'Libera Pintura Robotizada (2×2) e máquinas Nv.3 (P-400/M-400/E-400)',
+  },
+];
+
+export function getEquipmentTechDefinition(id: EquipmentTechId): EquipmentTechDefinition {
+  return EQUIPMENT_TECH_PROJECTS.find((p) => p.id === id) ?? EQUIPMENT_TECH_PROJECTS[0];
 }
 
 export interface ProductResearchDefinition {
@@ -353,26 +450,26 @@ export const OPERATIONAL_RESEARCH_PROJECTS: OperationalResearchDefinition[] = [
   {
     id: 'cycle_optimization',
     name: 'Otimização de ciclos',
-    description: 'Ajusta sincronismo e tempos mortos da linha.',
-    effectLabel: '+3,5% produtividade',
+    description: 'Levantamento de tempos, movimentos e sincronismo entre estações da linha.',
+    effectLabel: 'Estudo de tempos',
   },
   {
     id: 'defect_prevention',
     name: 'Prevenção de defeitos',
-    description: 'Padroniza tolerâncias e reduz perdas na estampagem.',
-    effectLabel: '-defeitos / +inspeção',
+    description: 'Revisão de gabaritos, tolerâncias e pontos de conferência de peças.',
+    effectLabel: 'Padronização técnica',
   },
   {
     id: 'preventive_maintenance',
     name: 'Manutenção preventiva',
-    description: 'Rotinas técnicas que desaceleram o desgaste mecânico.',
-    effectLabel: '-desgaste geral',
+    description: 'Elaboração de plano periódico de lubrificação, reaperto e checagem.',
+    effectLabel: 'Plano preventivo',
   },
   {
     id: 'material_efficiency',
     name: 'Eficiência de materiais',
-    description: 'Melhor aproveitamento das chapas e ganho operacional.',
-    effectLabel: '+1,5% prod. / -consumo',
+    description: 'Reorganização do plano de corte e aproveitamento de chapas no setor.',
+    effectLabel: 'Plano de corte',
   },
 ];
 
@@ -830,13 +927,13 @@ export interface MachineUpgradeDefinition {
 }
 
 export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
-  // CONFORTO (afeta operador: fadiga / erro)
+  // CONFORTO (posto de trabalho)
   {
     id: 'comfort_ac',
     category: 'comfort',
     name: 'Ar-Condicionado de Pressurização Média',
     cost: 1150,
-    effectSummary: '-28% fadiga do operador · -18% erro operacional',
+    effectSummary: 'Unidade de climatização acoplada à cabine de operação',
     fatigueRelief: 0.28,
     errorReduction: 0.18,
     speedBonus: 0,
@@ -848,7 +945,7 @@ export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
     category: 'comfort',
     name: 'Estofado de Corino Premium',
     cost: 780,
-    effectSummary: '-18% fadiga do operador · -10% erro operacional',
+    effectSummary: 'Banco estofado em corino com regulagem de altura',
     fatigueRelief: 0.18,
     errorReduction: 0.1,
     speedBonus: 0,
@@ -860,7 +957,7 @@ export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
     category: 'comfort',
     name: 'Manopla Dupla Antisuor',
     cost: 640,
-    effectSummary: '-22% erro do operador · -10% fadiga',
+    effectSummary: 'Manoplas emborrachadas duplas no painel de comando',
     fatigueRelief: 0.1,
     errorReduction: 0.22,
     speedBonus: 0,
@@ -872,7 +969,7 @@ export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
     category: 'comfort',
     name: 'Apoio Lombar Industrial',
     cost: 890,
-    effectSummary: '-22% fadiga do operador · -14% erro operacional',
+    effectSummary: 'Encosto anatômico ajustável junto à bancada',
     fatigueRelief: 0.22,
     errorReduction: 0.14,
     speedBonus: 0,
@@ -880,13 +977,13 @@ export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
     qualityBonus: 0,
   },
 
-  // PERFORMANCE (afeta máquina: velocidade / durabilidade / qualidade)
+  // PERFORMANCE (componentes do equipamento)
   {
     id: 'perf_guides',
     category: 'performance',
     name: 'Kit de Guias Retificadas',
     cost: 1650,
-    effectSummary: '+10% velocidade · +12% qualidade · -14% desgaste',
+    effectSummary: 'Conjunto de guias de aço retificado para o cabeçote',
     fatigueRelief: 0,
     errorReduction: 0,
     speedBonus: 0.1,
@@ -898,7 +995,7 @@ export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
     category: 'performance',
     name: 'Sensor Óptico de Precisão Duvidosa',
     cost: 1200,
-    effectSummary: '+22% qualidade · +4% velocidade',
+    effectSummary: 'Leitor óptico instalado na passagem de peças do posto',
     fatigueRelief: 0,
     errorReduction: 0,
     speedBonus: 0.04,
@@ -910,7 +1007,7 @@ export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
     category: 'performance',
     name: 'Lubrificação Automática “Nunca Mais Eu Volto Aqui”',
     cost: 1850,
-    effectSummary: '-34% desgaste · +5% qualidade · +3% velocidade',
+    effectSummary: 'Reservatório pressurizado com distribuidor de óleo no eixo',
     fatigueRelief: 0,
     errorReduction: 0,
     speedBonus: 0.03,
@@ -922,7 +1019,7 @@ export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
     category: 'performance',
     name: 'Amortecedor de Vibração Mk.II',
     cost: 1450,
-    effectSummary: '-22% desgaste · +14% qualidade · +6% velocidade',
+    effectSummary: 'Coxins hidráulicos acoplados à base da estrutura',
     fatigueRelief: 0,
     errorReduction: 0,
     speedBonus: 0.06,
@@ -934,7 +1031,7 @@ export const MACHINE_UPGRADE_CATALOG: MachineUpgradeDefinition[] = [
     category: 'performance',
     name: 'Correia Reforçada de Procedência Questionável',
     cost: 980,
-    effectSummary: '+16% velocidade · -8% desgaste · +4% qualidade',
+    effectSummary: 'Correia industrial reforçada montada na transmissão',
     fatigueRelief: 0,
     errorReduction: 0,
     speedBonus: 0.16,

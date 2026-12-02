@@ -1,5 +1,6 @@
 import { formatShiftTime } from './formatters';
 import {
+  EmployeeState,
   FactoryIssues,
   IncidentState,
   InvestigationFinding,
@@ -7,9 +8,11 @@ import {
   MachineId,
   MachineState,
   OrderState,
+  SpontaneousFaultKind,
   WorkerId,
   WorkerState,
 } from './types';
+import { buildLivingDialogue } from './workers';
 
 export const INVESTIGATION_DURATIONS_MIN: Record<InvestigationTool, number> = {
   observe: 6,
@@ -87,6 +90,8 @@ export interface SnapshotContext {
   elapsedMin: number;
   factoryIssues: FactoryIssues;
   workers?: Record<WorkerId, WorkerState>;
+  employees?: EmployeeState[];
+  activeShift?: 1 | 2 | 3;
 }
 
 export function buildFindingSnapshot(
@@ -171,13 +176,104 @@ export function buildFindingSnapshot(
       }
     }
   }
+  const fault = m.spontaneousFault;
+  if (fault) {
+    const faultLabels: Record<SpontaneousFaultKind, string> = {
+      bearing_knock: 'Batida no mancal',
+      pressure_surge: 'Pico de pressão hidráulica',
+      sensor_drift: 'Deriva do sensor óptico',
+      belt_slip: 'Patinação da correia',
+    };
+    const faultLabel = faultLabels[fault.kind];
+    const faultObserveNote: Record<SpontaneousFaultKind, string> = {
+      bearing_knock: 'Batida metálica intermitente no mancal durante a volta do eixo.',
+      pressure_surge: 'Manômetro oscila em picos bruscos e há pequeno sopro de alívio na válvula.',
+      sensor_drift: 'Sensor óptico pisca fora de tempo e provoca leve hesitação antes do disparo.',
+      belt_slip: 'Correia de transmissão patina por uma fração de segundo na arrancada do ciclo.',
+    };
+    if (tool === 'observe') {
+      fault.discoveredByPlayer = true;
+      finding.details.unshift(`Sinal percebido no equipamento: ${faultObserveNote[fault.kind]}`);
+    } else if (tool === 'inspect') {
+      fault.discoveredByPlayer = true;
+      finding.details.unshift(`Medição detectou anomalia ativa (${faultLabel}, severidade ${Math.round(fault.severity * 100)}%).`);
+    } else if (tool === 'quality') {
+      fault.discoveredByPlayer = true;
+      finding.details.push(`Instabilidade de "${faultLabel}" está gerando variação intermitente nas últimas peças.`);
+    }
+  }
+
+  if (m.commissioningStalled && m.commissioningStallReason) {
+    finding.details.unshift(`Comissionamento travado: ${m.commissioningStallReason}`);
+  }
+
   if (tool === 'talk') {
-    const worker = ctx.workers?.[m.workerId];
-    if (worker && worker.rememberedObservations.length > 0) {
-      const memory = worker.rememberedObservations.slice(-2);
-      finding.details.push(`${worker.name} também comentou: ${memory.join(' ')}`);
-      if (worker.communication < 0.62) finding.details.push('O operador não conseguiu explicar com clareza quando o comportamento começou.');
-      if (worker.reliability < 0.7) finding.details.push('O relato precisa ser conferido com outra fonte antes de uma intervenção definitiva.');
+    const assignedEmp = ctx.employees?.find(
+      (e) =>
+        e.active &&
+        (ctx.activeShift === undefined || e.shift === ctx.activeShift) &&
+        e.assignedMachineId === machineId
+    );
+    const worker = assignedEmp?.linkedWorkerId
+      ? ctx.workers?.[assignedEmp.linkedWorkerId]
+      : ctx.employees
+        ? undefined
+        : ctx.workers?.[m.workerId];
+
+    if (assignedEmp) {
+      const behavior = worker ? worker.behavior : (assignedEmp.breakBehavior ?? 'working');
+      const liveQuote = buildLivingDialogue({
+        name: assignedEmp.name,
+        personality: assignedEmp.personality,
+        condition: assignedEmp.condition,
+        behavior,
+        pressured: assignedEmp.pressuredUntilMin > ctx.elapsedMin,
+        onDayOff: assignedEmp.onDayOff,
+        pendingRequest: assignedEmp.pendingRequest,
+        skill: assignedEmp.skill,
+        role: assignedEmp.role,
+        assignedMachineId: assignedEmp.assignedMachineId,
+        machine: m,
+        incident: ctx.incident,
+        issues: ctx.factoryIssues,
+        commissioningStalled: m.commissioningStalled,
+        commissioningStallReason: m.commissioningStallReason,
+      });
+      finding.title = `Conversa com ${assignedEmp.name}`;
+      if (fault || m.commissioningStalled || assignedEmp.onDayOff || assignedEmp.pressuredUntilMin > ctx.elapsedMin || assignedEmp.condition.sleep >= 55 || assignedEmp.condition.stress >= 55 || assignedEmp.linkedWorkerId !== m.workerId) {
+        finding.summary = liveQuote;
+      } else if (!finding.details.includes(liveQuote)) {
+        finding.details.unshift(liveQuote);
+      }
+      if (worker && worker.rememberedObservations.length > 0) {
+        const memory = worker.rememberedObservations.slice(-2);
+        finding.details.push(`${assignedEmp.name} também comentou: ${memory.join(' ')}`);
+      }
+    } else if (ctx.employees) {
+      finding.title = `Posto sem operador — ${m.code}`;
+      finding.summary = 'Ninguém está designado para esta estação no turno atual.';
+      finding.details = ['Sem operador fixo no posto, a cadência cai e eventuais desvios passam sem observação humana.'];
+    } else if (worker) {
+      const liveQuote = buildLivingDialogue({
+        name: worker.name,
+        personality: worker.personality,
+        condition: worker.condition,
+        behavior: worker.behavior,
+        pressured: worker.pressuredUntilMin > ctx.elapsedMin,
+        onDayOff: worker.onDayOff,
+        pendingRequest: worker.pendingRequest,
+        skill: worker.competence * 100,
+        machine: m,
+        incident: ctx.incident,
+        issues: ctx.factoryIssues,
+        commissioningStalled: m.commissioningStalled,
+        commissioningStallReason: m.commissioningStallReason,
+      });
+      if (fault || m.commissioningStalled || worker.onDayOff || worker.pressuredUntilMin > ctx.elapsedMin || worker.condition.sleep >= 55 || worker.condition.stress >= 55) {
+        finding.summary = liveQuote;
+      } else if (!finding.details.includes(liveQuote)) {
+        finding.details.unshift(liveQuote);
+      }
     }
   }
   return finding;

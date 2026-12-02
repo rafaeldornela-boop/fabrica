@@ -17,8 +17,11 @@ import {
 } from '../engine/factoryLayout';
 import {
   estimateLogisticsRoute,
+  estimateSeverance,
+  isRoleAvailableForSwitch,
   LOGISTICS_STOPS,
   STAFF_ROLE_DEFINITIONS,
+  TRAINING_COURSES,
 } from '../engine/factoryManagement';
 import {
   formatDurationMin,
@@ -35,14 +38,19 @@ import {
 import {
   AuxMachineType,
   EmployeeBehavior,
+  EmployeeRole,
   InterventionType,
   InvestigationTool,
   MachineId,
   MachineUpgradeId,
   SimulationSnapshot,
+  TrainingCourseId,
   WorkerBehavior,
   WorkerId,
 } from '../engine/types';
+import {
+  getEmployeeBehaviorLabel,
+} from '../engine/workers';
 import {
   AlertTriangleIcon,
   BellIcon,
@@ -82,9 +90,27 @@ interface ContextualSheetProps {
   onCancelInvestigation: () => void;
   onApplyIntervention: (machineId: MachineId, type: InterventionType) => void;
   onStartCommissioningItem: (machineId: MachineId, itemId: string) => void;
+  onGuideCommissioning: (machineId: MachineId) => void;
+  onFollowUpCommissioning: (machineId: MachineId) => void;
   onBuyMachineUpgrade: (machineId: MachineId, upgradeId: MachineUpgradeId) => void;
   onCallWorkerBack: (workerId: WorkerId) => void;
   onCallEmployeeBack: (employeeId: string) => void;
+  onAskSupervisorCallWorkerBack: (workerId: WorkerId) => void;
+  onAskSupervisorCallEmployeeBack: (employeeId: string) => void;
+  onGrantWorkerBreak: (workerId: WorkerId) => void;
+  onGrantEmployeeBreak: (employeeId: string) => void;
+  onGrantWorkerDayOff: (workerId: WorkerId) => void;
+  onGrantEmployeeDayOff: (employeeId: string) => void;
+  onPressureWorker: (workerId: WorkerId) => void;
+  onPressureEmployee: (employeeId: string) => void;
+  onGrantEmployeeRaise: (employeeId: string) => void;
+  onAssignEmployeeMachine: (employeeId: string, machineId: MachineId | null) => void;
+  onChangeEmployeeRole: (employeeId: string, newRole: EmployeeRole) => void;
+  onWarnEmployee: (employeeId: string) => void;
+  onDismissEmployee: (employeeId: string, cause: 'without_cause' | 'just_cause') => void;
+  onStartTraining: (employeeId: string, courseId: TrainingCourseId) => void;
+  onTalkToWorker: (workerId: WorkerId) => void;
+  onTalkToEmployee: (employeeId: string) => void;
   onDispatchVehicle: () => void;
   onResolveFacilityIssue: (facilityId: string) => void;
   onBuyAuxMachine: (
@@ -125,27 +151,45 @@ function renderToolIcon(tool: InvestigationTool, className = 'w-5 h-5 shrink-0')
 function formatWorkerBehavior(behavior: WorkerBehavior | EmployeeBehavior | undefined): {
   label: string;
   isBreak: boolean;
+  canSupervisorCall: boolean;
   tone: string;
 } {
   switch (behavior) {
     case 'coffee_break':
-      return { label: 'Pausa · Café', isBreak: true, tone: 'text-[#eba030]' };
+      return { label: 'Tomando café', isBreak: true, canSupervisorCall: true, tone: 'text-[#eba030]' };
     case 'chatting':
-      return { label: 'Conversando', isBreak: true, tone: 'text-[#eba030]' };
+    case 'seeking_colleague':
+      return { label: getEmployeeBehaviorLabel(behavior), isBreak: true, canSupervisorCall: true, tone: 'text-[#eba030]' };
     case 'bathroom':
-      return { label: 'Ausente · WC', isBreak: true, tone: 'text-[#eba030]' };
+      return { label: 'No banheiro', isBreak: true, canSupervisorCall: true, tone: 'text-[#eba030]' };
+    case 'resting':
+      return { label: 'Pausa autorizada', isBreak: true, canSupervisorCall: false, tone: 'text-[#4ab2d4]' };
+    case 'napping':
+      return { label: 'Cochilando', isBreak: true, canSupervisorCall: true, tone: 'text-[#c6a7ed]' };
+    case 'slacking':
+    case 'loitering':
+    case 'wandering':
+      return { label: getEmployeeBehaviorLabel(behavior), isBreak: true, canSupervisorCall: true, tone: 'text-[#c6a7ed]' };
+    case 'refusing':
+      return { label: 'Recusando serviço', isBreak: false, canSupervisorCall: false, tone: 'text-[#f87171]' };
+    case 'training':
+      return { label: 'Em treinamento', isBreak: false, canSupervisorCall: false, tone: 'text-[#42ba84]' };
+    case 'complaining':
+      return { label: 'Reclamando do ritmo', isBreak: false, canSupervisorCall: false, tone: 'text-[#f87171]' };
+    case 'day_off':
+      return { label: 'Em folga hoje', isBreak: false, canSupervisorCall: false, tone: 'text-[#8d9cb0]' };
     case 'repairing':
-      return { label: 'Em reparo', isBreak: false, tone: 'text-[#eba030]' };
+      return { label: 'Em reparo', isBreak: false, canSupervisorCall: false, tone: 'text-[#eba030]' };
     case 'checking_belt':
-      return { label: 'Conferindo esteira', isBreak: false, tone: 'text-[#4ab2d4]' };
+      return { label: 'Conferindo esteira', isBreak: false, canSupervisorCall: false, tone: 'text-[#4ab2d4]' };
     case 'inspecting_scrap':
-      return { label: 'Vendo refugo', isBreak: false, tone: 'text-[#eba030]' };
+      return { label: 'Vendo refugo', isBreak: false, canSupervisorCall: false, tone: 'text-[#eba030]' };
     case 'looking_upstream':
-      return { label: 'Aguardando peça', isBreak: false, tone: 'text-[#9aa8bb]' };
+      return { label: 'Aguardando peça', isBreak: false, canSupervisorCall: false, tone: 'text-[#9aa8bb]' };
     case 'checking_clipboard':
-      return { label: 'Anotando', isBreak: false, tone: 'text-[#4ab2d4]' };
+      return { label: 'Anotando', isBreak: false, canSupervisorCall: false, tone: 'text-[#4ab2d4]' };
     default:
-      return { label: 'No posto', isBreak: false, tone: 'text-[#42ba84]' };
+      return { label: 'Trabalhando', isBreak: false, canSupervisorCall: false, tone: 'text-[#42ba84]' };
   }
 }
 
@@ -157,9 +201,27 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onCancelInvestigation,
   onApplyIntervention,
   onStartCommissioningItem,
+  onGuideCommissioning,
+  onFollowUpCommissioning,
   onBuyMachineUpgrade,
   onCallWorkerBack,
   onCallEmployeeBack,
+  onAskSupervisorCallWorkerBack,
+  onAskSupervisorCallEmployeeBack,
+  onGrantWorkerBreak,
+  onGrantEmployeeBreak,
+  onGrantWorkerDayOff,
+  onGrantEmployeeDayOff,
+  onPressureWorker,
+  onPressureEmployee,
+  onGrantEmployeeRaise,
+  onAssignEmployeeMachine,
+  onChangeEmployeeRole,
+  onWarnEmployee,
+  onDismissEmployee,
+  onStartTraining,
+  onTalkToWorker,
+  onTalkToEmployee,
   onDispatchVehicle,
   onResolveFacilityIssue,
   onBuyAuxMachine,
@@ -201,17 +263,33 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
     }
   }, [snapshot.activeInvestigation, entity]);
 
+  const resolvedEmployeeId =
+    entity.kind === 'employee'
+      ? entity.employeeId
+      : entity.kind === 'worker'
+        ? (snapshot.management.employees.find(
+            (e) =>
+              e.active &&
+              e.shift === snapshot.management.activeShift &&
+              e.linkedWorkerId === entity.workerId
+          )?.id ??
+          snapshot.management.employees.find(
+            (e) => e.active && e.linkedWorkerId === entity.workerId
+          )?.id ??
+          null)
+        : null;
+
   return (
     <section
       role="region"
       aria-label="Painel contextual"
       data-testid="contextual-sheet"
       data-entity-kind={entity.kind}
-      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[416px] bg-[#121823]/97 border-t md:border border-[#94a3b8]/22 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(0,0,0,0.52)] flex flex-col max-h-[68vh] md:max-h-[82vh] overflow-x-hidden"
+      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[432px] bg-[#121823]/97 border-t md:border border-[#94a3b8]/22 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(0,0,0,0.52)] flex flex-col max-h-[72vh] md:max-h-[84vh] overflow-x-hidden"
     >
       {/* Alça visual de bottom sheet */}
       <div className="pt-2 pb-1 flex justify-center md:hidden shrink-0" aria-hidden="true">
-        <div className="w-10 h-1 rounded-full bg-[#94a3b8]/35" />
+        <div className="w-10 h-1 rounded-xs bg-[#94a3b8]/35" />
       </div>
 
       {entity.kind === 'machine' && (
@@ -228,7 +306,11 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           onCancelInvestigation={onCancelInvestigation}
           onApplyIntervention={onApplyIntervention}
           onStartCommissioningItem={onStartCommissioningItem}
+          onGuideCommissioning={onGuideCommissioning}
+          onFollowUpCommissioning={onFollowUpCommissioning}
           onBuyMachineUpgrade={onBuyMachineUpgrade}
+          onInspectEmployee={(empId) => onSelectEntity({ kind: 'employee', employeeId: empId })}
+          onOpenPeople={() => onOpenManagement('people')}
           onOpenEquipment={() => onOpenManagement('production')}
           onClose={onClose}
         />
@@ -244,35 +326,30 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
         />
       )}
 
-      {entity.kind === 'worker' && (
-        <WorkerSheetBody
-          workerId={entity.workerId}
-          machineId={entity.machineId}
-          snapshot={snapshot}
-          onCallWorkerBack={onCallWorkerBack}
-          onTalk={() => {
-            const existing = snapshot.findings[entity.machineId]?.talk;
-            if (!existing) {
-              onStartInvestigation(entity.machineId, 'talk');
-            }
-            onSelectEntity({
-              kind: 'machine',
-              machineId: entity.machineId,
-              openTalk: true,
-            });
-          }}
-          onInspectMachine={() =>
-            onSelectEntity({ kind: 'machine', machineId: entity.machineId })
-          }
-          onClose={onClose}
-        />
-      )}
-
-      {entity.kind === 'employee' && (
+      {(entity.kind === 'employee' || entity.kind === 'worker') && resolvedEmployeeId && (
         <EmployeeSheetBody
-          employeeId={entity.employeeId}
+          employeeId={resolvedEmployeeId}
           snapshot={snapshot}
           onCallEmployeeBack={onCallEmployeeBack}
+          onAskSupervisorCallEmployeeBack={onAskSupervisorCallEmployeeBack}
+          onGrantEmployeeBreak={onGrantEmployeeBreak}
+          onGrantEmployeeDayOff={onGrantEmployeeDayOff}
+          onPressureEmployee={onPressureEmployee}
+          onGrantEmployeeRaise={onGrantEmployeeRaise}
+          onAssignEmployeeMachine={onAssignEmployeeMachine}
+          onChangeEmployeeRole={onChangeEmployeeRole}
+          onWarnEmployee={onWarnEmployee}
+          onDismissEmployee={(empId, cause) => {
+            onDismissEmployee(empId, cause);
+            onClose();
+          }}
+          onStartTraining={onStartTraining}
+          onTalkToEmployee={(empId) => {
+            const emp = snapshot.management.employees.find((e) => e.id === empId);
+            if (emp?.linkedWorkerId) onTalkToWorker(emp.linkedWorkerId);
+            else onTalkToEmployee(empId);
+          }}
+          onInspectMachine={(mId) => onSelectEntity({ kind: 'machine', machineId: mId })}
           onOpenHR={() => onOpenManagement('people')}
           onClose={onClose}
         />
@@ -396,7 +473,11 @@ const MachineSheetBody: React.FC<{
   onCancelInvestigation: () => void;
   onApplyIntervention: (machineId: MachineId, type: InterventionType) => void;
   onStartCommissioningItem: (machineId: MachineId, itemId: string) => void;
+  onGuideCommissioning: (machineId: MachineId) => void;
+  onFollowUpCommissioning: (machineId: MachineId) => void;
   onBuyMachineUpgrade: (machineId: MachineId, upgradeId: MachineUpgradeId) => void;
+  onInspectEmployee: (employeeId: string) => void;
+  onOpenPeople: () => void;
   onOpenEquipment: () => void;
   onClose: () => void;
 }> = ({
@@ -412,7 +493,11 @@ const MachineSheetBody: React.FC<{
   onCancelInvestigation,
   onApplyIntervention,
   onStartCommissioningItem,
+  onGuideCommissioning,
+  onFollowUpCommissioning,
   onBuyMachineUpgrade,
+  onInspectEmployee,
+  onOpenPeople,
   onOpenEquipment,
   onClose,
 }) => {
@@ -420,16 +505,23 @@ const MachineSheetBody: React.FC<{
 
   const machine = snapshot.machines[machineId];
   const modelDef = getMachineModel(machine.modelId);
-  const worker = snapshot.workers[machine.workerId];
   const isInstalling = machine.installRemainingMin > 0;
   const assignedOp = snapshot.management.employees.find(
     (emp) =>
       emp.active &&
       emp.shift === snapshot.management.activeShift &&
-      emp.linkedWorkerId === machine.workerId
+      emp.assignedMachineId === machineId
   );
+  const linkedWorker = assignedOp?.linkedWorkerId
+    ? snapshot.workers[assignedOp.linkedWorkerId]
+    : undefined;
+  const effectiveBehavior = assignedOp?.onDayOff
+    ? 'day_off'
+    : linkedWorker
+      ? linkedWorker.behavior
+      : assignedOp?.breakBehavior;
   const operatorName = assignedOp ? assignedOp.name.split(' ')[0] : 'Sem op.';
-  const workerStatus = formatWorkerBehavior(worker?.behavior);
+  const workerStatus = formatWorkerBehavior(effectiveBehavior);
   const commPenalties = computeCommissioningPenalties(machine.commissioningChecklist);
   const upgradeMods = computeMachineUpgradeModifiers(machine.installedUpgrades);
 
@@ -506,7 +598,12 @@ const MachineSheetBody: React.FC<{
       {/* RESUMO: Visível de imediato (operador, produção/meta, qualidade, desgaste) */}
       <div className="px-3.5 py-2 border-b border-[#94a3b8]/12 space-y-2 shrink-0">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" data-testid="machine-summary-strip">
-          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
+          <button
+            type="button"
+            data-testid="machine-operator-link"
+            onClick={() => (assignedOp ? onInspectEmployee(assignedOp.id) : onOpenPeople())}
+            className="rounded-lg bg-[#182231] hover:bg-[#202d40] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0 text-left transition-colors cursor-pointer"
+          >
             <div className="flex sm:block items-center justify-between gap-1.5 min-w-0">
               <div className="text-[10px] text-[#8d9cb0] shrink-0">Operador</div>
               <div className="flex items-center gap-1 sm:mt-0.5 min-w-0">
@@ -518,12 +615,10 @@ const MachineSheetBody: React.FC<{
                 </span>
               </div>
             </div>
-            <div className={`text-[10px] truncate mt-0.5 sm:mt-0 ${workerStatus.tone}`}>
-              {upgradeMods.comfortCount > 0
-                ? `-${Math.round(upgradeMods.fatigueRelief * 100)}% fadiga`
-                : workerStatus.label}
+            <div className={`text-[10px] truncate mt-0.5 sm:mt-0 ${assignedOp ? workerStatus.tone : 'text-[#eba030]'}`}>
+              {!assignedOp ? 'Designar na equipe' : workerStatus.label}
             </div>
-          </div>
+          </button>
 
           <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
             <div className="flex sm:block items-baseline justify-between gap-1.5 min-w-0">
@@ -619,7 +714,7 @@ const MachineSheetBody: React.FC<{
             <span>Manut.</span>
             {commPenalties.pendingRequiredCount > 0 && (
               <span
-                className={`px-1.5 py-0.5 rounded-full font-mono text-[10px] font-bold leading-none ${
+                className={`px-1.5 py-0.5 rounded-sm font-mono text-[10px] font-bold leading-none ${
                   mode === 'maintenance'
                     ? 'bg-[#111722] text-[#eba030]'
                     : 'bg-[#ef4444] text-white'
@@ -681,7 +776,7 @@ const MachineSheetBody: React.FC<{
                   >
                     {captured && !isRunning && (
                       <span
-                        className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#4ab2d4]"
+                        className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-xs bg-[#4ab2d4]"
                         aria-hidden="true"
                       />
                     )}
@@ -791,7 +886,7 @@ const MachineSheetBody: React.FC<{
                         {currentFinding.details.map((line, i) => (
                           <li key={i} className="flex items-start gap-2">
                             <span
-                              className="mt-1.5 w-1 h-1 rounded-full bg-[#8d9cb0] shrink-0"
+                              className="mt-1.5 w-1 h-1 rounded-xs bg-[#8d9cb0] shrink-0"
                               aria-hidden="true"
                             />
                             <span>{line}</span>
@@ -828,33 +923,69 @@ const MachineSheetBody: React.FC<{
         {mode === 'maintenance' && (
           <div className="space-y-3" data-testid="maintenance-panel">
             {isStoppedForWork ? (
-              <div className="p-3 rounded-lg bg-[#241e14] border border-[#eba030]/45 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <WrenchIcon className="w-5 h-5 text-[#eba030] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#fde68a] truncate">
-                      {isInstalling
-                        ? `Instalando ${modelDef.shortName}`
-                        : activeCommItem
-                          ? `Comissionando: ${activeCommItem.name}`
-                          : formatMachineStatus(machine.status)}
-                    </div>
-                    <div className="text-[11px] text-[#c6d1df]">
-                      Estação parada · restante da fábrica operando
+              <div className="space-y-2">
+                <div className="p-3 rounded-lg bg-[#241e14] border border-[#eba030]/45 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <WrenchIcon className="w-5 h-5 text-[#eba030] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#fde68a] truncate">
+                        {isInstalling
+                          ? `Instalando ${modelDef.shortName}`
+                          : activeCommItem
+                            ? machine.commissioningStalled
+                              ? `Travado: ${activeCommItem.name}`
+                              : `Comissionando: ${activeCommItem.name}`
+                            : formatMachineStatus(machine.status)}
+                      </div>
+                      <div className="text-[11px] text-[#c6d1df]">
+                        {machine.commissioningStalled
+                          ? 'Operador travou na calibração — precisa de orientação ou cobrança'
+                          : 'Estação parada · restante da fábrica operando'}
+                      </div>
                     </div>
                   </div>
+                  <span className="font-mono tabular-nums text-base font-bold text-[#eba030] shrink-0">
+                    {Math.max(
+                      1,
+                      Math.ceil(
+                        isInstalling
+                          ? machine.installRemainingMin
+                          : machine.downtimeRemainingMin
+                      )
+                    )}
+                    m
+                  </span>
                 </div>
-                <span className="font-mono tabular-nums text-base font-bold text-[#eba030] shrink-0">
-                  {Math.max(
-                    1,
-                    Math.ceil(
-                      isInstalling
-                        ? machine.installRemainingMin
-                        : machine.downtimeRemainingMin
-                    )
-                  )}
-                  m
-                </span>
+
+                {machine.commissioningStalled && (
+                  <div
+                    data-testid="commissioning-stall-card"
+                    className="rounded-lg bg-[#271d14] border border-[#ef4444]/45 p-3 space-y-2"
+                  >
+                    <p className="text-xs leading-snug text-[#fde68a]">
+                      {machine.commissioningStallReason ??
+                        'O operador travou no ajuste e aguarda instrução.'}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        data-testid="guide-commissioning"
+                        onClick={() => onGuideCommissioning(machineId)}
+                        className="min-h-[44px] px-3 rounded-lg bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-xs font-bold cursor-pointer"
+                      >
+                        Orientar · 3m
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="follow-up-commissioning"
+                        onClick={() => onFollowUpCommissioning(machineId)}
+                        className="min-h-[44px] px-3 rounded-lg bg-[#3b3021] hover:bg-[#4e3f2b] border border-[#eba030]/45 text-[#fde68a] text-xs font-bold cursor-pointer"
+                      >
+                        Cobrar andamento
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-2">
@@ -1087,11 +1218,11 @@ const MachineSheetBody: React.FC<{
               </span>
             </div>
 
-            {/* Conforto (Operador) */}
+            {/* Conforto (Posto) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-[#f3f6fa]">Conforto do Posto (Operador)</span>
-                <span className="text-[11px] text-[#4ab2d4]">Fadiga e erro</span>
+                <span className="text-[11px] text-[#4ab2d4]">Acessórios da cabine</span>
               </div>
               {comfortUpgrades.map((upg) => {
                 const installed = machine.installedUpgrades.includes(upg.id);
@@ -1140,8 +1271,8 @@ const MachineSheetBody: React.FC<{
             {/* Performance (Máquina) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-[#f3f6fa]">Performance da Máquina</span>
-                <span className="text-[11px] text-[#eba030]">Ritmo, vida útil e qualidade</span>
+                <span className="font-bold text-[#f3f6fa]">Componentes da Máquina</span>
+                <span className="text-[11px] text-[#eba030]">Conjunto mecânico</span>
               </div>
               {performanceUpgrades.map((upg) => {
                 const installed = machine.installedUpgrades.includes(upg.id);
@@ -1303,108 +1434,100 @@ const AuxMachineSheetBody: React.FC<{
   );
 };
 
-/* ---------- 2. OPERADOR DA LINHA ---------- */
-const WorkerSheetBody: React.FC<{
-  workerId: WorkerId;
-  machineId: MachineId;
+/* ---------- 2. TELA DEDICADA DO FUNCIONÁRIO (SEM BARRAS DE NECESSIDADE NEM % DE BÔNUS) ---------- */
+const MACHINE_ASSIGN_OPTIONS: Array<{ id: MachineId; code: string; label: string }> = [
+  { id: 'press', code: 'P-01', label: 'Prensa P-01' },
+  { id: 'assembly', code: 'M-02', label: 'Montagem M-02' },
+  { id: 'packaging', code: 'E-03', label: 'Embalagem E-03' },
+];
+
+const EmployeeSheetBody: React.FC<{
+  employeeId: string;
   snapshot: SimulationSnapshot;
-  onCallWorkerBack: (workerId: WorkerId) => void;
-  onTalk: () => void;
-  onInspectMachine: () => void;
+  onCallEmployeeBack: (employeeId: string) => void;
+  onAskSupervisorCallEmployeeBack: (employeeId: string) => void;
+  onGrantEmployeeBreak: (employeeId: string) => void;
+  onGrantEmployeeDayOff: (employeeId: string) => void;
+  onPressureEmployee: (employeeId: string) => void;
+  onGrantEmployeeRaise: (employeeId: string) => void;
+  onAssignEmployeeMachine: (employeeId: string, machineId: MachineId | null) => void;
+  onChangeEmployeeRole: (employeeId: string, newRole: EmployeeRole) => void;
+  onWarnEmployee: (employeeId: string) => void;
+  onDismissEmployee: (employeeId: string, cause: 'without_cause' | 'just_cause') => void;
+  onStartTraining: (employeeId: string, courseId: TrainingCourseId) => void;
+  onTalkToEmployee: (employeeId: string) => void;
+  onInspectMachine: (machineId: MachineId) => void;
+  onOpenHR: () => void;
   onClose: () => void;
 }> = ({
-  workerId,
-  machineId,
+  employeeId,
   snapshot,
-  onCallWorkerBack,
-  onTalk,
+  onCallEmployeeBack,
+  onAskSupervisorCallEmployeeBack,
+  onGrantEmployeeBreak,
+  onGrantEmployeeDayOff,
+  onPressureEmployee,
+  onGrantEmployeeRaise,
+  onAssignEmployeeMachine,
+  onChangeEmployeeRole,
+  onWarnEmployee,
+  onDismissEmployee,
+  onStartTraining,
+  onTalkToEmployee,
   onInspectMachine,
+  onOpenHR,
   onClose,
 }) => {
-  const worker = snapshot.workers[workerId];
-  const machine = snapshot.machines[machineId];
-  const emp = snapshot.management.employees.find(
-    (e) =>
-      e.active &&
-      e.shift === snapshot.management.activeShift &&
-      e.linkedWorkerId === workerId
+  const [selectedCourse, setSelectedCourse] = useState<TrainingCourseId>('machine_operation');
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  const emp = snapshot.management.employees.find((e) => e.id === employeeId);
+  if (!emp) return null;
+
+  const absNow = snapshot.management.totalElapsedMin + snapshot.elapsedMin;
+  const linkedWorker = emp.linkedWorkerId ? snapshot.workers[emp.linkedWorkerId] : undefined;
+  const effectiveBehavior = emp.onDayOff
+    ? 'day_off'
+    : emp.refusingUntilMin > absNow
+      ? 'refusing'
+      : linkedWorker
+        ? linkedWorker.behavior
+        : (emp.breakBehavior ?? 'working');
+
+  const roleDef = STAFF_ROLE_DEFINITIONS.find((r) => r.role === emp.role);
+  const hiredRoleDef = STAFF_ROLE_DEFINITIONS.find((r) => r.role === (emp.hiredRole ?? emp.role));
+  const state = formatWorkerBehavior(effectiveBehavior);
+  const assignedMachine = emp.assignedMachineId ? snapshot.machines[emp.assignedMachineId] : null;
+  const activeTraining = snapshot.management.trainingAssignments.find(
+    (t) => t.employeeId === emp.id
   );
-  const state = formatWorkerBehavior(worker.behavior);
+  const recentWarnings = (emp.warnings ?? []).filter((t) => absNow - t <= 10080).length;
+  const severance = estimateSeverance(emp);
+
+  const dialogue =
+    emp.lastDialogue ||
+    linkedWorker?.lastDialogue ||
+    '"Tô por aqui acompanhando o setor, chefe. Qualquer ajuste só avisar."';
+  const liveBubble =
+    emp.activeBubble && absNow < emp.activeBubble.expiresAtMin ? emp.activeBubble.text : null;
+
+  const hasSupervisor =
+    snapshot.management.supervisorsOnDuty > 0 ||
+    snapshot.management.employees.some(
+      (e) =>
+        e.active &&
+        e.shift === snapshot.management.activeShift &&
+        e.role === 'supervisor' &&
+        !e.onDayOff &&
+        (e.breakBehavior ?? 'working') === 'working'
+    );
+
+  const historyList = [...(emp.history ?? [])].reverse();
 
   return (
     <>
       <SheetHeader
         icon={<UserHardhatIcon className="w-5 h-5 text-[#4ab2d4]" />}
-        title={emp?.name ?? worker.name}
-        statusText={`${machine.code} · ${state.label}`}
-        statusColor={state.tone}
-        elapsedMin={snapshot.elapsedMin}
-        onClose={onClose}
-      />
-
-      <div className="p-3.5 space-y-3">
-        <div className="grid grid-cols-3 gap-2">
-          <MiniStat label="Posto" value={machine.code} />
-          <MiniStat label="Turno" value={`${emp?.shift ?? snapshot.management.activeShift}`} />
-          <MiniStat
-            label="Habilidade"
-            value={`${Math.round(emp?.skill ?? worker.competence * 100)}%`}
-            tone="text-[#42ba84]"
-          />
-        </div>
-
-        <div className="flex gap-2">
-          {state.isBreak ? (
-            <button
-              type="button"
-              onClick={() => onCallWorkerBack(workerId)}
-              className="flex-1 min-h-[48px] px-4 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <BellIcon className="w-4 h-4" />
-              <span>Chamar ao posto</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onTalk}
-              className="flex-1 min-h-[48px] px-4 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <ChatWorkerIcon className="w-4 h-4" />
-              <span>Conversar · 6m</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onInspectMachine}
-            className="min-h-[48px] px-4 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <CogIcon className="w-4 h-4" />
-            <span>{machine.code}</span>
-          </button>
-        </div>
-      </div>
-    </>
-  );
-};
-
-/* ---------- 3. FUNCIONÁRIO (EQUIPE ADICIONAL) ---------- */
-const EmployeeSheetBody: React.FC<{
-  employeeId: string;
-  snapshot: SimulationSnapshot;
-  onCallEmployeeBack: (employeeId: string) => void;
-  onOpenHR: () => void;
-  onClose: () => void;
-}> = ({ employeeId, snapshot, onCallEmployeeBack, onOpenHR, onClose }) => {
-  const emp = snapshot.management.employees.find((e) => e.id === employeeId);
-  if (!emp) return null;
-  const roleDef = STAFF_ROLE_DEFINITIONS.find((r) => r.role === emp.role);
-  const state = formatWorkerBehavior(emp.breakBehavior);
-
-  return (
-    <>
-      <SheetHeader
-        icon={<UserHardhatIcon className="w-5 h-5 text-[#c6a7ed]" />}
         title={emp.name}
         statusText={`${roleDef?.name ?? emp.role} · ${state.label}`}
         statusColor={state.tone}
@@ -1412,31 +1535,392 @@ const EmployeeSheetBody: React.FC<{
         onClose={onClose}
       />
 
-      <div className="p-3.5 space-y-3">
-        <div className="grid grid-cols-3 gap-2">
-          <MiniStat label="Turno" value={`${emp.shift}`} />
-          <MiniStat label="Habilidade" value={`${Math.round(emp.skill)}%`} tone="text-[#42ba84]" />
-          <MiniStat label="Conhec." value={`${Math.round(emp.knowledge)}%`} tone="text-[#4ab2d4]" />
+      <div className="flex-1 overflow-y-auto industrial-scroll p-3.5 space-y-3" data-testid="employee-screen">
+        {/* 1. IDENTIDADE, FUNÇÃO E HISTÓRICO OBSERVÁVEL (ZERO BARRAS, ZERO %, ZERO TRAÇOS OCULTOS) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
+            <div className="text-[10px] text-[#8d9cb0]">Contratado</div>
+            <div className="text-xs font-semibold text-[#e6edf5] truncate mt-0.5">
+              {hiredRoleDef?.name ?? emp.role}
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
+            <div className="text-[10px] text-[#8d9cb0]">Função atual</div>
+            <div className="text-xs font-semibold text-[#4ab2d4] truncate mt-0.5">
+              {roleDef?.name ?? emp.role} · Nv.{emp.promotionLevel + 1}
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
+            <div className="text-[10px] text-[#8d9cb0]">Experiência</div>
+            <div className="text-xs font-semibold text-[#70d4a6] truncate mt-0.5">
+              {emp.experienceYears.toFixed(1)} anos
+            </div>
+            <div className="text-[10px] font-mono text-[#8d9cb0]">
+              {emp.certifications.length} curso(s)
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2.5 py-1.5 min-w-0">
+            <div className="text-[10px] text-[#8d9cb0]">Escala · Conduta</div>
+            <div className="text-xs font-mono font-semibold text-[#f3f6fa] mt-0.5">
+              T{emp.shift} · Adv {recentWarnings}/3
+            </div>
+            <div className="text-[10px] text-[#e7b45e] truncate">
+              {emp.onDayOff ? 'De folga hoje' : money(emp.salaryPerShift) + '/T'}
+            </div>
+          </div>
         </div>
 
-        <div className="flex gap-2">
-          {state.isBreak && (
+        {/* 2. COMPORTAMENTO OBSERVADO E CONVERSA */}
+        <div
+          data-testid="employee-dialogue-box"
+          className="rounded-lg bg-[#17202e] border border-[#94a3b8]/18 p-3 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className={`text-xs font-bold ${state.tone}`}>
+              {getEmployeeBehaviorLabel(effectiveBehavior, emp.onDayOff)}
+            </span>
+            <span className="font-mono text-[10px] text-[#8d9cb0]">
+              {assignedMachine ? `Posto ${assignedMachine.code}` : 'Sem posto fixo'}
+            </span>
+          </div>
+
+          {liveBubble && (
+            <div className="rounded-md bg-[#221d14] border border-[#eba030]/40 px-2.5 py-1.5 text-[11px] text-[#fde68a]">
+              Comentou agora: “{liveBubble}”
+            </div>
+          )}
+
+          <p className="rounded-md bg-[#111824] px-2.5 py-2 text-xs leading-relaxed text-[#eef3f8] italic">
+            {dialogue}
+          </p>
+
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => onCallEmployeeBack(emp.id)}
-              className="flex-1 min-h-[48px] px-4 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+              data-testid="talk-employee-btn"
+              onClick={() => onTalkToEmployee(emp.id)}
+              className="min-h-[46px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <BellIcon className="w-4 h-4" />
-              <span>Chamar ao posto</span>
+              <ChatWorkerIcon className="w-4 h-4 shrink-0" />
+              <span>Conversar · 2m</span>
             </button>
+
+            {assignedMachine ? (
+              <button
+                type="button"
+                data-testid="employee-open-machine-btn"
+                onClick={() => onInspectMachine(assignedMachine.id)}
+                className="min-h-[46px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <CogIcon className="w-4 h-4 shrink-0" />
+                <span>Ver {assignedMachine.code}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenHR}
+                className="min-h-[46px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold cursor-pointer"
+              >
+                Painel de equipe
+              </button>
+            )}
+          </div>
+        </div>
+
+        {emp.pendingRequest && (
+          <div className="rounded-lg bg-[#272015] border border-[#eba030]/45 px-3 py-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#fde68a]">
+              {emp.pendingRequest === 'raise'
+                ? 'Pedindo reajuste salarial'
+                : 'Pedindo folga para descansar'}
+            </span>
+            {emp.pendingRequest === 'raise' && (
+              <button
+                type="button"
+                data-testid="grant-raise-btn"
+                onClick={() => onGrantEmployeeRaise(emp.id)}
+                className="min-h-[40px] px-3 rounded-lg bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-xs font-bold cursor-pointer"
+              >
+                Conceder reajuste
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 3. DESIGNAÇÃO DE MÁQUINA E MUDANÇA DE FUNÇÃO */}
+        <div
+          data-testid="employee-assignment-panel"
+          className="rounded-lg bg-[#161f2d] border border-[#94a3b8]/16 p-3 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#f3f6fa]">Posto e máquina</span>
+            <span className="text-[11px] font-mono text-[#4ab2d4]">
+              {assignedMachine ? assignedMachine.name : 'Sem máquina designada'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {MACHINE_ASSIGN_OPTIONS.map((opt) => {
+              const selected = emp.assignedMachineId === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`assign-machine-${opt.id}`}
+                  onClick={() => onAssignEmployeeMachine(emp.id, opt.id)}
+                  className={`min-h-[44px] px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                    selected
+                      ? 'bg-[#2a3f59] border-[#4ab2d4] text-[#f8fafc]'
+                      : 'bg-[#121924] border-[#94a3b8]/18 text-[#b6c4d5] hover:bg-[#1c2738]'
+                  }`}
+                >
+                  {opt.code}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              data-testid="assign-machine-none"
+              onClick={() => onAssignEmployeeMachine(emp.id, null)}
+              className={`min-h-[44px] px-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                emp.assignedMachineId === null
+                  ? 'bg-[#2f2b22] border-[#eba030] text-[#fde68a]'
+                  : 'bg-[#121924] border-[#94a3b8]/18 text-[#9aa8bb] hover:bg-[#1c2738]'
+              }`}
+            >
+              Sem posto
+            </button>
+          </div>
+
+          {emp.role !== 'operator' && emp.assignedMachineId !== null && (
+            <p className="text-[11px] text-[#e7b45e]">
+              Atuando em posto operacional diferente da função de contratação.
+            </p>
           )}
+
+          <div className="pt-1 border-t border-[#94a3b8]/12 space-y-1.5">
+            <label
+              htmlFor={`role-select-${emp.id}`}
+              className="block text-[11px] font-semibold text-[#9aa8bb]"
+            >
+              Alterar função na fábrica
+            </label>
+            <select
+              id={`role-select-${emp.id}`}
+              data-testid="employee-role-select"
+              value={emp.role}
+              onChange={(e) => onChangeEmployeeRole(emp.id, e.target.value as EmployeeRole)}
+              className="min-h-[44px] w-full rounded-lg border border-[#94a3b8]/22 bg-[#101722] px-3 text-xs text-[#f3f6fa]"
+            >
+              {STAFF_ROLE_DEFINITIONS.map((def) => {
+                const available = isRoleAvailableForSwitch(snapshot.management, def.role);
+                return (
+                  <option key={def.role} value={def.role} disabled={!available}>
+                    {def.name}
+                    {!available ? ' (requer setor)' : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        </div>
+
+        {/* 4. TREINAMENTOS E CERTIFICAÇÕES */}
+        <div
+          data-testid="employee-training-panel"
+          className="rounded-lg bg-[#161f2d] border border-[#94a3b8]/16 p-3 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#f3f6fa]">Formação e cursos</span>
+            <span className="text-[11px] text-[#70d4a6]">
+              {emp.certifications.length} certificação(ões)
+            </span>
+          </div>
+
+          {emp.certifications.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {emp.certifications.map((cert) => (
+                <span
+                  key={cert}
+                  className="px-2 py-0.5 rounded-sm bg-[#163127] border border-[#42ba84]/30 text-[11px] text-[#70d4a6]"
+                >
+                  {cert}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {activeTraining ? (
+            <div className="rounded-md bg-[#111824] p-2.5 space-y-1.5">
+              <div className="flex justify-between text-xs text-[#e6edf5]">
+                <span className="font-semibold">{activeTraining.courseName}</span>
+                <span className="font-mono text-[#eba030]">
+                  {Math.ceil(activeTraining.remainingMin)}m
+                </span>
+              </div>
+              <div className="h-1.5 rounded-xs bg-[#263445] overflow-hidden">
+                <div
+                  className="h-full bg-[#42ba84]"
+                  style={{
+                    width: `${Math.max(
+                      4,
+                      Math.min(100, (1 - activeTraining.remainingMin / activeTraining.durationMin) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row gap-1.5">
+              <select
+                value={selectedCourse}
+                onChange={(e) => setSelectedCourse(e.target.value as TrainingCourseId)}
+                className="min-h-[44px] min-w-0 w-full flex-1 rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-2.5 text-xs text-[#e6edf5]"
+              >
+                {TRAINING_COURSES.map((course) => (
+                  <option key={course.id} value={course.id}>
+                    {course.name} · {course.durationMin}m
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                data-testid="employee-train-btn"
+                disabled={
+                  emp.onDayOff ||
+                  snapshot.management.cash <
+                    (TRAINING_COURSES.find((c) => c.id === selectedCourse)?.cost ?? 0)
+                }
+                onClick={() => onStartTraining(emp.id, selectedCourse)}
+                className="min-h-[44px] px-3 rounded-lg bg-[#2d604d] hover:bg-[#37755d] disabled:opacity-35 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+              >
+                Matricular ·{' '}
+                {money(TRAINING_COURSES.find((c) => c.id === selectedCourse)?.cost ?? 0)}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 5. DECISÕES DE ROTINA E DISCIPLINA */}
+        {!emp.onDayOff && (
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              data-testid="grant-break-btn"
+              disabled={effectiveBehavior === 'resting'}
+              onClick={() => onGrantEmployeeBreak(emp.id)}
+              className="min-h-[44px] px-2 rounded-lg bg-[#162736] hover:bg-[#1e354a] disabled:opacity-35 border border-[#4ab2d4]/30 text-[#bde8f5] text-[11px] font-semibold cursor-pointer"
+            >
+              Permitir pausa
+            </button>
+            <button
+              type="button"
+              data-testid="grant-dayoff-btn"
+              onClick={() => onGrantEmployeeDayOff(emp.id)}
+              className="min-h-[44px] px-2 rounded-lg bg-[#1c2635] hover:bg-[#273549] border border-[#94a3b8]/20 text-[#dce5ef] text-[11px] font-semibold cursor-pointer"
+            >
+              Dar folga
+            </button>
+            <button
+              type="button"
+              data-testid="pressure-btn"
+              onClick={() => onPressureEmployee(emp.id)}
+              className="min-h-[44px] px-2 rounded-lg bg-[#35211b] hover:bg-[#492c23] border border-[#ef4444]/35 text-[#fca5a5] text-[11px] font-semibold cursor-pointer"
+            >
+              Pressionar
+            </button>
+          </div>
+        )}
+
+        {state.isBreak && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-testid="call-back-btn"
+              onClick={() => onCallEmployeeBack(emp.id)}
+              className="min-h-[44px] px-3 rounded-lg bg-[#3b3021] hover:bg-[#4c3e2b] border border-[#eba030]/40 text-[#fde68a] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <BellIcon className="w-4 h-4 shrink-0" />
+              <span>Chamar (com adv.)</span>
+            </button>
+
+            {state.canSupervisorCall && hasSupervisor && (
+              <button
+                type="button"
+                data-testid="supervisor-call-btn"
+                onClick={() => onAskSupervisorCallEmployeeBack(emp.id)}
+                className="min-h-[44px] px-3 rounded-lg bg-[#1c322b] hover:bg-[#254239] border border-[#42ba84]/40 text-[#a7f3d0] text-xs font-bold cursor-pointer"
+              >
+                Supervisor chamar
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-3 gap-1.5">
           <button
             type="button"
-            onClick={onOpenHR}
-            className="flex-1 min-h-[48px] px-4 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold cursor-pointer"
+            data-testid="employee-warn-btn"
+            onClick={() => onWarnEmployee(emp.id)}
+            className="min-h-[44px] px-2 rounded-lg bg-[#3e311f] hover:bg-[#4e3e27] text-[#f1cb82] text-[11px] font-semibold cursor-pointer"
           >
-            Gerir equipe
+            Advertir ({recentWarnings}/3)
           </button>
+          <button
+            type="button"
+            disabled={recentWarnings < 3}
+            onClick={() => onDismissEmployee(emp.id, 'just_cause')}
+            className="min-h-[44px] px-2 rounded-lg border border-[#a85f55]/45 text-[#f09a8d] text-[11px] font-semibold disabled:opacity-25 cursor-pointer"
+          >
+            Justa causa
+          </button>
+          <button
+            type="button"
+            onClick={() => onDismissEmployee(emp.id, 'without_cause')}
+            className="min-h-[44px] px-2 rounded-lg border border-[#a85f55]/45 hover:bg-[#4a2828] text-[#f09a8d] text-[11px] font-semibold cursor-pointer"
+          >
+            Demitir · {money(severance)}
+          </button>
+        </div>
+
+        {/* 6. HISTÓRICO INDIVIDUAL */}
+        <div className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/16 p-2.5 space-y-2">
+          <button
+            type="button"
+            data-testid="toggle-employee-history"
+            onClick={() => setHistoryOpen((v) => !v)}
+            className="w-full min-h-[38px] flex items-center justify-between text-xs font-semibold text-[#cbd5e1] cursor-pointer"
+          >
+            <span>Histórico do funcionário ({historyList.length})</span>
+            {historyOpen ? (
+              <ChevronUpIcon className="w-4 h-4" />
+            ) : (
+              <ChevronDownIcon className="w-4 h-4" />
+            )}
+          </button>
+
+          {historyOpen && (
+            <div
+              data-testid="employee-history-list"
+              className="space-y-1.5 max-h-44 overflow-y-auto industrial-scroll pt-1"
+            >
+              {historyList.length === 0 ? (
+                <p className="text-[11px] text-[#8d9cb0]">Sem registros recentes.</p>
+              ) : (
+                historyList.map((entry, i) => (
+                  <div
+                    key={`${entry.timeLabel}-${i}`}
+                    className="rounded-md bg-[#111722] border border-[#94a3b8]/12 px-2.5 py-1.5 flex items-baseline justify-between gap-2 text-[11px]"
+                  >
+                    <span className="text-[#e6edf5]">{entry.event}</span>
+                    <span className="font-mono text-[10px] text-[#4ab2d4] shrink-0">
+                      {entry.timeLabel}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       </div>
     </>
@@ -1880,8 +2364,18 @@ const HallSlotSheetBody: React.FC<{
                 def.footprintH
               )
             : false;
+          const techOk =
+            !def.requiresResearch || m.completedTechResearch.includes(def.requiresResearch);
+          const certOk =
+            !def.requiresCertification ||
+            m.employees.some(
+              (e) =>
+                e.active &&
+                !e.onDayOff &&
+                e.certifications.includes(def.requiresCertification!)
+            );
           const hasCash = m.cash >= def.cost;
-          const disabled = !hall || !fitsHere || !hasCash;
+          const disabled = !hall || !fitsHere || !techOk || !certOk || !hasCash;
 
           return (
             <div
@@ -1899,8 +2393,11 @@ const HallSlotSheetBody: React.FC<{
                 </div>
                 <div className="mt-0.5 flex flex-wrap gap-x-2 font-mono tabular-nums text-[10px] text-[#9fb0c3]">
                   <span className="text-[#70d4a6]">{def.cycleDurationMin.toFixed(1)}m/un.</span>
-                  <span>{Math.round(def.qualityRate * 100)}% ok</span>
+                  <span>{money(def.powerCostPerShift)}/T</span>
                   <span>{def.installMinutes}m</span>
+                  {def.paintFinishValueBonus ? (
+                    <span className="text-[#f472b6]">+{money(def.paintFinishValueBonus)}/un.</span>
+                  ) : null}
                 </div>
               </div>
 
@@ -1917,7 +2414,13 @@ const HallSlotSheetBody: React.FC<{
                 }
                 className="shrink-0 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer whitespace-nowrap"
               >
-                {!fitsHere ? 'Não cabe' : money(def.cost)}
+                {!techOk
+                  ? 'Req. P&D'
+                  : !certOk
+                    ? 'Req. Curso'
+                    : !fitsHere
+                      ? 'Não cabe'
+                      : money(def.cost)}
               </button>
             </div>
           );

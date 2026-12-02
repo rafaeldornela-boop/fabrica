@@ -147,8 +147,20 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
               <div><div className="text-[10px] text-[#8fa0b4]">Contratos concluídos</div><div className="mt-1 text-sm font-mono font-bold text-[#eaf0f7]">{report.managementSummary.completedContracts}</div></div>
               <div><div className="text-[10px] text-[#8fa0b4]">Contratos perdidos</div><div className="mt-1 text-sm font-mono font-bold text-[#f28a7e]">{report.managementSummary.failedContracts}</div></div>
             </div>
-            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-[#94a3b8]/12 pt-3 text-[10px] text-[#9aaabe]"><span>Dia {report.managementSummary.companyDay}</span><span>Habilidade média {report.managementSummary.averageSkill}%</span><span>Conhecimento médio {report.managementSummary.averageKnowledge}%</span><span>Pesquisa {report.managementSummary.researchPoints} pts</span><span>Horas extras: R$ {report.managementSummary.overtimeCost.toLocaleString('pt-BR')}</span><span>Bônus: R$ {report.managementSummary.bonuses.toLocaleString('pt-BR')}</span><span>Treinamentos: R$ {report.managementSummary.trainingCost.toLocaleString('pt-BR')}</span><span>Defeitos barrados: {report.managementSummary.defectsCaught}</span><span>Admissões: {report.managementSummary.hires}</span><span>Saídas: {report.managementSummary.departures}</span></div>
-            <div className="mt-3 text-[11px] leading-relaxed text-[#9aaabe]">Estoque final: {report.managementSummary.rawMaterial} unidades de matéria-prima e {report.managementSummary.finishedGoods} caixas prontas. Moral: {report.managementSummary.workerMorale}% · fadiga: {report.managementSummary.workerFatigue}%.</div>
+            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-[#94a3b8]/12 pt-3 text-[10px] text-[#9aaabe]">
+              <span>Dia {report.managementSummary.companyDay}</span>
+              <span>Turnos: {report.managementSummary.shiftCount}</span>
+              <span>Horas extras: R$ {report.managementSummary.overtimeCost.toLocaleString('pt-BR')}</span>
+              <span>Bônus: R$ {report.managementSummary.bonuses.toLocaleString('pt-BR')}</span>
+              <span>Treinamentos: R$ {report.managementSummary.trainingCost.toLocaleString('pt-BR')}</span>
+              <span>Defeitos barrados: {report.managementSummary.defectsCaught}</span>
+              <span>Admissões: {report.managementSummary.hires}</span>
+              <span>Saídas: {report.managementSummary.departures}</span>
+            </div>
+            <div className="mt-3 text-[11px] leading-relaxed text-[#9aaabe]">
+              Estoque final: {Math.round(report.managementSummary.rawMaterial)} unidades de matéria-prima e{' '}
+              {report.managementSummary.finishedGoods} caixas prontas registradas no pátio.
+            </div>
             {report.managementSummary.facilities.length > 0 && <div className="mt-2 text-[11px] text-[#c2d0de]">Instalações concluídas: {report.managementSummary.facilities.join(' · ')}.</div>}
             <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-[#94a3b8]/12 pt-3">
               <div><div className="text-[10px] text-[#8fa0b4]">Funcionários</div><div className="mt-1 text-sm font-mono font-bold text-[#eaf0f7]">{report.managementSummary.employees}</div></div>

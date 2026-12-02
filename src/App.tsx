@@ -12,6 +12,7 @@ import { SimulationEngine } from './engine/simulation';
 import {
   AuxMachineType,
   EmployeeRole,
+  EquipmentTechId,
   FacilityType,
   GamePhase,
   InterventionType,
@@ -75,6 +76,13 @@ export default function App() {
       onFindingComplete: () => {
         industrialAudio.playFindingReady();
         setSnapshot(engine.getSnapshot());
+      },
+      onSpontaneousFault: (_machineId, kind) => {
+        industrialAudio.playMachineFaultCue(kind);
+        setSnapshot(engine.getSnapshot());
+      },
+      onAuxPaintCycle: () => {
+        industrialAudio.playPaintSprayCue();
       },
       onShiftFinished: () => {
         industrialAudio.playShiftBell();
@@ -202,6 +210,123 @@ export default function App() {
   const handleCallEmployeeBack = useCallback(
     (employeeId: string) => {
       engine.callEmployeeBack(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleAskSupervisorCallWorkerBack = useCallback(
+    (workerId: WorkerId) => {
+      industrialAudio.playSelect();
+      engine.askSupervisorToCallWorkerBack(workerId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleAskSupervisorCallEmployeeBack = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playSelect();
+      engine.askSupervisorToCallEmployeeBack(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleGrantWorkerBreak = useCallback(
+    (workerId: WorkerId) => {
+      industrialAudio.playSelect();
+      engine.grantWorkerBreak(workerId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleGrantEmployeeBreak = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playSelect();
+      engine.grantEmployeeBreak(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleGrantWorkerDayOff = useCallback(
+    (workerId: WorkerId) => {
+      industrialAudio.playIntervention();
+      engine.grantWorkerDayOff(workerId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleGrantEmployeeDayOff = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playIntervention();
+      engine.grantEmployeeDayOff(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handlePressureWorker = useCallback(
+    (workerId: WorkerId) => {
+      industrialAudio.playSelect();
+      engine.pressureWorker(workerId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handlePressureEmployee = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playSelect();
+      engine.pressureEmployee(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleGrantEmployeeRaise = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playIntervention();
+      engine.grantEmployeeRaise(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleAssignEmployeeMachine = useCallback(
+    (employeeId: string, machineId: MachineId | null) => {
+      industrialAudio.playSelect();
+      engine.assignEmployeeToMachine(employeeId, machineId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleChangeEmployeeRole = useCallback(
+    (employeeId: string, newRole: EmployeeRole) => {
+      industrialAudio.playSelect();
+      engine.changeEmployeeRole(employeeId, newRole);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleTalkToWorker = useCallback(
+    (workerId: WorkerId) => {
+      industrialAudio.playDialogueCue();
+      engine.talkToWorker(workerId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleTalkToEmployee = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playDialogueCue();
+      engine.talkToEmployee(employeeId);
       setSnapshot(engine.getSnapshot());
     },
     [engine]
@@ -421,6 +546,15 @@ export default function App() {
     [engine]
   );
 
+  const handleStartEquipmentTechResearch = useCallback(
+    (techId: EquipmentTechId) => {
+      industrialAudio.playSelect();
+      engine.startEquipmentTechResearch(techId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
   const handleUpgradeMachine = useCallback(
     (machineId: MachineId, modelId: MachineModelId) => {
       industrialAudio.playIntervention();
@@ -434,6 +568,24 @@ export default function App() {
     (machineId: MachineId, itemId: string) => {
       industrialAudio.playIntervention();
       engine.startCommissioningItem(machineId, itemId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleGuideCommissioning = useCallback(
+    (machineId: MachineId) => {
+      industrialAudio.playDialogueCue();
+      engine.guideCommissioning(machineId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleFollowUpCommissioning = useCallback(
+    (machineId: MachineId) => {
+      industrialAudio.playSelect();
+      engine.followUpCommissioning(machineId);
       setSnapshot(engine.getSnapshot());
     },
     [engine]
@@ -621,7 +773,7 @@ export default function App() {
                   R$ {Math.round(snapshot.management.cash / 1000)}k
                 </span>
                 {managementAttentionCount > 0 && (
-                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#ef4444] text-white font-mono text-[10px] font-bold flex items-center justify-center">
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#ef4444] text-white font-mono text-[10px] font-bold flex items-center justify-center">
                     {managementAttentionCount}
                   </span>
                 )}
@@ -639,9 +791,27 @@ export default function App() {
               onCancelInvestigation={handleCancelInvestigation}
               onApplyIntervention={handleApplyIntervention}
               onStartCommissioningItem={handleStartCommissioningItem}
+              onGuideCommissioning={handleGuideCommissioning}
+              onFollowUpCommissioning={handleFollowUpCommissioning}
               onBuyMachineUpgrade={handleBuyMachineUpgrade}
               onCallWorkerBack={handleCallWorkerBack}
               onCallEmployeeBack={handleCallEmployeeBack}
+              onAskSupervisorCallWorkerBack={handleAskSupervisorCallWorkerBack}
+              onAskSupervisorCallEmployeeBack={handleAskSupervisorCallEmployeeBack}
+              onGrantWorkerBreak={handleGrantWorkerBreak}
+              onGrantEmployeeBreak={handleGrantEmployeeBreak}
+              onGrantWorkerDayOff={handleGrantWorkerDayOff}
+              onGrantEmployeeDayOff={handleGrantEmployeeDayOff}
+              onPressureWorker={handlePressureWorker}
+              onPressureEmployee={handlePressureEmployee}
+              onGrantEmployeeRaise={handleGrantEmployeeRaise}
+              onAssignEmployeeMachine={handleAssignEmployeeMachine}
+              onChangeEmployeeRole={handleChangeEmployeeRole}
+              onWarnEmployee={handleWarnEmployee}
+              onDismissEmployee={handleDismissEmployee}
+              onStartTraining={handleStartTraining}
+              onTalkToWorker={handleTalkToWorker}
+              onTalkToEmployee={handleTalkToEmployee}
               onDispatchVehicle={handleDispatchVehicle}
               onResolveFacilityIssue={handleResolveFacilityIssue}
               onBuyAuxMachine={handleBuyAuxMachine}
@@ -683,6 +853,18 @@ export default function App() {
               onAuthorizeOvertime={handleAuthorizeOvertime}
               onStartResearch={handleStartResearch}
               onStartProductResearch={handleStartProductResearch}
+              onStartEquipmentTechResearch={handleStartEquipmentTechResearch}
+              onTalkToEmployee={handleTalkToEmployee}
+              onGrantEmployeeBreak={handleGrantEmployeeBreak}
+              onGrantEmployeeDayOff={handleGrantEmployeeDayOff}
+              onPressureEmployee={handlePressureEmployee}
+              onGrantEmployeeRaise={handleGrantEmployeeRaise}
+              onAssignEmployeeMachine={handleAssignEmployeeMachine}
+              onChangeEmployeeRole={handleChangeEmployeeRole}
+              onInspectEmployee={(employeeId) => {
+                setManagementOpen(false);
+                setSelectedEntity({ kind: 'employee', employeeId });
+              }}
               onUpgradeMachine={handleUpgradeMachine}
               onBuyAuxMachine={handleBuyAuxMachine}
               onMaintainAuxMachine={handleMaintainAuxMachine}

@@ -9,6 +9,13 @@ import {
   getHallOccupancyStats,
   getOperationalHalls,
 } from './factoryLayout';
+import {
+  MACHINE_MODEL_CATALOG,
+  MACHINE_UPGRADE_CATALOG,
+  OPERATIONAL_RESEARCH_PROJECTS,
+} from './equipmentCatalog';
+import { FACILITY_DEFINITIONS, TRAINING_COURSES } from './factoryManagement';
+import { generateSpontaneousBubble } from './workers';
 
 function advanceGameMinutes(engine: SimulationEngine, targetMinutes: number): void {
   engine.setSpeed(1);
@@ -459,11 +466,15 @@ test('comfort upgrades reduce operator fatigue breaks and operator-induced defec
     'comfort upgrades should keep effective operator fatigue below break threshold'
   );
 
-  // Keep both running long enough to accumulate operator defects under fatigue
-  baseline.management.workerFatigue = 40;
-  comforted.management.workerFatigue = 40;
-  advanceGameMinutes(baseline, 180);
-  advanceGameMinutes(comforted, 180);
+  // Keep both running long enough under elevated fatigue/discomfort to accumulate operator defects
+  baseline.management.workerFatigue = 46;
+  comforted.management.workerFatigue = 46;
+  baseline.workers.marcos.condition.sleep = 64;
+  comforted.workers.marcos.condition.sleep = 64;
+  baseline.workers.marcos.condition.discomfort = 72;
+  comforted.workers.marcos.condition.discomfort = 72;
+  advanceGameMinutes(baseline, 290);
+  advanceGameMinutes(comforted, 290);
   assert.ok(
     comforted.machines.press.defectsGenerated < baseline.machines.press.defectsGenerated,
     `comfort upgrades should reduce operator errors (comforted=${comforted.machines.press.defectsGenerated}, baseline=${baseline.machines.press.defectsGenerated})`
@@ -532,5 +543,378 @@ test('actualUnitsPerHour reflects real production over rolling window including 
   );
 });
 
+test('living employees react to dialogue (advancing time), breaks, pressure, raises, day off, and skill effectiveness', () => {
+  const engine = new SimulationEngine();
+  const startClock = engine.clock.elapsedMin;
 
+  // Conversar gasta 2m de simulação real e atualiza lastDialogue pela personalidade
+  const quote = engine.talkToWorker('marcos');
+  assert.ok(quote && quote.length > 10);
+  assert.ok(engine.clock.elapsedMin >= startClock + 1.9, 'talking to worker must advance real simulation time');
+  assert.equal(engine.workers.marcos.lastDialogue, quote);
+
+  // Permitir pausa coloca o operador em descanso remunerado por 10m sem advertência
+  const warningsBefore = engine.management.employees.find((e) => e.linkedWorkerId === 'tiago')!.warnings.length;
+  assert.equal(engine.grantWorkerBreak('tiago'), true);
+  assert.equal(engine.workers.tiago.behavior, 'resting');
+  advanceGameMinutes(engine, 12);
+  assert.notEqual(engine.workers.tiago.behavior, 'resting');
+  assert.equal(
+    engine.management.employees.find((e) => e.linkedWorkerId === 'tiago')!.warnings.length,
+    warningsBefore
+  );
+
+  // Pressionar gera estresse e pedido de aumento/folga; conceder aumento limpa pedido e reduz estresse
+  const tiagoEmp = engine.management.employees.find((e) => e.linkedWorkerId === 'tiago')!;
+  const salaryBefore = tiagoEmp.salaryPerShift;
+  tiagoEmp.condition.stress = 58;
+  engine.workers.tiago.condition.stress = 58;
+  assert.equal(engine.pressureWorker('tiago'), true);
+  assert.ok(engine.workers.tiago.condition.stress >= 68);
+  assert.ok(tiagoEmp.pendingRequest === 'day_off' || tiagoEmp.pendingRequest === 'raise');
+  assert.equal(engine.grantEmployeeRaise(tiagoEmp.id), true);
+  assert.ok(tiagoEmp.salaryPerShift > salaryBefore);
+  assert.equal(tiagoEmp.pendingRequest, null);
+
+  // Dar folga tira operador do chão de fábrica e reduz operadores em serviço
+  const opsBefore = engine.management.operatorsOnDuty;
+  assert.equal(engine.grantWorkerDayOff('clara'), true);
+  assert.equal(engine.workers.clara.onDayOff, true);
+  assert.equal(engine.workers.clara.behavior, 'day_off');
+  advanceGameMinutes(engine, 1);
+  assert.ok(engine.management.operatorsOnDuty < opsBefore);
+});
+
+test('inexperienced operator stalls commissioning without mechanic and resumes when guided or pressured', () => {
+  const engine = new SimulationEngine();
+  const tiagoEmp = engine.management.employees.find((e) => e.linkedWorkerId === 'tiago')!;
+  const item = engine.machines.packaging.commissioningChecklist.find((c) => !c.done)!;
+  const skillBefore = tiagoEmp.skill;
+  assert.ok(skillBefore < 58, 'Tiago starts inexperienced (< 58 skill)');
+  assert.equal(engine.management.mechanicsOnDuty, 0);
+
+  assert.equal(engine.startCommissioningItem('packaging', item.id), true);
+  advanceGameMinutes(engine, item.durationMin * 0.55 + 0.5);
+  assert.equal(engine.machines.packaging.commissioningStalled, true);
+  assert.ok(engine.machines.packaging.commissioningStallReason);
+
+  // Orientar gasta 3m, sobe habilidade e destrava a execução
+  const t0 = engine.clock.elapsedMin;
+  assert.equal(engine.guideCommissioning('packaging'), true);
+  assert.ok(engine.clock.elapsedMin >= t0 + 2.9);
+  assert.equal(engine.machines.packaging.commissioningStalled, false);
+  assert.ok(tiagoEmp.skill > skillBefore);
+
+  advanceGameMinutes(engine, item.durationMin);
+  assert.equal(
+    engine.machines.packaging.commissioningChecklist.find((c) => c.id === item.id)?.done,
+    true
+  );
+
+  // Segundo item também pode travar e destravar via followUpCommissioning
+  const secondItem = engine.machines.packaging.commissioningChecklist.find((c) => !c.done)!;
+  tiagoEmp.skill = 50;
+  engine.workers.tiago.competence = 0.5;
+  assert.equal(engine.startCommissioningItem('packaging', secondItem.id), true);
+  advanceGameMinutes(engine, secondItem.durationMin * 0.55 + 0.5);
+  assert.equal(engine.machines.packaging.commissioningStalled, true);
+  const stressBefore = engine.workers.tiago.condition.stress;
+  assert.equal(engine.followUpCommissioning('packaging'), true);
+  assert.equal(engine.machines.packaging.commissioningStalled, false);
+  assert.ok(engine.workers.tiago.condition.stress > stressBefore);
+});
+
+test('normal wear remains moderate and spontaneous faults are uncovered by investigation and cleared by full maintenance', () => {
+  const engine = new SimulationEngine();
+  engine.incident.rootCauseFixed = true;
+  for (const item of engine.machines.assembly.commissioningChecklist) item.done = true;
+
+  const wearBefore = engine.machines.assembly.wear;
+  advanceGameMinutes(engine, 140);
+  const wearGain = engine.machines.assembly.wear - wearBefore;
+  assert.ok(wearGain < 8, `expected moderate normal wear gain (<8 over 140m), got ${wearGain.toFixed(2)}`);
+
+  // Injeta falha espontânea e verifica descoberta via investigação (Olhar e Medir)
+  engine.machines.assembly.spontaneousFault = {
+    kind: 'bearing_knock',
+    severity: 0.55,
+    occurredAtMin: engine.clock.elapsedMin,
+    discoveredByPlayer: false,
+  };
+  engine.startInvestigation('assembly', 'observe');
+  advanceGameMinutes(engine, 7);
+  const obsFinding = engine.getSnapshot().findings.assembly?.observe;
+  assert.ok(obsFinding?.details.some((d) => d.includes('Batida metálica')));
+  assert.equal(engine.machines.assembly.spontaneousFault?.discoveredByPlayer, true);
+
+  engine.startInvestigation('assembly', 'inspect');
+  advanceGameMinutes(engine, 9);
+  const insFinding = engine.getSnapshot().findings.assembly?.inspect;
+  assert.ok(insFinding?.details.some((d) => d.includes('Batida no mancal')));
+
+  // Manutenção completa elimina a falha espontânea
+  engine.applyIntervention('assembly', 'maintenance');
+  advanceGameMinutes(engine, 35);
+  assert.equal(engine.machines.assembly.spontaneousFault, null);
+});
+
+test('equipment tech R&D unlocks paint booths, Pintura industrial cert gates automated booth, and unlocks Tier 3 line', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 140000;
+  engine.management.rawMaterial = 300;
+  engine.management.expansionLevel = 2;
+
+  const advanceAcrossDays = (minutes: number) => {
+    let left = minutes;
+    while (left > 0) {
+      if (engine.clock.isFinished) engine.startNextDay();
+      const chunk = Math.min(left, 120);
+      advanceGameMinutes(engine, chunk);
+      left -= chunk;
+    }
+  };
+
+  // Bloqueios iniciais antes de P&D
+  assert.equal(engine.upgradeMachineModel('press', 'press_cnc'), false);
+  assert.equal(engine.buildFacility('production_hall'), true);
+  assert.equal(engine.buildFacility('research_office'), true);
+  assert.equal(engine.buildFacility('rd_lab'), true);
+  assert.equal(engine.buildFacility('training_center'), true);
+  advanceAcrossDays(200);
+
+  assert.equal(engine.buyAuxMachine('aux_paint_booth'), null);
+
+  // Pesquisa 1: Pintura Eletrostática (desbloqueia cabine 2x1)
+  assert.equal(engine.startEquipmentTechResearch('tech_electrostatic_painting'), true);
+  advanceAcrossDays(220);
+  assert.ok(engine.management.completedTechResearch.includes('tech_electrostatic_painting'));
+
+  const booth = engine.buyAuxMachine('aux_paint_booth');
+  assert.ok(booth !== null, 'aux_paint_booth should unlock after tech_electrostatic_painting');
+  assert.equal(booth!.footprintW, 2);
+  assert.equal(booth!.footprintH, 1);
+
+  // Pesquisa 2: Automação de Pintura & Linha Pro (requer rd_lab)
+  assert.equal(engine.startEquipmentTechResearch('tech_robotic_finishing'), true);
+  advanceAcrossDays(440);
+  assert.ok(engine.management.completedTechResearch.includes('tech_robotic_finishing'));
+
+  // Linha Nv. 3 desbloqueada no nível 2 com tech_robotic_finishing
+  assert.equal(engine.upgradeMachineModel('press', 'press_cnc'), true);
+  assert.equal(engine.machines.press.modelTier, 3);
+
+  // Cabine automatizada 2x2 exige certificação 'Pintura industrial'
+  assert.equal(engine.buyAuxMachine('aux_paint_auto'), null, 'aux_paint_auto must require Pintura industrial cert');
+  const marcosEmp = engine.management.employees.find((e) => e.linkedWorkerId === 'marcos')!;
+  assert.equal(engine.startTraining(marcosEmp.id, 'painting_finishing'), true);
+  advanceAcrossDays(130);
+  assert.ok(marcosEmp.certifications.includes('Pintura industrial'));
+
+  const autoBooth = engine.buyAuxMachine('aux_paint_auto');
+  assert.ok(autoBooth !== null, 'aux_paint_auto should unlock once certified + tech completed');
+  assert.equal(autoBooth!.footprintW, 2);
+  assert.equal(autoBooth!.footprintH, 2);
+
+  // Após concluir instalação, cabine de pintura processa e gera pintura no dia
+  engine.management.rawMaterial = 300;
+  engine.management.finishedGoods = 0;
+  advanceAcrossDays(70);
+  engine.startNextDay();
+  engine.management.rawMaterial = 300;
+  const paintBefore = engine.management.paintCoatedUnitsToday;
+  advanceGameMinutes(engine, 45);
+  assert.ok(engine.management.paintCoatedUnitsToday > paintBefore, 'paint booth should coat units during operation');
+});
+
+test('employees and machines are independent: reassigning operators updates machine custody, talk findings, and unstaffed throughput', () => {
+  const engine = new SimulationEngine();
+  engine.incident.rootCauseFixed = true;
+  for (const item of engine.machines.press.commissioningChecklist) item.done = true;
+
+  const marcos = engine.management.employees.find((e) => e.id === 'EMP-001')!;
+  const clara = engine.management.employees.find((e) => e.id === 'EMP-002')!;
+  assert.equal(marcos.assignedMachineId, 'press');
+  assert.equal(clara.assignedMachineId, 'assembly');
+  assert.equal(engine.machines.press.assignedEmployeeId, marcos.id);
+
+  // Move Marcos from press to assembly -> Clara becomes unassigned, press becomes unstaffed
+  assert.equal(engine.assignEmployeeToMachine(marcos.id, 'assembly'), true);
+  assert.equal(marcos.assignedMachineId, 'assembly');
+  assert.equal(clara.assignedMachineId, null);
+  assert.equal(engine.machines.assembly.assignedEmployeeId, marcos.id);
+  assert.equal(engine.machines.press.assignedEmployeeId, null);
+  assert.ok(marcos.history.some((h) => h.event.includes('Montagem M-02')));
+
+  // Unstaffed press continues operating at reduced pace compared to staffed press
+  const staffedEngine = new SimulationEngine();
+  staffedEngine.incident.rootCauseFixed = true;
+  for (const item of staffedEngine.machines.press.commissioningChecklist) item.done = true;
+
+  advanceGameMinutes(engine, 70);
+  advanceGameMinutes(staffedEngine, 70);
+  assert.ok(engine.machines.press.totalProcessed > 5, 'unstaffed press should still operate');
+  assert.ok(
+    engine.machines.press.totalProcessed < staffedEngine.machines.press.totalProcessed,
+    `unstaffed press (${engine.machines.press.totalProcessed}) should produce less than staffed (${staffedEngine.machines.press.totalProcessed})`
+  );
+
+  // Hiring an operator while press is vacant places them on press automatically, and they can also be reassigned freely
+  engine.management.cash = 30000;
+  const candidateId = engine.management.candidates[0].id;
+  assert.equal(engine.hireEmployee('operator', 1, candidateId), true);
+  const newOp = engine.management.employees.find((e) => e.active && e.id !== 'EMP-001' && e.id !== 'EMP-002' && e.id !== 'EMP-003' && e.role === 'operator')!;
+  assert.equal(newOp.assignedMachineId, 'press');
+  assert.equal(engine.assignEmployeeToMachine(newOp.id, 'packaging'), true);
+  assert.equal(newOp.assignedMachineId, 'packaging');
+  assert.equal(engine.assignEmployeeToMachine(newOp.id, 'press'), true);
+  assert.equal(engine.machines.press.assignedEmployeeId, newOp.id);
+
+  engine.startInvestigation('press', 'talk');
+  advanceGameMinutes(engine, 7);
+  const talkFinding = engine.getSnapshot().findings.press?.talk;
+  assert.ok(talkFinding !== undefined);
+  assert.ok(
+    talkFinding.title.includes(newOp.name),
+    `expected press talk finding title to reference ${newOp.name}, got: ${talkFinding.title}`
+  );
+});
+
+test('changing employee role updates current role, preserves hiredRole, clears station, and records history', () => {
+  const engine = new SimulationEngine();
+  const tiago = engine.management.employees.find((e) => e.id === 'EMP-003')!;
+  assert.equal(tiago.hiredRole, 'operator');
+  assert.equal(tiago.role, 'operator');
+  assert.equal(tiago.assignedMachineId, 'packaging');
+
+  assert.equal(engine.changeEmployeeRole(tiago.id, 'mechanic'), true);
+  assert.equal(tiago.role, 'mechanic');
+  assert.equal(tiago.hiredRole, 'operator');
+  assert.equal(tiago.assignedMachineId, null);
+  assert.equal(engine.machines.packaging.assignedEmployeeId, null);
+  assert.ok(tiago.history.some((h) => h.event.includes('Mecânico')));
+  assert.ok(engine.management.mechanicsOnDuty >= 1);
+});
+
+test('personality drives pressure reactions (explosive refuses work, ambitious accelerates, liar deflects)', () => {
+  const engine = new SimulationEngine();
+  const marcos = engine.management.employees.find((e) => e.id === 'EMP-001')!;
+  const clara = engine.management.employees.find((e) => e.id === 'EMP-002')!;
+  const tiago = engine.management.employees.find((e) => e.id === 'EMP-003')!;
+
+  // Explosive under stress refuses work temporarily
+  marcos.personality = 'explosive';
+  engine.workers.marcos.personality = 'explosive';
+  marcos.condition.stress = 60;
+  engine.workers.marcos.condition.stress = 60;
+  assert.equal(engine.pressureEmployee(marcos.id), true);
+  assert.equal(engine.workers.marcos.behavior, 'refusing');
+  assert.ok(marcos.refusingUntilMin > engine.clock.elapsedMin);
+  assert.ok(marcos.activeBubble && marcos.activeBubble.expiresAtMin > engine.clock.elapsedMin);
+
+  // Ambitious accepts pressure and pushes pace without refusing
+  clara.personality = 'ambitious';
+  engine.workers.clara.personality = 'ambitious';
+  assert.equal(engine.pressureEmployee(clara.id), true);
+  assert.notEqual(engine.workers.clara.behavior, 'refusing');
+  assert.ok(clara.pressuredUntilMin > engine.clock.elapsedMin);
+
+  // Liar deflects blame in dialogue
+  tiago.personality = 'liar';
+  engine.workers.tiago.personality = 'liar';
+  assert.equal(engine.pressureEmployee(tiago.id), true);
+  assert.ok(tiago.lastDialogue?.includes('lote anterior'));
+});
+
+test('spontaneous employee bubbles expire automatically and no percentage leaks exist in upgrade/research catalogs', () => {
+  const engine = new SimulationEngine();
+  const emp = engine.management.employees[0];
+  const bubble = generateSpontaneousBubble({
+    employee: emp,
+    allEmployees: engine.management.employees,
+    machines: engine.machines,
+    incident: engine.incident,
+    issues: engine.factoryIssues,
+    absNowMin: 40,
+  });
+  assert.ok(bubble !== null && bubble.text.length > 0);
+  assert.ok(bubble.expiresAtMin > 40 && bubble.expiresAtMin <= 60);
+
+  emp.activeBubble = bubble;
+  emp.nextBubbleAtMin = 999;
+  advanceGameMinutes(engine, 60);
+  assert.equal(emp.activeBubble, null, 'expired bubble should clear automatically');
+
+  for (const upg of MACHINE_UPGRADE_CATALOG) {
+    assert.equal(upg.name.includes('%'), false, `upgrade ${upg.id} name must not expose %`);
+    assert.equal(upg.effectSummary.includes('%'), false, `upgrade ${upg.id} effectSummary must not expose %`);
+    assert.equal(/(aumenta|reduz|eleva|diminui)/i.test(upg.effectSummary), false, `upgrade ${upg.id} must not expose bonus proxy phrasing`);
+  }
+  for (const proj of OPERATIONAL_RESEARCH_PROJECTS) {
+    assert.equal(proj.effectLabel.includes('%'), false, `research ${proj.id} must not expose %`);
+    assert.equal(proj.description.includes('%'), false, `research ${proj.id} desc must not expose %`);
+  }
+  for (const model of MACHINE_MODEL_CATALOG) {
+    assert.equal(model.description.includes('%'), false, `model ${model.id} desc must not expose %`);
+  }
+  for (const fac of FACILITY_DEFINITIONS) {
+    assert.equal(fac.description.includes('%'), false, `facility ${fac.type} desc must not expose %`);
+  }
+  for (const course of TRAINING_COURSES) {
+    assert.equal(course.description.includes('%'), false, `course ${course.id} desc must not expose %`);
+  }
+});
+
+test('commissioned normal wear remains low over 240m and spontaneous faults stay rare across a full 480m shift', () => {
+  const engine = new SimulationEngine();
+  engine.incident.rootCauseFixed = true;
+  for (const id of ['press', 'assembly', 'packaging'] as const) {
+    for (const item of engine.machines[id].commissioningChecklist) item.done = true;
+  }
+
+  let faultEvents = 0;
+  engine.callbacks.onSpontaneousFault = () => {
+    faultEvents += 1;
+  };
+
+  const pressWearStart = engine.machines.press.wear;
+  const asmWearStart = engine.machines.assembly.wear;
+  advanceGameMinutes(engine, 240);
+
+  const pressGain = engine.machines.press.wear - pressWearStart;
+  const asmGain = engine.machines.assembly.wear - asmWearStart;
+  assert.ok(pressGain < 3.5, `expected low press wear over 240m (<3.5), got ${pressGain.toFixed(2)}`);
+  assert.ok(asmGain < 3.5, `expected low assembly wear over 240m (<3.5), got ${asmGain.toFixed(2)}`);
+
+  advanceGameMinutes(engine, 240);
+  assert.ok(faultEvents <= 2, `expected spontaneous faults to remain rare (<=2 over 480m), got ${faultEvents}`);
+});
+
+test('spontaneous speech covers random everyday topics and exaggerations across personalities', () => {
+  const engine = new SimulationEngine();
+  const baseEmp = engine.management.employees[0];
+  const texts = new Set<string>();
+  let sawUnreliable = false;
+
+  const personalities = ['explosive', 'grumpy', 'talkative', 'gossip', 'liar', 'sycophant', 'meticulous', 'calm'] as const;
+  for (const personality of personalities) {
+    baseEmp.personality = personality;
+    for (let t = 10; t <= 120; t += 3) {
+      const b = generateSpontaneousBubble({
+        employee: baseEmp,
+        allEmployees: engine.management.employees,
+        machines: engine.machines,
+        incident: engine.incident,
+        issues: engine.factoryIssues,
+        absNowMin: t,
+      });
+      if (b) {
+        texts.add(b.text);
+        if (b.unreliable) sawUnreliable = true;
+      }
+    }
+  }
+
+  assert.ok(texts.size >= 14, `expected rich variety of spontaneous speech (>=14 unique), got ${texts.size}`);
+  assert.equal(sawUnreliable, true, 'expected some personalities to emit exaggerations, gossip, or lies');
+});
 

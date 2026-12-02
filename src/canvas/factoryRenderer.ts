@@ -13,12 +13,16 @@ import {
   getWingOriginX,
   isSlotOccupied,
 } from '../engine/factoryLayout';
+import { STATION_COORDS } from '../engine/workers';
 import {
+  EmployeeBubble,
+  EmployeeState,
   FacilityState,
   FacilityType,
   FactoryHall,
   InstalledAuxMachine,
   MachineId,
+  MachineState,
   ProductId,
   WorkerId,
   WorkerState,
@@ -320,44 +324,60 @@ export function renderFactoryDiorama(
     });
   }
 
+  const absNow = engine.management.totalElapsedMin + engine.clock.elapsedMin;
+
+  // Marcador de posto sem operador ativo nas estações principais
+  if (!uiState.isTitleScreen) {
+    (['press', 'assembly', 'packaging'] as MachineId[]).forEach((mId) => {
+      const hasOperatorOnPost = engine.management.employees.some(
+        (emp) =>
+          emp.active &&
+          !emp.onDayOff &&
+          emp.shift === engine.management.activeShift &&
+          emp.assignedMachineId === mId &&
+          emp.refusingUntilMin <= absNow &&
+          emp.breakBehavior !== 'training'
+      );
+      if (!hasOperatorOnPost) {
+        const spot = STATION_COORDS[mId];
+        drawables.push({
+          depth: spot.x + spot.y - 0.15,
+          draw: () => drawEmptyOperatorSpot(ctx, cam, spot.x, spot.y, uiState.realTimeSec),
+        });
+      }
+    });
+  }
+
   // Equipe administrativa, técnica e operadores extras circulando nos setores reais
   const additionalStaff = engine.management.employees.filter(
     (employee) =>
       employee.active &&
+      !employee.onDayOff &&
       employee.shift === engine.management.activeShift &&
       !employee.linkedWorkerId
   );
   additionalStaff.forEach((employee, staffIndex) => {
-    const placement = getStaffPlacement(
+    const fallbackPlacement = getStaffPlacement(
       employee.role,
       staffIndex,
       engine,
       operationalHalls,
       uiState.realTimeSec
     );
-    if (!placement) return;
-    const onBreak = ['coffee_break', 'chatting', 'bathroom'].includes(
-      employee.breakBehavior ?? 'working'
-    );
-    const breakSpot =
-      employee.breakBehavior === 'coffee_break'
-        ? { x: 4.1, y: 7.82 }
-        : employee.breakBehavior === 'chatting'
-          ? { x: 5.55, y: 7.35 }
-          : { x: 1.45, y: 7.82 };
-    const position = onBreak ? breakSpot : placement;
-    const isSouthExpansionStaff = position.x >= 11.8 && position.y >= 5.8;
+    const posX = employee.worldX ?? fallbackPlacement?.x;
+    const posY = employee.worldY ?? fallbackPlacement?.y;
+    if (posX === undefined || posY === undefined) return;
+    const isSouthExpansionStaff = posX >= 11.8 && posY >= 5.8;
     drawables.push({
-      depth: isSouthExpansionStaff
-        ? 100 + position.x + position.y + 0.3
-        : position.x + position.y + 0.3,
+      depth: isSouthExpansionStaff ? 100 + posX + posY + 0.3 : posX + posY + 0.3,
       draw: () => {
         const bounds = drawManagementEmployee(
           ctx,
           cam,
           employee,
-          position.x,
-          position.y,
+          posX,
+          posY,
+          absNow,
           uiState
         );
         pickTargets.push({ kind: 'employee', employeeId: employee.id, bounds });
@@ -365,39 +385,32 @@ export function renderFactoryDiorama(
     });
   });
 
-  // Operadores principais da linha (Marcos, Clara, Tiago)
+  // Funcionários com representação detalhada vinculada (podem mudar de máquina ou função)
   (['marcos', 'clara', 'tiago'] as WorkerId[]).forEach((wid) => {
     const assignedEmployee = engine.management.employees.find(
       (employee) =>
         employee.active &&
+        !employee.onDayOff &&
         employee.shift === engine.management.activeShift &&
         employee.linkedWorkerId === wid
     );
+    if (!assignedEmployee) return;
     const w = engine.workers[wid];
-    if (!assignedEmployee) {
-      if (!uiState.isTitleScreen) {
-        drawables.push({
-          depth: w.x + w.y - 0.1,
-          draw: () => drawEmptyOperatorSpot(ctx, cam, w.x, w.y, uiState.realTimeSec),
-        });
-      }
-      return;
-    }
     const displayWorker: WorkerState = {
       ...w,
       name: assignedEmployee.name,
       competence: assignedEmployee.skill / 100,
       initiative: assignedEmployee.initiative / 100,
       reliability: assignedEmployee.reliability / 100,
+      activeBubble: assignedEmployee.activeBubble ?? w.activeBubble,
     };
     drawables.push({
       depth: w.x + w.y,
       draw: () => {
-        const box = drawWorker(ctx, cam, displayWorker, engine, uiState);
+        const box = drawWorker(ctx, cam, displayWorker, assignedEmployee, absNow, engine, uiState);
         pickTargets.push({
-          kind: 'worker',
-          machineId: w.machineId,
-          workerId: wid,
+          kind: 'employee',
+          employeeId: assignedEmployee.id,
           bounds: box,
         });
       },
@@ -1595,6 +1608,8 @@ function drawAuxMachine(
   const isHovered = uiState.hoveredEntityKey === `aux_machine:${aux.id}`;
   const isRobotic = aux.type === 'aux_compact_line';
   const isAssembly = aux.type === 'aux_assembly_cell';
+  const isPaintBooth = aux.type === 'aux_paint_booth';
+  const isPaintAuto = aux.type === 'aux_paint_auto';
   const prodColors = getProductPalette(engine.management.currentProduct, false);
   const floorZ = 0.07;
 
@@ -1657,9 +1672,30 @@ function drawAuxMachine(
     const liftZ =
       floorZ + 0.3 + (1 - progress) * 0.62 + Math.sin(uiState.realTimeSec * 2.5) * 0.035;
     drawIsoBox(ctx, cam, bx + 0.18, by + 0.18, liftZ, bw - 0.36, bd - 0.36, 0.92, {
-      top: isRobotic ? '#7c3aed' : isAssembly ? '#0d9488' : '#0284c7',
-      right: isRobotic ? '#5b21b6' : isAssembly ? '#0f766e' : '#0369a1',
-      left: isRobotic ? '#4c1d95' : isAssembly ? '#115e59' : '#075985',
+      top:
+        isPaintBooth || isPaintAuto
+          ? '#ec4899'
+          : isRobotic
+            ? '#7c3aed'
+            : isAssembly
+              ? '#0d9488'
+              : '#0284c7',
+      right:
+        isPaintBooth || isPaintAuto
+          ? '#be185d'
+          : isRobotic
+            ? '#5b21b6'
+            : isAssembly
+              ? '#0f766e'
+              : '#0369a1',
+      left:
+        isPaintBooth || isPaintAuto
+          ? '#9d174d'
+          : isRobotic
+            ? '#4c1d95'
+            : isAssembly
+              ? '#115e59'
+              : '#075985',
     });
     // Faísca de solda durante a montagem
     if (Math.sin(uiState.realTimeSec * 12 + bx) > 0.62) {
@@ -1693,7 +1729,104 @@ function drawAuxMachine(
         ? '#f59e0b'
         : '#ef4444';
 
-  if (isRobotic) {
+  if (isPaintAuto) {
+    // 2×2: Célula de Pintura Robotizada (câmara eletrostática, exaustor, 2 braços de spray e tambores de tinta)
+    drawIsoBox(ctx, cam, bx, by, floorZ, bw, bd, 0.24, {
+      top: '#38465a',
+      right: '#273242',
+      left: '#1b2330',
+    });
+    // Tambores de tinta ciano e magenta na lateral esquerda
+    drawIsoCylinder(ctx, cam, bx + 0.28, by + 0.35, floorZ + 0.24, 0.17, 0.46, '#22d3ee', '#0e7490');
+    drawIsoCylinder(ctx, cam, bx + 0.28, by + 0.78, floorZ + 0.24, 0.17, 0.46, '#f472b6', '#be185d');
+    // Câmara traseira e teto filtrante
+    drawIsoBox(ctx, cam, bx + 0.55, by + 0.12, floorZ + 0.24, bw - 0.68, 0.24, 1.48, {
+      top: '#64748b',
+      right: '#475569',
+      left: '#334155',
+    });
+    drawIsoBox(ctx, cam, bx + 0.55, by + 0.12, floorZ + 1.72, bw - 0.68, bd - 0.26, 0.2, {
+      top: '#94a3b8',
+      right: '#64748b',
+      left: '#475569',
+    });
+    // Exaustor no teto
+    drawIsoCylinder(ctx, cam, bx + bw * 0.62, by + 0.55, floorZ + 1.92, 0.24, 0.26, '#e2e8f0', '#64748b');
+    // Mesa giratória de pintura
+    drawIsoCylinder(ctx, cam, bx + bw * 0.6, by + bd * 0.6, floorZ + 0.24, 0.54, 0.22, '#475569', '#1e293b');
+    // Peça recebendo acabamento
+    if (active) {
+      const coatDone = aux.cycleProgress > 0.55;
+      drawIsoBox(ctx, cam, bx + bw * 0.6 - 0.22, by + bd * 0.6 - 0.22, floorZ + 0.46, 0.44, 0.44, 0.24, {
+        top: coatDone ? '#f472b6' : prodColors.top,
+        right: coatDone ? '#db2777' : prodColors.right,
+        left: coatDone ? '#be185d' : prodColors.left,
+      });
+    }
+    // Braços duplos de pulverização eletrostática
+    const sweepA = active ? Math.sin(aux.cycleProgress * Math.PI * 2) * 0.38 : 0;
+    const armOriginL = worldToScreen(cam, bx + 0.85, by + 0.52, floorZ + 1.25);
+    const armTipL = worldToScreen(cam, bx + bw * 0.52 + sweepA * 0.45, by + bd * 0.56, floorZ + 0.86);
+    const armOriginR = worldToScreen(cam, bx + bw - 0.34, by + 0.52, floorZ + 1.25);
+    const armTipR = worldToScreen(cam, bx + bw * 0.68 - sweepA * 0.45, by + bd * 0.58, floorZ + 0.86);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = Math.max(3, 5 * cam.zoom);
+    ctx.beginPath();
+    ctx.moveTo(armOriginL.x, armOriginL.y);
+    ctx.lineTo(armTipL.x, armTipL.y);
+    ctx.stroke();
+    ctx.strokeStyle = '#f472b6';
+    ctx.beginPath();
+    ctx.moveTo(armOriginR.x, armOriginR.y);
+    ctx.lineTo(armTipR.x, armTipR.y);
+    ctx.stroke();
+    if (active && Math.sin(uiState.realTimeSec * 9) > -0.2) {
+      ctx.fillStyle = 'rgba(244, 114, 182, 0.35)';
+      ctx.beginPath();
+      ctx.arc(armTipL.x, armTipL.y, Math.max(5, 8 * cam.zoom), 0, Math.PI * 2);
+      ctx.arc(armTipR.x, armTipR.y, Math.max(5, 8 * cam.zoom), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    drawIsoCylinder(ctx, cam, bx + 0.72, by + bd - 0.25, floorZ + 1.92, 0.1, 0.18, lampColor, lampColor);
+  } else if (isPaintBooth) {
+    // 2×1: Cabine de Pintura Industrial (túnel ventilado, janela panorâmica, tambores e bico spray)
+    drawIsoBox(ctx, cam, bx, by, floorZ, bw, bd, 0.34, {
+      top: '#3e4e62',
+      right: '#2b394a',
+      left: '#1e2836',
+    });
+    // Tambores de tinta na lateral esquerda
+    drawIsoCylinder(ctx, cam, bx + 0.24, by + 0.28, floorZ + 0.34, 0.14, 0.38, '#38bdf8', '#0284c7');
+    drawIsoCylinder(ctx, cam, bx + 0.24, by + 0.64, floorZ + 0.34, 0.14, 0.38, '#f472b6', '#be185d');
+    // Cabine fechada com painel vítreo frontal
+    drawIsoBox(ctx, cam, bx + 0.45, by + 0.08, floorZ + 0.34, bw - 0.56, bd - 0.16, 1.12, {
+      top: '#e2e8f0',
+      right: '#94a3b8',
+      left: '#64748b',
+    });
+    drawIsoBox(ctx, cam, bx + 0.62, by + bd - 0.1, floorZ + 0.52, bw - 0.9, 0.06, 0.66, {
+      top: active ? '#fbcfe8' : '#93c5fd',
+      right: active ? '#f472b6' : '#3b82f6',
+      left: '#1e3a8a',
+    });
+    // Exaustor no teto da cabine
+    drawIsoCylinder(ctx, cam, bx + bw * 0.64, by + bd * 0.45, floorZ + 1.46, 0.2, 0.26, '#cbd5e1', '#64748b');
+    // Bico de pintura oscilando atrás do visor
+    if (active) {
+      const nozzleX = bx + 0.72 + (Math.sin(aux.cycleProgress * Math.PI * 2) * 0.5 + 0.5) * (bw - 1.15);
+      const np = worldToScreen(cam, nozzleX, by + bd - 0.12, floorZ + 0.9);
+      ctx.save();
+      ctx.fillStyle = '#f472b6';
+      ctx.beginPath();
+      ctx.arc(np.x, np.y, Math.max(3, 5 * cam.zoom), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    drawIsoCylinder(ctx, cam, bx + bw - 0.26, by + 0.26, floorZ + 1.46, 0.09, 0.18, lampColor, lampColor);
+  } else if (isRobotic) {
     // 2×2: Linha Modular Robotizada (grande célula com guarda-corpo, 2 mesas e braço articulado)
     drawIsoBox(ctx, cam, bx, by, floorZ, bw, bd, 0.24, {
       top: '#384759',
@@ -2073,19 +2206,76 @@ function getStaffPlacement(
   };
 }
 
+function getEmployeeAppearance(id: string): {
+  skin: { top: string; right: string; left: string };
+  pants: { top: string; right: string; left: string };
+} {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  const skins = [
+    { top: '#e7c19e', right: '#cf9f7a', left: '#b3835f' },
+    { top: '#d8a67d', right: '#b8835b', left: '#966642' },
+    { top: '#f0cfb2', right: '#d6ae8b', left: '#b88d68' },
+    { top: '#b87d56', right: '#97613e', left: '#784a2d' },
+    { top: '#8c5a3c', right: '#6e442b', left: '#52311e' },
+  ];
+  const pantsList = [
+    { top: '#3c4a5a', right: '#293746', left: '#1d2935' },
+    { top: '#364152', right: '#252f3d', left: '#1a222d' },
+    { top: '#475569', right: '#334155', left: '#1e293b' },
+    { top: '#3f493f', right: '#2d362d', left: '#1f261f' },
+  ];
+  return {
+    skin: skins[hash % skins.length],
+    pants: pantsList[(hash >>> 3) % pantsList.length],
+  };
+}
+
+function drawCoffeeCupProp(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  wz: number,
+  realTimeSec: number
+): void {
+  drawIsoCylinder(ctx, cam, wx, wy, wz, 0.045, 0.085, '#f8fafc', '#cbd5e1');
+  const steamPhase = (realTimeSec * 1.4) % 1;
+  const p = worldToScreen(cam, wx, wy, wz + 0.1 + steamPhase * 0.18);
+  ctx.save();
+  ctx.globalAlpha = (1 - steamPhase) * 0.55;
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = Math.max(1, 1.2 * cam.zoom);
+  ctx.beginPath();
+  ctx.arc(p.x + Math.sin(realTimeSec * 4) * 1.5, p.y, Math.max(1.8, 2.8 * cam.zoom), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawManagementEmployee(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
-  employee: { id: string; role: string; name: string; breakBehavior?: string },
+  employee: EmployeeState,
   x: number,
   y: number,
+  absNow: number,
   uiState: RenderContextState
 ): { minX: number; minY: number; maxX: number; maxY: number } {
   const timeSec = uiState.realTimeSec;
   const isSelected =
     uiState.selectedEntity?.kind === 'employee' &&
     uiState.selectedEntity.employeeId === employee.id;
-  const bob = Math.abs(Math.sin(timeSec * 3.1 + x * 2)) * 0.03;
+  const beh = employee.breakBehavior ?? 'working';
+  const isNapping = beh === 'napping';
+  const isSlacking = beh === 'slacking' || beh === 'loitering';
+  const isCoffee = beh === 'coffee_break' || beh === 'resting';
+  const isRefusing = beh === 'refusing' || employee.refusingUntilMin > absNow;
+  const isTraining = beh === 'training';
+  const walkCycle = employee.walkCycle ?? timeSec * 3.1 + x * 2;
+  const bob = isNapping ? 0 : Math.abs(Math.sin(walkCycle)) * 0.04;
+  const armSweep = beh === 'working' && !isRefusing ? Math.sin(timeSec * 3.6 + x) * 0.035 : 0;
+  const napNod = isNapping ? Math.sin(timeSec * 1.4) * 0.025 : 0;
+  const appearance = getEmployeeAppearance(employee.id);
   const palette: Record<string, { top: string; side: string; left: string; prop: string }> = {
     operator: { top: '#e2a24e', side: '#b9782f', left: '#875521', prop: '#e8c45b' },
     mechanic: { top: '#e19a45', side: '#a9682c', left: '#75451e', prop: '#cbd5e1' },
@@ -2105,59 +2295,129 @@ function drawManagementEmployee(
     drawSelectionRing(ctx, cam, x, y, 0.42);
   }
   drawShadowEllipse(ctx, cam, x, y, 0.31, 0.3, 0.2);
-  drawIsoBox(ctx, cam, x - 0.085, y - 0.07, 0, 0.17, 0.15, 0.3, {
-    top: '#3c4a5a',
-    right: '#293746',
-    left: '#1d2935',
-  });
-  drawIsoBox(ctx, cam, x - 0.12, y - 0.1, 0.3 + bob, 0.24, 0.2, 0.31, {
+  drawIsoBox(ctx, cam, x - 0.085, y - 0.07, 0, 0.17, 0.15, 0.3, appearance.pants);
+  drawIsoBox(ctx, cam, x - 0.12 + armSweep * 0.3, y - 0.1, 0.3 + bob, 0.24, 0.2, isNapping ? 0.26 : 0.31, {
     top: color.top,
     right: color.side,
     left: color.left,
   });
-  drawIsoBox(ctx, cam, x - 0.09, y - 0.08, 0.62 + bob, 0.18, 0.17, 0.18, {
-    top: '#e2bd9b',
-    right: '#bf9472',
-    left: '#9c7254',
-  });
-  if (['mechanic', 'quality', 'researcher', 'engineer'].includes(employee.role)) {
-    drawIsoBox(ctx, cam, x - 0.125, y - 0.105, 0.79 + bob, 0.25, 0.23, 0.075, {
-      top: '#e8c34f',
-      right: '#b48e2e',
-      left: '#86691d',
+  drawIsoBox(
+    ctx,
+    cam,
+    x - 0.09 + (isNapping ? 0.04 : 0),
+    y - 0.08 + (isNapping ? 0.03 : 0),
+    (isNapping ? 0.56 : 0.62) + bob + napNod,
+    0.18,
+    0.17,
+    0.18,
+    appearance.skin
+  );
+  if (['mechanic', 'quality', 'researcher', 'engineer', 'operator'].includes(employee.role)) {
+    drawIsoBox(
+      ctx,
+      cam,
+      x - 0.125 + (isNapping ? 0.04 : 0),
+      y - 0.105 + (isNapping ? 0.03 : 0),
+      (isNapping ? 0.73 : 0.79) + bob + napNod,
+      0.25,
+      0.23,
+      0.075,
+      {
+        top: employee.role === 'operator' ? '#f2c94c' : employee.role === 'quality' ? '#e2e8f0' : '#e8c34f',
+        right: employee.role === 'quality' ? '#94a3b8' : '#b48e2e',
+        left: employee.role === 'quality' ? '#64748b' : '#86691d',
+      }
+    );
+  }
+
+  if (isCoffee) {
+    drawCoffeeCupProp(ctx, cam, x + 0.14, y + 0.04, 0.46 + bob, timeSec);
+  } else if (isSlacking) {
+    drawIsoBox(ctx, cam, x + 0.13, y + 0.05, 0.5 + bob, 0.07, 0.1, 0.03, {
+      top: '#7dd3fc',
+      right: '#0284c7',
+      left: '#0f172a',
     });
-  } else {
+  } else if (isTraining) {
+    drawIsoBox(ctx, cam, x + 0.12, y + 0.03, 0.48 + bob, 0.14, 0.1, 0.04, {
+      top: '#a7f3d0',
+      right: '#34d399',
+      left: '#065f46',
+    });
+  } else if (employee.role === 'cleaner' && beh === 'working') {
+    const broomShift = Math.sin(timeSec * 4.2 + x) * 0.14;
+    drawIsoBox(ctx, cam, x + 0.13 + broomShift, y + 0.08, 0.02, 0.24, 0.09, 0.06, {
+      top: '#d9c49b',
+      right: '#a88f64',
+      left: '#7a6543',
+    });
+    drawIsoCylinder(ctx, cam, x + 0.18 + broomShift, y + 0.1, 0.08, 0.02, 0.48, '#cbd5e1', '#94a3b8');
+  } else if (employee.role === 'mechanic' && beh === 'working') {
+    drawIsoBox(ctx, cam, x + 0.12, y - 0.04, 0.46 + bob + armSweep, 0.18, 0.05, 0.05, {
+      top: '#cbd5e1',
+      right: '#94a3b8',
+      left: '#64748b',
+    });
+  } else if (!['mechanic', 'quality', 'researcher', 'engineer', 'operator'].includes(employee.role)) {
     drawIsoBox(ctx, cam, x + 0.08, y + 0.02, 0.44 + bob, 0.11, 0.08, 0.11, {
       top: color.prop,
       right: '#9aa6b3',
       left: '#667483',
     });
   }
+
   const breakLabel =
-    employee.breakBehavior === 'coffee_break'
+    beh === 'coffee_break'
       ? '☕'
-      : employee.breakBehavior === 'chatting'
-        ? '···'
-        : employee.breakBehavior === 'bathroom'
-          ? 'WC'
-          : '';
+      : beh === 'bathroom'
+        ? 'WC'
+        : beh === 'resting'
+          ? '~'
+          : isNapping
+            ? 'Zzz'
+            : beh === 'slacking'
+              ? '📱'
+              : isRefusing
+                ? '✕'
+                : isTraining
+                  ? '📘'
+                  : beh === 'complaining'
+                    ? '!'
+                    : '';
   if (breakLabel) {
-    const marker = worldToScreen(cam, x, y, 1.05 + bob);
+    const marker = worldToScreen(cam, x, y, 1.08 + bob);
     ctx.save();
     ctx.fillStyle = 'rgba(12,18,27,.94)';
-    ctx.strokeStyle = '#e7b45e';
+    ctx.strokeStyle =
+      beh === 'complaining' || isRefusing
+        ? '#ef4444'
+        : isTraining
+          ? '#42ba84'
+          : isNapping || beh === 'slacking'
+            ? '#a855f7'
+            : '#e7b45e';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.arc(marker.x, marker.y, Math.max(8, 10 * cam.zoom), 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#fff0c8';
+    ctx.fillStyle =
+      beh === 'complaining' || isRefusing
+        ? '#fca5a5'
+        : isTraining
+          ? '#a7f3d0'
+          : '#fff0c8';
     ctx.font = `700 ${Math.max(8, Math.round(9 * cam.zoom))}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(breakLabel, marker.x, marker.y + 0.5);
     ctx.restore();
   }
+
+  if (!uiState.isTitleScreen && employee.activeBubble && absNow < employee.activeBubble.expiresAtMin) {
+    drawSpeechBubble(ctx, cam, x, y, (breakLabel ? 1.38 : 1.15) + bob, employee.activeBubble, absNow);
+  }
+
   return computeWorldBounds(cam, x - 0.3, y - 0.3, x + 0.32, y + 0.32, 1.15);
 }
 
@@ -2228,7 +2488,11 @@ function drawPressMachine(
   const active = press.status === 'RUNNING';
   const tier = press.modelTier ?? 1;
 
-  const vibAmp = active && mis > 8 ? Math.min(0.062, (mis - 8) * 0.00072) : 0;
+  const faultJitter = press.spontaneousFault ? 0.028 : 0;
+  const vibAmp =
+    active && (mis > 8 || faultJitter > 0)
+      ? Math.min(0.068, Math.max(0, mis - 8) * 0.00072 + faultJitter)
+      : 0;
   const jitterX = vibAmp > 0 ? Math.sin(uiState.realTimeSec * 46) * vibAmp : 0;
   const jitterY =
     vibAmp > 0 ? Math.cos(uiState.realTimeSec * 39) * vibAmp * 0.72 : 0;
@@ -2375,6 +2639,9 @@ function drawPressMachine(
     left: '#202a38',
   });
 
+  drawMachineUpgradesOverlay(ctx, cam, press, 2.0, 2.0, 1.6, 1.6, 2.39, uiState.realTimeSec);
+  drawSpontaneousFaultOverlay(ctx, cam, press, 2.8, 2.8, 2.1, uiState.realTimeSec);
+
   // Instalação ou manutenção ativa (cones + luz de alerta giratória + faísca)
   if (press.installRemainingMin > 0) {
     drawInstallRigOverlay(ctx, cam, 2.8, 2.8, 2.9, press.installRemainingMin, uiState.realTimeSec);
@@ -2504,15 +2771,20 @@ function drawAssemblyMachine(
   const tier = asm.modelTier ?? 1;
   const jamShake =
     asm.jammedAnimTimer > 0 ? Math.sin(uiState.realTimeSec * 42) * 0.036 : 0;
+  const faultJitter =
+    asm.status === 'RUNNING' && (asm.spontaneousFault || asm.vibration > 3.5)
+      ? Math.sin(uiState.realTimeSec * 36) * 0.022
+      : 0;
+  const warmHeat = asm.temperature > 60;
 
   drawShadowEllipse(ctx, cam, 7.2, 2.8, 2.2, 1.9, 0.26);
 
-  drawIsoBox(ctx, cam, 6.2, 2.05, 0, 2.0, 1.5, 0.62, {
-    top: '#495a6e',
+  drawIsoBox(ctx, cam, 6.2 + faultJitter * 0.4, 2.05, 0, 2.0, 1.5, 0.62, {
+    top: warmHeat ? '#686a74' : '#495a6e',
     right: '#354456',
     left: '#232e3c',
   });
-  drawIsoBox(ctx, cam, 6.38, 2.2, 0.62, 1.64, 1.2, 0.12, {
+  drawIsoBox(ctx, cam, 6.38 + faultJitter * 0.5, 2.2, 0.62, 1.64, 1.2, 0.12, {
     top: '#8295ab',
     right: '#5d6f85',
     left: '#435366',
@@ -2644,6 +2916,9 @@ function drawAssemblyMachine(
     left: '#2d3948',
   });
 
+  drawMachineUpgradesOverlay(ctx, cam, asm, 6.2, 2.05, 2.0, 1.5, 2.07, uiState.realTimeSec);
+  drawSpontaneousFaultOverlay(ctx, cam, asm, 7.2, 2.8, 1.85, uiState.realTimeSec);
+
   if (asm.installRemainingMin > 0) {
     drawInstallRigOverlay(ctx, cam, 7.2, 2.8, 2.3, asm.installRemainingMin, uiState.realTimeSec);
     drawMaintenanceCone(ctx, cam, 8.38, 3.5);
@@ -2744,8 +3019,12 @@ function drawPackagingMachine(
   const pack = engine.machines.packaging;
   const tier = pack.modelTier ?? 1;
   const bearingWear = engine.factoryIssues.packagingBearingWear;
+  const faultShake =
+    pack.status === 'RUNNING' && pack.spontaneousFault
+      ? Math.sin(uiState.realTimeSec * 38) * 0.024
+      : 0;
   const bearingJitter =
-    bearingWear >= 28 ? Math.sin(uiState.realTimeSec * 34) * (bearingWear / 100) * 0.035 : 0;
+    (bearingWear >= 28 ? Math.sin(uiState.realTimeSec * 34) * (bearingWear / 100) * 0.035 : 0) + faultShake;
   drawShadowEllipse(ctx, cam, 7.85, 7.4, 2.25, 1.9, 0.26);
 
   drawIsoBox(ctx, cam, 6.8, 6.45, 0, 2.1, 1.7, 0.62, {
@@ -2755,8 +3034,9 @@ function drawPackagingMachine(
   });
 
   // Túnel selador (evolui de verde-esmeralda para aço inox + scanner óptico no Tier 3)
+  const warmPack = pack.temperature > 60;
   const tunnelTop =
-    bearingWear > 62
+    bearingWear > 62 || warmPack
       ? '#9e7644'
       : bearingWear > 34
         ? '#8d8654'
@@ -2834,6 +3114,9 @@ function drawPackagingMachine(
   ctx.beginPath();
   ctx.arc(lamp.x, lamp.y, Math.max(2, 2.8 * cam.zoom), 0, Math.PI * 2);
   ctx.fill();
+
+  drawMachineUpgradesOverlay(ctx, cam, pack, 6.8, 6.45, 2.1, 1.7, 1.54, uiState.realTimeSec);
+  drawSpontaneousFaultOverlay(ctx, cam, pack, 7.8, 7.3, 1.85, uiState.realTimeSec);
 
   if (pack.installRemainingMin > 0) {
     drawInstallRigOverlay(ctx, cam, 7.8, 7.3, 2.25, pack.installRemainingMin, uiState.realTimeSec);
@@ -3103,20 +3386,187 @@ function drawMaintenanceBeacon(
   ctx.restore();
 }
 
+function drawMachineUpgradesOverlay(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  machine: MachineState,
+  bx: number,
+  by: number,
+  bw: number,
+  bd: number,
+  topZ: number,
+  realTimeSec: number
+): void {
+  const upg = machine.installedUpgrades;
+  if (!upg || upg.length === 0) return;
+
+  // Conforto: Ar-condicionado no posto
+  if (upg.includes('comfort_ac')) {
+    drawIsoBox(ctx, cam, bx + 0.14, by + 0.14, topZ, 0.44, 0.34, 0.22, {
+      top: '#e2e8f0',
+      right: '#94a3b8',
+      left: '#64748b',
+    });
+    drawIsoBox(ctx, cam, bx + 0.19, by + 0.44, topZ + 0.04, 0.32, 0.05, 0.14, {
+      top: '#38bdf8',
+      right: '#0284c7',
+      left: '#0369a1',
+    });
+  }
+  // Conforto: Banco ergonômico / apoio lombar junto ao operador
+  if (upg.includes('comfort_seat') || upg.includes('comfort_lumbar')) {
+    drawIsoCylinder(ctx, cam, bx - 0.18, by + bd * 0.65, 0.02, 0.16, 0.34, '#38bdf8', '#1e293b');
+    if (upg.includes('comfort_lumbar')) {
+      drawIsoBox(ctx, cam, bx - 0.32, by + bd * 0.58, 0.34, 0.07, 0.2, 0.26, {
+        top: '#60a5fa',
+        right: '#2563eb',
+        left: '#1d4ed8',
+      });
+    }
+  }
+  // Conforto: Manopla ergonômica amarela
+  if (upg.includes('comfort_grip')) {
+    drawIsoBox(ctx, cam, bx + 0.08, by + bd - 0.04, 0.92, 0.22, 0.1, 0.08, {
+      top: '#facc15',
+      right: '#ca8a04',
+      left: '#a16207',
+    });
+  }
+  // Performance: Guias retificadas / correia cromada
+  if (upg.includes('perf_guides') || upg.includes('perf_belt')) {
+    drawIsoBox(ctx, cam, bx + bw - 0.14, by + 0.14, 0.66, 0.1, bd - 0.28, 0.12, {
+      top: '#f8fafc',
+      right: '#cbd5e1',
+      left: '#94a3b8',
+    });
+  }
+  // Performance: Lubrificação automática (tanque de óleo lateral)
+  if (upg.includes('perf_auto_lube')) {
+    drawIsoCylinder(ctx, cam, bx + bw + 0.04, by + 0.32, 0.18, 0.11, 0.42, '#f59e0b', '#b45309');
+  }
+  // Performance: Sensor óptico (farol ciano pulsante)
+  if (upg.includes('perf_optical_sensor')) {
+    const led = worldToScreen(cam, bx + bw * 0.5, by + bd, 1.28);
+    ctx.save();
+    ctx.fillStyle = Math.sin(realTimeSec * 6) > 0 ? '#22d3ee' : '#0ea5e9';
+    ctx.beginPath();
+    ctx.arc(led.x, led.y, Math.max(2.2, 3.2 * cam.zoom), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  // Performance: Amortecedor de base
+  if (upg.includes('perf_damper')) {
+    drawIsoBox(ctx, cam, bx - 0.04, by + bd - 0.16, 0.02, 0.18, 0.18, 0.12, {
+      top: '#475569',
+      right: '#334155',
+      left: '#1e293b',
+    });
+  }
+}
+
+function drawSpontaneousFaultOverlay(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  machine: MachineState,
+  wx: number,
+  wy: number,
+  wz: number,
+  realTimeSec: number
+): void {
+  const fault = machine.spontaneousFault;
+  if (!fault || machine.status !== 'RUNNING') return;
+  const pulse = (realTimeSec * 2.8) % 1;
+  const p = worldToScreen(cam, wx, wy, wz);
+  ctx.save();
+  ctx.globalAlpha = (1 - pulse) * 0.55;
+  ctx.strokeStyle = fault.kind === 'sensor_drift' ? '#38bdf8' : '#f59e0b';
+  ctx.lineWidth = Math.max(1.2, 1.8 * cam.zoom);
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, (6 + pulse * 14) * cam.zoom, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSpeechBubble(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  wz: number,
+  bubble: EmployeeBubble,
+  absNow: number
+): void {
+  const remaining = bubble.expiresAtMin - absNow;
+  if (remaining <= 0) return;
+  const pt = worldToScreen(cam, wx, wy, wz);
+  const raw = bubble.text.trim();
+  const display = raw.length > 34 ? `${raw.slice(0, 33)}…` : raw;
+  const alpha = remaining < 1.5 ? Math.max(0.15, remaining / 1.5) : 1;
+
+  const borderColor =
+    bubble.kind === 'complaint'
+      ? '#ef4444'
+      : bubble.kind === 'alert' || bubble.kind === 'request'
+        ? '#eba030'
+        : '#4ab2d4';
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const fontSize = Math.max(9, Math.round(10 * cam.zoom));
+  ctx.font = `600 ${fontSize}px sans-serif`;
+  const textW = ctx.measureText(display).width;
+  const padX = Math.max(6, 8 * cam.zoom);
+  const boxW = Math.min(220, textW + padX * 2);
+  const boxH = Math.max(18, 22 * cam.zoom);
+  const bx = pt.x - boxW * 0.5;
+  const by = pt.y - boxH - 5;
+
+  ctx.fillStyle = 'rgba(13, 20, 31, 0.94)';
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, boxW, boxH, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  // Ponteiro do balão
+  ctx.fillStyle = 'rgba(13, 20, 31, 0.94)';
+  ctx.beginPath();
+  ctx.moveTo(pt.x - 4, by + boxH - 0.5);
+  ctx.lineTo(pt.x + 4, by + boxH - 0.5);
+  ctx.lineTo(pt.x, by + boxH + 5);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#eef4fa';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(display, pt.x, by + boxH * 0.5 + 0.5, boxW - padX * 1.4);
+  ctx.restore();
+}
+
 function drawWorker(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
   w: WorkerState,
+  emp: EmployeeState,
+  absNow: number,
   engine: SimulationEngine,
   uiState: RenderContextState
 ): { minX: number; minY: number; maxX: number; maxY: number } {
-  const bob = Math.abs(Math.sin(w.walkCycle)) * 0.06;
+  const isNapping = w.behavior === 'napping';
+  const isSlacking = w.behavior === 'slacking' || w.behavior === 'loitering';
+  const isComplaining = w.behavior === 'complaining';
+  const isRefusing = w.behavior === 'refusing' || emp.refusingUntilMin > absNow;
+  const isTraining = w.behavior === 'training';
+  const bob = isNapping ? 0 : Math.abs(Math.sin(w.walkCycle)) * 0.06;
   const isRepairing = w.behavior === 'repairing';
   const workTilt = isRepairing ? Math.sin(uiState.realTimeSec * 7) * 0.04 : 0;
+  const napNod = isNapping ? Math.sin(uiState.realTimeSec * 1.4) * 0.025 : 0;
 
   const isSelected =
-    uiState.selectedEntity?.kind === 'worker' &&
-    uiState.selectedEntity.workerId === w.id;
+    (uiState.selectedEntity?.kind === 'employee' && uiState.selectedEntity.employeeId === emp.id) ||
+    (uiState.selectedEntity?.kind === 'worker' && uiState.selectedEntity.workerId === w.id);
   if (isSelected) {
     drawSelectionRing(ctx, cam, w.x, w.y, 0.46);
   }
@@ -3127,32 +3577,61 @@ function drawWorker(
     clara: { top: '#4eb3c9', right: '#358da1', left: '#266c7d' },
     tiago: { top: '#4cb584', right: '#348f65', left: '#246c4b' },
   };
-  const vest = vestColors[w.id];
+  const roleOverrideColors: Partial<Record<string, { top: string; right: string; left: string }>> = {
+    mechanic: { top: '#e19a45', right: '#a9682c', left: '#75451e' },
+    supervisor: { top: '#4b89aa', right: '#2f5e79', left: '#21475d' },
+    quality: { top: '#6ba98a', right: '#47785f', left: '#315341' },
+    cleaner: { top: '#6da58f', right: '#477661', left: '#315747' },
+  };
+  const vest = (emp.role !== 'operator' && roleOverrideColors[emp.role]) || vestColors[w.id];
+  const appearance = getEmployeeAppearance(emp.id);
+  const workMotion = w.behavior === 'working' && !isRefusing ? Math.sin(uiState.realTimeSec * 4 + w.x) * 0.025 : 0;
 
-  drawIsoBox(ctx, cam, w.x - 0.13, w.y - 0.1, 0, 0.26, 0.2, 0.34 + bob * 0.4, {
-    top: '#384659',
-    right: '#293545',
-    left: '#1e2734',
-  });
-  drawIsoBox(ctx, cam, w.x - 0.16 + workTilt, w.y - 0.13, 0.34 + bob, 0.32, 0.26, 0.4, vest);
-  drawIsoBox(ctx, cam, w.x - 0.12 + workTilt, w.y - 0.11, 0.74 + bob, 0.24, 0.22, 0.22, {
-    top: '#e7c19e',
-    right: '#cf9f7a',
-    left: '#b3835f',
-  });
-  drawIsoBox(ctx, cam, w.x - 0.14 + workTilt, w.y - 0.13, 0.94 + bob, 0.28, 0.26, 0.1, {
-    top: '#f2c94c',
-    right: '#d9ab2e',
-    left: '#b58a1c',
-  });
+  drawIsoBox(ctx, cam, w.x - 0.13, w.y - 0.1, 0, 0.26, 0.2, 0.34 + bob * 0.4, appearance.pants);
+  drawIsoBox(ctx, cam, w.x - 0.16 + workTilt + workMotion, w.y - 0.13, 0.34 + bob, 0.32, 0.26, isNapping ? 0.34 : 0.4, vest);
+  drawIsoBox(
+    ctx,
+    cam,
+    w.x - 0.12 + workTilt + (isNapping ? 0.05 : 0),
+    w.y - 0.11 + (isNapping ? 0.04 : 0),
+    (isNapping ? 0.64 : 0.74) + bob + napNod,
+    0.24,
+    0.22,
+    0.22,
+    appearance.skin
+  );
+  drawIsoBox(
+    ctx,
+    cam,
+    w.x - 0.14 + workTilt + (isNapping ? 0.05 : 0),
+    w.y - 0.13 + (isNapping ? 0.04 : 0),
+    (isNapping ? 0.84 : 0.94) + bob + napNod,
+    0.28,
+    0.26,
+    0.1,
+    {
+      top: emp.role === 'quality' ? '#e2e8f0' : '#f2c94c',
+      right: emp.role === 'quality' ? '#94a3b8' : '#d9ab2e',
+      left: emp.role === 'quality' ? '#64748b' : '#b58a1c',
+    }
+  );
 
-  if (w.behavior === 'checking_clipboard') {
+  if (w.behavior === 'coffee_break' || w.behavior === 'resting') {
+    drawCoffeeCupProp(ctx, cam, w.x + 0.16, w.y + 0.05, 0.56 + bob, uiState.realTimeSec);
+  } else if (w.behavior === 'checking_clipboard' || isTraining) {
     drawIsoBox(ctx, cam, w.x + 0.15, w.y + 0.05, 0.56 + bob, 0.16, 0.12, 0.05, {
-      top: '#e2e8f0',
-      right: '#94a3b8',
+      top: isTraining ? '#a7f3d0' : '#e2e8f0',
+      right: isTraining ? '#34d399' : '#94a3b8',
       left: '#64748b',
     });
-  } else if (w.behavior === 'checking_belt' && w.id === 'marcos' && engine.incident.stage >= 1) {
+  } else if (isSlacking) {
+    // Celular brilhando na mão enquanto enrola
+    drawIsoBox(ctx, cam, w.x + 0.16, w.y + 0.06, 0.56 + bob, 0.08, 0.12, 0.03, {
+      top: '#7dd3fc',
+      right: '#0284c7',
+      left: '#0f172a',
+    });
+  } else if (w.behavior === 'checking_belt' && w.machineId === 'press' && engine.incident.stage >= 1) {
     drawIsoBox(ctx, cam, w.x + 0.16, w.y - 0.08, 0.6 + bob, 0.18, 0.18, 0.04, {
       top: '#cbd5e1',
       right: '#a68067',
@@ -3166,25 +3645,46 @@ function drawWorker(
     });
   }
 
+  const activeMachineId = emp.assignedMachineId ?? w.machineId;
+  const machineStalled = emp.assignedMachineId ? engine.machines[activeMachineId]?.commissioningStalled : false;
   const breakLabel =
     w.behavior === 'coffee_break'
       ? '☕'
-      : w.behavior === 'chatting'
-        ? '···'
-        : w.behavior === 'bathroom'
-          ? 'WC'
-          : '';
+      : w.behavior === 'bathroom'
+        ? 'WC'
+        : w.behavior === 'resting'
+          ? '~'
+          : isNapping
+            ? 'Zzz'
+            : w.behavior === 'slacking'
+              ? '📱'
+              : isRefusing
+                ? '✕'
+                : isTraining
+                  ? '📘'
+                  : isComplaining
+                    ? '!'
+                    : machineStalled
+                      ? '?'
+                      : '';
   if (breakLabel) {
     const marker = worldToScreen(cam, w.x, w.y, 1.36 + bob);
     ctx.save();
     ctx.fillStyle = 'rgba(12, 18, 27, 0.94)';
-    ctx.strokeStyle = '#e7b45e';
+    ctx.strokeStyle =
+      isComplaining || isRefusing
+        ? '#ef4444'
+        : isTraining
+          ? '#42ba84'
+          : isNapping || w.behavior === 'slacking'
+            ? '#a855f7'
+            : '#e7b45e';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.arc(marker.x, marker.y, Math.max(8, 10 * cam.zoom), 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#fff0c8';
+    ctx.fillStyle = isComplaining || isRefusing ? '#fca5a5' : isTraining ? '#a7f3d0' : '#fff0c8';
     ctx.font = `700 ${Math.max(8, Math.round(9 * cam.zoom))}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -3192,25 +3692,9 @@ function drawWorker(
     ctx.restore();
   }
 
-  if (!uiState.isTitleScreen && w.concernLevel > 0.42 && w.behavior !== 'repairing') {
-    const bubble = worldToScreen(cam, w.x, w.y, 1.32 + bob);
-    const pulse = 0.78 + Math.sin(uiState.realTimeSec * 3.2) * 0.22;
-    ctx.save();
-    ctx.globalAlpha = pulse * 0.85;
-    ctx.fillStyle = 'rgba(20, 26, 36, 0.9)';
-    ctx.strokeStyle = 'rgba(235, 160, 48, 0.7)';
-    ctx.lineWidth = 1.2;
-    const r = Math.max(7, 9 * cam.zoom);
-    ctx.beginPath();
-    ctx.arc(bubble.x, bubble.y, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#f5c26b';
-    ctx.font = `700 ${Math.max(9, Math.round(11 * cam.zoom))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('···', bubble.x, bubble.y);
-    ctx.restore();
+  const activeBubble = emp.activeBubble ?? w.activeBubble;
+  if (!uiState.isTitleScreen && activeBubble && absNow < activeBubble.expiresAtMin) {
+    drawSpeechBubble(ctx, cam, w.x, w.y, (breakLabel ? 1.65 : 1.38) + bob, activeBubble, absNow);
   }
 
   return computeWorldBounds(cam, w.x - 0.35, w.y - 0.35, w.x + 0.35, w.y + 0.35, 1.25);
@@ -3246,6 +3730,15 @@ function drawVisualPulses(
       ctx.globalAlpha = (1 - t) * (p.intense ? 0.42 : 0.24);
       ctx.fillStyle = p.intense ? '#cbd5e1' : '#94a3b8';
       const radius = (5 + t * 14) * cam.zoom;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (p.kind === 'paint_mist') {
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * 0.48;
+      ctx.fillStyle = i % 2 === 0 ? '#f472b6' : '#38bdf8';
+      const radius = (4 + t * 16) * cam.zoom;
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
       ctx.fill();
@@ -3401,19 +3894,26 @@ function drawMachineLabels(
     const isStopped = m.status === 'NO_MATERIAL' || isNoTape;
     const isStarvedOrBlocked = m.status === 'STARVED' || m.status === 'BLOCKED';
 
+    const isStalled = m.commissioningStalled;
+    const hasSpontaneous = Boolean(m.spontaneousFault);
+
     const label = isInstalling
       ? `${m.code} · ${Math.ceil(m.installRemainingMin)}m`
       : isDowntime
         ? `${m.code} · ${Math.ceil(m.downtimeRemainingMin)}m`
         : isStopped
           ? `${m.code} · !`
-          : m.code;
+          : isStalled
+            ? `${m.code} · ?`
+            : hasSpontaneous
+              ? `${m.code} · ~`
+              : m.code;
 
     const statusDotColor = isStopped
       ? '#ef4444'
       : isInstalling
         ? '#38bdf8'
-        : isDowntime || isStarvedOrBlocked
+        : isDowntime || isStarvedOrBlocked || isStalled || hasSpontaneous
           ? '#eba030'
           : '#42ba84';
 
@@ -3424,9 +3924,17 @@ function drawMachineLabels(
       p.y,
       label,
       statusDotColor,
-      isSelected ? '#f8fafc' : isHovered ? '#cbd5e1' : isStopped ? '#ef4444' : isDowntime ? '#eba030' : s.accent,
+      isSelected
+        ? '#f8fafc'
+        : isHovered
+          ? '#cbd5e1'
+          : isStopped
+            ? '#ef4444'
+            : isDowntime || isStalled || hasSpontaneous
+              ? '#eba030'
+              : s.accent,
       isSelected,
-      isStopped ? '#fca5a5' : isDowntime ? '#fbbf24' : '#e6edf5'
+      isStopped ? '#fca5a5' : isDowntime || isStalled ? '#fbbf24' : '#e6edf5'
     );
   }
 

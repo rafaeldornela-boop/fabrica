@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { formatShiftTime } from '../engine/formatters';
 import {
   AUX_MACHINE_CATALOG,
+  EQUIPMENT_TECH_PROJECTS,
   getAuxMachineDefinition,
   getMachineModel,
   getModelsForMachine,
@@ -29,6 +30,7 @@ import {
 import {
   AuxMachineType,
   EmployeeRole,
+  EquipmentTechId,
   FacilityType,
   InterviewTopic,
   LogisticsStopId,
@@ -43,6 +45,9 @@ import {
   ResearchProjectId,
   TrainingCourseId,
 } from '../engine/types';
+import {
+  getEmployeeBehaviorLabel,
+} from '../engine/workers';
 import { ManagementTabId } from './ContextualSheet';
 import {
   AlertTriangleIcon,
@@ -94,6 +99,15 @@ interface ManagementPanelProps {
   onAuthorizeOvertime: () => void;
   onStartResearch: (project: ResearchProjectId) => void;
   onStartProductResearch: (project: ProductResearchId) => void;
+  onStartEquipmentTechResearch: (techId: EquipmentTechId) => void;
+  onTalkToEmployee: (employeeId: string) => void;
+  onGrantEmployeeBreak: (employeeId: string) => void;
+  onGrantEmployeeDayOff: (employeeId: string) => void;
+  onPressureEmployee: (employeeId: string) => void;
+  onGrantEmployeeRaise: (employeeId: string) => void;
+  onAssignEmployeeMachine: (employeeId: string, machineId: MachineId | null) => void;
+  onChangeEmployeeRole: (employeeId: string, newRole: EmployeeRole) => void;
+  onInspectEmployee: (employeeId: string) => void;
   onUpgradeMachine: (machineId: MachineId, modelId: MachineModelId) => void;
   onBuyAuxMachine: (
     type: AuxMachineType,
@@ -140,6 +154,15 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
   onAuthorizeOvertime,
   onStartResearch,
   onStartProductResearch,
+  onStartEquipmentTechResearch,
+  onTalkToEmployee,
+  onGrantEmployeeBreak,
+  onGrantEmployeeDayOff,
+  onPressureEmployee,
+  onGrantEmployeeRaise,
+  onAssignEmployeeMachine,
+  onChangeEmployeeRole,
+  onInspectEmployee,
   onUpgradeMachine,
   onBuyAuxMachine,
   onMaintainAuxMachine,
@@ -275,20 +298,20 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
               <h2 className="font-[family-name:var(--font-display)] text-lg sm:text-xl font-bold tracking-wide text-[#f3f6fa] leading-none">
                 Gestão · Dia {management.companyDay}
               </h2>
-              <div className="mt-1 flex items-center gap-3 text-[11px] font-mono tabular-nums">
-                <span className="text-[#f3f6fa] font-bold">
+              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums">
+                <span className="text-[#f3f6fa] font-bold whitespace-nowrap">
                   R$ {moneyShort(management.cash)}
                 </span>
-                <span className="flex items-center gap-1 text-[#b7c5d5]">
+                <span className="flex items-center gap-1 text-[#b7c5d5] whitespace-nowrap">
                   <LayersIcon className="w-3.5 h-3.5 text-[#8d9cb0]" />
                   {Math.round(management.rawMaterial)}/{rawCapacity}
                 </span>
-                <span className="flex items-center gap-1 text-[#70d4a6]">
+                <span className="flex items-center gap-1 text-[#70d4a6] whitespace-nowrap">
                   <PackageIcon className="w-3.5 h-3.5" />
                   {management.finishedGoods}
                 </span>
-                <span className="text-[#eba030] font-semibold">
-                  {Math.round(management.productivityMultiplier * 100)}%
+                <span className="text-[#eba030] font-semibold whitespace-nowrap">
+                  T{management.activeShift}/{management.shiftCount} · {management.operatorsOnDuty}/3 op.
                 </span>
               </div>
             </div>
@@ -335,7 +358,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                 </span>
                 {cat.badge !== undefined && (
                   <span
-                    className={`absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[9px] font-bold flex items-center justify-center ${
+                    className={`absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-sm font-mono text-[9px] font-bold flex items-center justify-center ${
                       cat.badgeAlert
                         ? 'bg-[#ef4444] text-white'
                         : active
@@ -356,14 +379,26 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
           {tab === 'structure' && (
             <>
               <section className="grid grid-cols-4 gap-1.5">
-                <Metric label="Moral" value={`${Math.round(management.workerMorale)}%`} tone="text-[#70d4a6]" />
-                <Metric label="Fadiga" value={`${Math.round(management.workerFatigue)}%`} tone="text-[#e7b45e]" />
                 <Metric
-                  label="Admin"
-                  value={`${Math.round(management.adminBacklog)}%`}
-                  tone={management.adminBacklog > 60 ? 'text-[#f59a7a]' : 'text-[#d7e2ee]'}
+                  label="Galpões"
+                  value={`${operationalHalls.length}/${Math.max(1, allHalls.length)}`}
+                  tone="text-[#4ab2d4]"
                 />
-                <Metric label="Reput." value={`${Math.round(management.reputation)}`} tone="text-[#d7e2ee]" />
+                <Metric
+                  label="Setores"
+                  value={`${management.facilities.filter((f) => f.constructionRemainingMin <= 0).length}`}
+                  tone="text-[#70d4a6]"
+                />
+                <Metric
+                  label="Equipe"
+                  value={`${management.employees.filter((e) => e.active).length}`}
+                  tone="text-[#e7b45e]"
+                />
+                <Metric
+                  label="Contratos"
+                  value={`${management.contracts.filter((c) => c.status === 'active').length}`}
+                  tone="text-[#d7e2ee]"
+                />
               </section>
 
               <section className="rounded-lg border border-[#94a3b8]/16 bg-[#182231] p-3">
@@ -432,7 +467,12 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                             ? `Obra · ${Math.ceil(facility.constructionRemainingMin)}m`
                             : facility.repairRemainingMin > 0
                               ? `Reparo · ${Math.ceil(facility.repairRemainingMin)}m`
-                              : facility.issue || `${Math.round(facility.condition)}%`}
+                              : facility.issue ||
+                                (facility.condition >= 80
+                                  ? 'Em ordem'
+                                  : facility.condition >= 55
+                                    ? 'Uso normal'
+                                    : 'Desgastada')}
                         </div>
                       </div>
                       {facility.issue && facility.repairRemainingMin <= 0 && (
@@ -497,9 +537,6 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               {facility.description}
                             </p>
                           </div>
-                          <span className="font-mono tabular-nums text-[11px] font-bold text-[#e7b45e] whitespace-nowrap">
-                            +{Math.round(facility.productivityBonus * 100)}%
-                          </span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono tabular-nums text-[11px] text-[#8092a8]">
@@ -735,6 +772,15 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                           p.role === 'hr'
                       );
 
+                    const stationLabel =
+                      employee.assignedMachineId === 'press'
+                        ? 'P-01'
+                        : employee.assignedMachineId === 'assembly'
+                          ? 'M-02'
+                          : employee.assignedMachineId === 'packaging'
+                            ? 'E-03'
+                            : 'Sem posto';
+
                     return (
                       <article
                         key={employee.id}
@@ -742,24 +788,110 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#e6edf5] truncate">
-                              {employee.name}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-bold text-[#e6edf5] truncate">
+                                {employee.name}
+                              </span>
+                              {employee.role === 'operator' && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#1a2938] font-mono text-[10px] font-bold text-[#4ab2d4] shrink-0">
+                                  {stationLabel}
+                                </span>
+                              )}
+                              {employee.onDayOff && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#272015] text-[10px] font-semibold text-[#eba030] shrink-0">
+                                  Folga
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-[#9aabbe]">
                               {role?.name} · T{employee.shift} · Nv.{employee.promotionLevel + 1}
+                              {employee.hiredRole && employee.hiredRole !== employee.role
+                                ? ` (contr. ${STAFF_ROLE_DEFINITIONS.find((r) => r.role === employee.hiredRole)?.name ?? employee.hiredRole})`
+                                : ''}
+                              {employee.certifications.length > 0
+                                ? ` · ${employee.certifications.join(', ')}`
+                                : ''}
+                            </div>
+                            <div className="text-[10px] text-[#8294a9]">
+                              {getEmployeeBehaviorLabel(employee.breakBehavior, employee.onDayOff)}
                             </div>
                           </div>
-                          <div className="text-right font-mono tabular-nums">
+                          <div className="text-right font-mono tabular-nums shrink-0">
                             <div className="text-xs font-bold text-[#e7b45e]">
                               {money(employee.salaryPerShift)}
                             </div>
                             <div className="text-[10px] text-[#8294a9]">
-                              Hab {Math.round(employee.skill)}% · Adv {recentWarnings}/3
+                              {employee.experienceYears.toFixed(1)}a exp. · Adv {recentWarnings}/3
                             </div>
                           </div>
                         </div>
 
+                        {employee.lastDialogue && (
+                          <p className="rounded-md bg-[#101722] px-2.5 py-1.5 text-[11px] italic text-[#cfd9e5]">
+                            {employee.lastDialogue}
+                          </p>
+                        )}
+
+                        {employee.pendingRequest && (
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-[#272015] border border-[#eba030]/40 px-2.5 py-1.5">
+                            <span className="text-[11px] font-semibold text-[#fde68a]">
+                              {employee.pendingRequest === 'raise'
+                                ? 'Solicitou reajuste salarial'
+                                : 'Solicitou folga'}
+                            </span>
+                            {employee.pendingRequest === 'raise' && (
+                              <button
+                                type="button"
+                                onClick={() => onGrantEmployeeRaise(employee.id)}
+                                className="min-h-[34px] px-2.5 rounded-md bg-[#42ba84] text-[#0c151c] text-[11px] font-bold cursor-pointer"
+                              >
+                                Conceder reajuste
+                              </button>
+                            )}
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={`inspect-employee-${employee.id}`}
+                            onClick={() => onInspectEmployee(employee.id)}
+                            className="min-h-[40px] px-3 rounded-lg bg-[#223247] hover:bg-[#2c405a] text-[#e6edf5] text-xs font-bold cursor-pointer"
+                          >
+                            Abrir ficha
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onTalkToEmployee(employee.id)}
+                            className="min-h-[40px] px-3 rounded-lg bg-[#eba030] text-[#111722] text-xs font-bold cursor-pointer"
+                          >
+                            Conversar · 2m
+                          </button>
+                          {!employee.onDayOff && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onGrantEmployeeBreak(employee.id)}
+                                className="min-h-[40px] px-3 rounded-lg bg-[#1c2f40] text-xs font-semibold text-[#bde8f5] cursor-pointer"
+                              >
+                                Pausa
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onGrantEmployeeDayOff(employee.id)}
+                                className="min-h-[40px] px-3 rounded-lg bg-[#222f40] text-xs font-semibold text-[#dce5ef] cursor-pointer"
+                              >
+                                Folga
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onPressureEmployee(employee.id)}
+                                className="min-h-[40px] px-3 rounded-lg bg-[#3a221d] text-xs font-semibold text-[#fca5a5] cursor-pointer"
+                              >
+                                Pressionar
+                              </button>
+                            </>
+                          )}
                           {employee.promotionLevel < 3 &&
                             employee.skill >= 62 + employee.promotionLevel * 8 &&
                             employee.experienceYears >= 1 + employee.promotionLevel && (
@@ -854,8 +986,8 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                         className="grid grid-cols-3 gap-1.5 font-mono tabular-nums"
                       >
                         <MiniTag label="MP/un." value={product.materialPerUnit.toFixed(2)} />
-                        <MiniTag label="Ciclo" value={`${product.cycleMultiplier.toFixed(2)}×`} />
-                        <MiniTag label="Qualid." value={`${product.defectMultiplier.toFixed(2)}×`} />
+                        <MiniTag label="Ciclo base" value={`${(3.5 * product.cycleMultiplier).toFixed(1)}m`} />
+                        <MiniTag label="Venda" value={money(product.unitPrice)} />
                       </div>
                     )
                   )}
@@ -931,8 +1063,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                 <span className="text-[#eba030]">{currentModel.shortName}</span>
                               </div>
                               <div className="text-[11px] font-mono tabular-nums text-[#8d9cb0]">
-                                Nv.{machine.modelTier}/3 · Vel.{' '}
-                                {Math.round(machine.speedMultiplier * 100)}%
+                                Nv.{machine.modelTier}/3 · {currentModel.code}
                                 {machine.powerCostPerShift > 0
                                   ? ` · ${money(machine.powerCostPerShift)}/T`
                                   : ''}
@@ -945,19 +1076,20 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                             )}
                           </div>
 
-                          {nextModel ? (
+                          {nextModel ? (() => {
+                            const techOk =
+                              !nextModel.requiresResearch ||
+                              management.completedTechResearch.includes(nextModel.requiresResearch);
+                            return (
                             <div className="rounded-md bg-[#101722] border border-[#94a3b8]/14 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                               <div className="min-w-0">
                                 <div className="text-xs font-semibold text-[#e6edf5] truncate">
                                   {nextModel.name}
                                 </div>
-                                <div className="mt-0.5 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[10px] text-[#9fb0c3]">
-                                  <span className="text-[#70d4a6]">
-                                    +{Math.round((nextModel.speedMultiplier - 1) * 100)}% vel.
-                                  </span>
-                                  <span className="text-[#4ab2d4]">
-                                    -{Math.round(nextModel.qualityBonus * 100)}% defeitos
-                                  </span>
+                                <p className="mt-0.5 text-[11px] leading-snug text-[#9fb0c3]">
+                                  {nextModel.description}
+                                </p>
+                                <div className="mt-0.5 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[10px] text-[#70d4a6]">
                                   <span>{money(nextModel.powerCostPerShift)}/T</span>
                                   <span>{nextModel.installMinutes}m</span>
                                 </div>
@@ -967,20 +1099,24 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                 data-testid={`upgrade-${nextModel.id}`}
                                 disabled={
                                   isBusy ||
+                                  !techOk ||
                                   management.expansionLevel < nextModel.expansionRequired ||
                                   management.cash < nextModel.cost
                                 }
                                 onClick={() => onUpgradeMachine(machineId, nextModel.id)}
                                 className="shrink-0 min-h-[44px] px-3.5 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-30 text-xs font-bold text-[#111722] cursor-pointer"
                               >
-                                {management.expansionLevel < nextModel.expansionRequired
-                                  ? `Módulo ${nextModel.expansionRequired}`
-                                  : isBusy
-                                    ? 'Em serviço'
-                                    : `Comprar · ${money(nextModel.cost)}`}
+                                {!techOk
+                                  ? 'Req. P&D'
+                                  : management.expansionLevel < nextModel.expansionRequired
+                                    ? `Módulo ${nextModel.expansionRequired}`
+                                    : isBusy
+                                      ? 'Em serviço'
+                                      : `Comprar · ${money(nextModel.cost)}`}
                               </button>
                             </div>
-                          ) : (
+                            );
+                          })() : (
                             <div className="text-[11px] font-semibold text-[#70d4a6]">
                               Modelo máximo instalado nesta estação.
                             </div>
@@ -999,6 +1135,9 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                     </h3>
                     <span className="font-mono tabular-nums text-[11px] text-[#4ab2d4]">
                       {hallStats.freeTiles}/{hallStats.totalTiles} espaços livres
+                      {management.paintCoatedUnitsToday > 0
+                        ? ` · ${management.paintCoatedUnitsToday} pintadas`
+                        : ''}
                     </span>
                   </div>
 
@@ -1034,6 +1173,17 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                         (m) => m.type === def.type
                       ).length;
                       const lockedByExp = management.expansionLevel < def.expansionRequired;
+                      const techOk =
+                        !def.requiresResearch ||
+                        management.completedTechResearch.includes(def.requiresResearch);
+                      const certOk =
+                        !def.requiresCertification ||
+                        management.employees.some(
+                          (e) =>
+                            e.active &&
+                            !e.onDayOff &&
+                            e.certifications.includes(def.requiresCertification!)
+                        );
                       const canFit =
                         hasProductionHall &&
                         findFreePlacementInHalls(
@@ -1044,6 +1194,8 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                         ) !== null;
                       const disabled =
                         lockedByExp ||
+                        !techOk ||
+                        !certOk ||
                         !hasProductionHall ||
                         !canFit ||
                         management.cash < def.cost;
@@ -1069,8 +1221,12 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               <span className="text-[#70d4a6]">
                                 {def.cycleDurationMin.toFixed(1)}m/un.
                               </span>
-                              <span>{Math.round(def.qualityRate * 100)}% ok</span>
                               <span>{money(def.powerCostPerShift)}/T</span>
+                              {def.paintFinishValueBonus ? (
+                                <span className="text-[#f472b6]">
+                                  +{money(def.paintFinishValueBonus)}/un.
+                                </span>
+                              ) : null}
                               {ownedCount > 0 && (
                                 <span className="text-[#e7b45e]">{ownedCount} ativa(s)</span>
                               )}
@@ -1081,7 +1237,11 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                             <span className="font-mono tabular-nums text-[11px] text-[#8092a8]">
                               {lockedByExp
                                 ? `Módulo ${def.expansionRequired}`
-                                : `${def.installMinutes}m · ${money(def.cost)}`}
+                                : !techOk
+                                  ? 'Requer P&D'
+                                  : !certOk
+                                    ? `Curso: ${def.requiresCertification}`
+                                    : `${def.installMinutes}m · ${money(def.cost)}`}
                             </span>
                             <button
                               type="button"
@@ -1090,7 +1250,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               onClick={() => onBuyAuxMachine(def.type)}
                               className="min-h-[44px] px-3.5 rounded-lg bg-[#2d604d] hover:bg-[#37755d] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
                             >
-                              {lockedByExp
+                              {lockedByExp || !techOk || !certOk
                                 ? 'Bloq.'
                                 : !hasProductionHall
                                   ? 'Sem galpão'
@@ -1338,13 +1498,17 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                     tone="text-[#70d4a6]"
                   />
                   <Metric
-                    label="Pesquisa"
-                    value={`${Math.floor(management.researchPoints)} pts`}
+                    label="Projetos"
+                    value={`${
+                      management.completedProductResearch.length +
+                      management.completedTechResearch.length +
+                      management.completedResearch.length
+                    } concl.`}
                     tone="text-[#c6a7ed]"
                   />
                   <Metric
-                    label="Habilidade"
-                    value={`${Math.round(management.averageSkill)}%`}
+                    label="Equipe"
+                    value={`${management.employees.filter((e) => e.active).length} ativos`}
                     tone="text-[#4ab2d4]"
                   />
                   <Metric
@@ -1451,6 +1615,118 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                 disabled={!canStart}
                                 onClick={() => onStartProductResearch(proj.id)}
                                 className="shrink-0 min-h-[42px] px-3.5 rounded-lg bg-[#5b4682] hover:bg-[#6d5599] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
+                              >
+                                {isActive
+                                  ? 'Pesquisando...'
+                                  : !facilityOk
+                                    ? 'Sem setor'
+                                    : `Pesquisar · ${money(proj.cost)}`}
+                              </button>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* 1B. TECNOLOGIA & EQUIPAMENTOS (P&D DE MÁQUINAS E PINTURA) */}
+                <section
+                  className="rounded-lg border border-[#38bdf8]/28 bg-[#152030] p-3 space-y-2.5"
+                  data-testid="equipment-tech-rd-section"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-[#f3f6fa]">
+                        Tecnologia de Máquinas & Pintura (P&D)
+                      </h3>
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[#38bdf8]">
+                        Novas linhas
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#9fb0c3]">
+                      Pesquisa tecnologias de pintura industrial e células robotizadas para
+                      desbloquear equipamentos avançados.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    {EQUIPMENT_TECH_PROJECTS.map((proj) => {
+                      const completed = management.completedTechResearch.includes(proj.id);
+                      const isActive = management.activeTechResearch === proj.id;
+                      const facilityOk =
+                        proj.requiresFacility === 'research_office'
+                          ? hasResearchOffice
+                          : hasRdLab;
+                      const reqLabel =
+                        proj.requiresFacility === 'research_office'
+                          ? 'Divisão de Pesquisas'
+                          : 'Laboratório de P&D';
+                      const canStart =
+                        !completed &&
+                        !management.activeTechResearch &&
+                        facilityOk &&
+                        management.cash >= proj.cost;
+
+                      return (
+                        <article
+                          key={proj.id}
+                          className="rounded-lg border border-[#94a3b8]/16 bg-[#101824] p-3 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h4 className="text-[13px] font-semibold text-[#eef3f8]">
+                                {proj.name}
+                              </h4>
+                              <p className="mt-0.5 text-[11px] text-[#94a6ba]">
+                                {proj.description}
+                              </p>
+                              <div className="mt-1 text-[11px] font-mono text-[#f472b6]">
+                                {proj.unlocksSummary}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 font-mono text-[10px] font-bold px-2 py-0.5 rounded ${
+                                completed
+                                  ? 'bg-[#1a3a2f] text-[#70d4a6]'
+                                  : isActive
+                                    ? 'bg-[#1b364d] text-[#7dd3fc]'
+                                    : 'bg-[#1d2737] text-[#9fb0c3]'
+                              }`}
+                            >
+                              {completed
+                                ? 'Liberado'
+                                : isActive
+                                  ? `${Math.round(management.techResearchProgress)}%`
+                                  : money(proj.cost)}
+                            </span>
+                          </div>
+
+                          {isActive && (
+                            <div className="h-1.5 rounded bg-[#0c121b] overflow-hidden">
+                              <div
+                                className="h-full bg-[#38bdf8]"
+                                style={{
+                                  width: `${Math.max(
+                                    3,
+                                    Math.min(100, management.techResearchProgress)
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          )}
+
+                          {!completed && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-mono text-[#8d9cb0]">
+                                {facilityOk ? `${reqLabel} pronto` : `Requer: ${reqLabel}`}
+                              </span>
+                              <button
+                                type="button"
+                                data-testid={`start-tech-rd-${proj.id}`}
+                                disabled={!canStart}
+                                onClick={() => onStartEquipmentTechResearch(proj.id)}
+                                className="shrink-0 min-h-[42px] px-3.5 rounded-lg bg-[#0284c7] hover:bg-[#0ea5e9] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
                               >
                                 {isActive
                                   ? 'Pesquisando...'
@@ -1742,7 +2018,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                 onClick={() => onRequestContractExtension(contract.id)}
                                 className="min-h-[42px] px-3 rounded-lg bg-[#3a304b] text-xs font-semibold text-[#d8c5f3] cursor-pointer"
                               >
-                                + Prazo (3,5%)
+                                Renegociar prazo (+150m)
                               </button>
                             )}
                           </>
@@ -1810,7 +2086,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                       key={`${stopId}-${index}`}
                       className="flex items-center gap-2 rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] px-2.5 py-1.5"
                     >
-                      <span className="w-6 h-6 grid place-items-center rounded-full bg-[#29384a] text-xs font-mono font-bold text-[#e7b45e]">
+                      <span className="w-6 h-6 grid place-items-center rounded-md bg-[#29384a] text-xs font-mono font-bold text-[#e7b45e]">
                         {index + 1}
                       </span>
                       <span className="flex-1 text-xs font-medium text-[#e3eaf2] truncate">
