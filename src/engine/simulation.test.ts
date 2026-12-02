@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SimulationEngine } from './simulation';
 import { SHIFT_DURATION_MIN } from './clock';
+import {
+  canPlaceMachineInHall,
+  getAllModularHalls,
+  getCampusWidth,
+  getHallOccupancyStats,
+  getOperationalHalls,
+} from './factoryLayout';
 
 function advanceGameMinutes(engine: SimulationEngine, targetMinutes: number): void {
   engine.setSpeed(1);
@@ -245,4 +252,109 @@ test('Product R&D unlocks automotive_module separately from Operational R&D and 
   assert.equal(engine.changeProductionProduct('automotive_module'), true);
   assert.equal(engine.management.currentProduct, 'automotive_module');
 });
+
+test('modular halls enforce footprints (1x1, 2x1, 2x2), prevent overlaps/out-of-bounds, and require built halls', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 120000;
+
+  // Even after expanding terrain to Module 1, cannot install without an operational hall
+  assert.equal(engine.expandFactory(), true);
+  advanceGameMinutes(engine, 185);
+  assert.equal(engine.management.expansionLevel, 1);
+  assert.equal(engine.buyAuxMachine('aux_cnc_cell'), null);
+
+  // Build Ala 2 hall and wait until complete
+  assert.equal(engine.buildFacility('production_hall'), true);
+  // While still under construction, still cannot install
+  assert.equal(engine.buyAuxMachine('aux_cnc_cell'), null);
+  advanceGameMinutes(engine, 90);
+
+  const halls = getOperationalHalls(engine.management.facilities);
+  assert.equal(halls.length, 1);
+  const hall1 = halls[0];
+  assert.equal(hall1.gridCols, 4);
+  assert.equal(hall1.gridRows, 2);
+
+  // Place a 2x2 robotic line at (0, 0)
+  const bigLine = engine.buyAuxMachine('aux_compact_line', {
+    hallId: hall1.id,
+    gridX: 0,
+    gridY: 0,
+  });
+  assert.ok(bigLine !== null);
+  assert.equal(bigLine!.footprintW, 2);
+  assert.equal(bigLine!.footprintH, 2);
+  assert.equal(bigLine!.hallId, hall1.id);
+  assert.equal(bigLine!.gridX, 0);
+  assert.equal(bigLine!.gridY, 0);
+
+  // Overlapping tile (1, 1) must be rejected
+  assert.equal(
+    canPlaceMachineInHall(hall1, engine.management.installedAuxMachines, 1, 1, 1, 1),
+    false
+  );
+  assert.equal(
+    engine.buyAuxMachine('aux_cnc_cell', { hallId: hall1.id, gridX: 1, gridY: 1 }),
+    null
+  );
+
+  // Out-of-bounds 2x1 at col 3 (needs cols 3 and 4) must be rejected
+  assert.equal(
+    engine.buyAuxMachine('aux_assembly_cell', { hallId: hall1.id, gridX: 3, gridY: 0 }),
+    null
+  );
+
+  // Place a 2x1 assembly cell at (2, 0) and two 1x1 CNC cells at (2, 1) and (3, 1) -> fills all 8 tiles!
+  const midCell = engine.buyAuxMachine('aux_assembly_cell', {
+    hallId: hall1.id,
+    gridX: 2,
+    gridY: 0,
+  });
+  assert.ok(midCell !== null);
+  assert.equal(midCell!.footprintW, 2);
+  assert.equal(midCell!.footprintH, 1);
+
+  const cncA = engine.buyAuxMachine('aux_cnc_cell', { hallId: hall1.id, gridX: 2, gridY: 1 });
+  const cncB = engine.buyAuxMachine('aux_cnc_cell', { hallId: hall1.id, gridX: 3, gridY: 1 });
+  assert.ok(cncA !== null && cncB !== null);
+
+  const statsFull = getHallOccupancyStats(halls, engine.management.installedAuxMachines);
+  assert.equal(statsFull.usedTiles, 8);
+  assert.equal(statsFull.freeTiles, 0);
+
+  // Hall 1 is completely full -> next install must fail
+  assert.equal(engine.buyAuxMachine('aux_cnc_cell'), null);
+
+  // Expand to Module 2 and roll to Day 2 so construction completes across shifts
+  assert.equal(engine.expandFactory(), true);
+  advanceGameMinutes(engine, 210);
+  if (engine.clock.isFinished) {
+    engine.startNextDay();
+  }
+  advanceGameMinutes(engine, 60);
+  assert.equal(engine.management.expansionLevel, 2);
+  assert.ok(getCampusWidth(2) > getCampusWidth(1));
+
+  assert.equal(engine.buildFacility('production_hall'), true);
+  advanceGameMinutes(engine, 90);
+  assert.equal(getAllModularHalls(engine.management.facilities).length, 2);
+  assert.equal(getOperationalHalls(engine.management.facilities).length, 2);
+
+  // Auto-placement now places a new 2x2 robotic line inside Ala 3 (wingIndex 2)
+  const wing2Line = engine.buyAuxMachine('aux_compact_line');
+  assert.ok(wing2Line !== null);
+  assert.equal(wing2Line!.wingIndex, 2);
+  assert.equal(wing2Line!.hallId, 'HALL-2');
+
+  // Expansion 3 takes 340 min and widens campus further
+  assert.equal(engine.expandFactory(), true);
+  advanceGameMinutes(engine, 330);
+  if (engine.clock.isFinished) {
+    engine.startNextDay();
+  }
+  advanceGameMinutes(engine, 60);
+  assert.equal(engine.management.expansionLevel, 3);
+  assert.ok(getCampusWidth(3) > getCampusWidth(2));
+});
+
 

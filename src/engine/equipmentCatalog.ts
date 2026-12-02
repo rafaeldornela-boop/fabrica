@@ -210,53 +210,80 @@ export interface AuxMachineDefinition {
   installMinutes: number;
   expansionRequired: number;
   requiresProductionHall: boolean;
+  footprintW: number;
+  footprintH: number;
+  footprintLabel: string;
   cycleDurationMin: number;
   qualityRate: number; // 0..1 base good unit probability
   wearPerCycle: number;
   powerCostPerShift: number;
   maintenanceCost: number;
   maintenanceMinutes: number;
-  maxUnits: number;
 }
 
 export const AUX_MACHINE_CATALOG: AuxMachineDefinition[] = [
   {
     type: 'aux_cnc_cell',
-    codePrefix: 'L2-CNC',
+    codePrefix: 'CNC',
     name: 'Célula CNC Modular',
     shortName: 'Célula CNC',
     description:
-      'Unidade produtiva paralela no Galpão Ala 2. Consome matéria-prima e entrega peças prontas direto à expedição.',
-    cost: 8400,
-    installMinutes: 34,
+      'Equipamento compacto (1×1) para galpões produtivos. Consome matéria-prima e entrega peças prontas.',
+    cost: 7600,
+    installMinutes: 30,
     expansionRequired: 1,
     requiresProductionHall: true,
+    footprintW: 1,
+    footprintH: 1,
+    footprintLabel: '1×1',
     cycleDurationMin: 4.8,
     qualityRate: 0.96,
     wearPerCycle: 0.42,
-    powerCostPerShift: 210,
-    maintenanceCost: 320,
+    powerCostPerShift: 195,
+    maintenanceCost: 310,
     maintenanceMinutes: 20,
-    maxUnits: 2,
+  },
+  {
+    type: 'aux_assembly_cell',
+    codePrefix: 'MNT',
+    name: 'Estação de Montagem Automática',
+    shortName: 'Estação Auto',
+    description:
+      'Bancada dupla (2×1) com mini-esteira integrada para ampliar ritmo e precisão nos galpões modulares.',
+    cost: 10400,
+    installMinutes: 38,
+    expansionRequired: 1,
+    requiresProductionHall: true,
+    footprintW: 2,
+    footprintH: 1,
+    footprintLabel: '2×1',
+    cycleDurationMin: 3.6,
+    qualityRate: 0.975,
+    wearPerCycle: 0.38,
+    powerCostPerShift: 260,
+    maintenanceCost: 390,
+    maintenanceMinutes: 22,
   },
   {
     type: 'aux_compact_line',
-    codePrefix: 'L2-ROB',
+    codePrefix: 'ROB',
     name: 'Linha Modular Robotizada',
     shortName: 'Linha Robô',
     description:
-      'Célula integrada de alta cadência para escalar produção de produtos complexos na expansão industrial.',
-    cost: 13200,
+      'Célula industrial de grande porte (2×2) com braço articulado e alta cadência para escalar a fábrica.',
+    cost: 13800,
     installMinutes: 46,
-    expansionRequired: 2,
+    expansionRequired: 1,
     requiresProductionHall: true,
-    cycleDurationMin: 3.3,
-    qualityRate: 0.985,
-    wearPerCycle: 0.34,
-    powerCostPerShift: 310,
-    maintenanceCost: 460,
+    footprintW: 2,
+    footprintH: 2,
+    footprintLabel: '2×2',
+    cycleDurationMin: 2.6,
+    qualityRate: 0.988,
+    wearPerCycle: 0.32,
+    powerCostPerShift: 340,
+    maintenanceCost: 480,
     maintenanceMinutes: 26,
-    maxUnits: 2,
   },
 ];
 

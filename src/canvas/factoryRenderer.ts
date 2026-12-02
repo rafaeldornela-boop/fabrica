@@ -1,7 +1,22 @@
 import { SimulationEngine } from '../engine/simulation';
 import {
+  EXPANSION_WING_WIDTH,
+  FacilityWorldPlacement,
+  formatGridCoord,
+  getAllModularHalls,
+  getCampusWidth,
+  getFacilityWorldPlacement,
+  getHallBounds,
+  getHallSlotWorldRect,
+  getMachineWorldRect,
+  getOperationalHalls,
+  getWingOriginX,
+  isSlotOccupied,
+} from '../engine/factoryLayout';
+import {
   FacilityState,
   FacilityType,
+  FactoryHall,
   InstalledAuxMachine,
   MachineId,
   ProductId,
@@ -21,6 +36,7 @@ import {
 export type SelectedEntity =
   | { kind: 'machine'; machineId: MachineId; openTalk?: boolean }
   | { kind: 'aux_machine'; auxMachineId: string }
+  | { kind: 'hall_slot'; hallId: string; wingIndex: number; gridX: number; gridY: number }
   | { kind: 'worker'; workerId: WorkerId; machineId: MachineId }
   | { kind: 'employee'; employeeId: string }
   | { kind: 'raw_stock' }
@@ -32,6 +48,10 @@ export interface PickTarget {
   kind: SelectedEntity['kind'];
   machineId?: MachineId;
   auxMachineId?: string;
+  hallId?: string;
+  wingIndex?: number;
+  gridX?: number;
+  gridY?: number;
   workerId?: WorkerId;
   employeeId?: string;
   facilityId?: string;
@@ -41,7 +61,15 @@ export interface PickTarget {
 export function getEntityKey(
   entity: Pick<
     PickTarget,
-    'kind' | 'machineId' | 'auxMachineId' | 'workerId' | 'employeeId' | 'facilityId'
+    | 'kind'
+    | 'machineId'
+    | 'auxMachineId'
+    | 'hallId'
+    | 'gridX'
+    | 'gridY'
+    | 'workerId'
+    | 'employeeId'
+    | 'facilityId'
   > | null
 ): string | null {
   if (!entity) return null;
@@ -50,6 +78,8 @@ export function getEntityKey(
       return `machine:${entity.machineId ?? ''}`;
     case 'aux_machine':
       return `aux_machine:${entity.auxMachineId ?? ''}`;
+    case 'hall_slot':
+      return `hall_slot:${entity.hallId ?? ''}:${entity.gridX ?? 0}:${entity.gridY ?? 0}`;
     case 'worker':
       return `worker:${entity.workerId ?? ''}`;
     case 'employee':
@@ -91,13 +121,6 @@ function getProductPalette(productId: ProductId, defective: boolean) {
   }
 }
 
-export function getAuxBayCoords(bayIndex: number): { x: number; y: number } {
-  if (bayIndex === 0) return { x: 13.05, y: 1.55 };
-  if (bayIndex === 1) return { x: 16.05, y: 1.55 };
-  if (bayIndex === 2) return { x: 20.1, y: 3.15 };
-  return { x: 23.3, y: 3.15 };
-}
-
 export function renderFactoryDiorama(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -126,26 +149,40 @@ export function renderFactoryDiorama(
   ctx.fillRect(0, 0, width, height);
 
   const expansionLevel = engine.management.expansionLevel;
-  const totalWidth = 12 + expansionLevel * 7.5;
+  const totalWidth = getCampusWidth(expansionLevel);
+  const allHalls = getAllModularHalls(engine.management.facilities);
+  const operationalHalls = allHalls.filter((h) => h.operational);
 
-  // 1. Laje industrial escalável, avenida frontal e canteiro de obras se em expansão
-  drawDioramaBaseSlab(ctx, cam, engine, uiState.realTimeSec);
+  // 1. Laje industrial escalável, terrenos de expansão e avenida frontal
+  drawDioramaBaseSlab(ctx, cam, engine, allHalls, uiState.realTimeSec);
 
   // 2. Paredes cutaway industriais extensíveis + iluminação natural
   drawCutawayWallsAndSunbeams(ctx, cam, expansionLevel, totalWidth);
 
-  // 3. Marcações de setores, corredores de circulação e acessos
+  // 3. Marcações de setores, corredores, estoque MP, oficina de manutenção e expedição
   drawSectorFloorMarkings(ctx, cam, engine, uiState, totalWidth);
-
-  // 4. Galpão Produtivo Ala 2 (piso e pórtico traseiro desenhados antes das máquinas internas)
-  const prodHall = engine.management.facilities.find((f) => f.type === 'production_hall');
-  if (prodHall && prodHall.constructionRemainingMin <= 0) {
-    drawProductionHallFloorAndBack(ctx, cam, engine, uiState.realTimeSec);
-  }
 
   // Painter's sort por profundidade (wx + wy crescente)
   const drawables: Array<{ depth: number; draw: () => void }> = [];
   const pickTargets: PickTarget[] = [];
+
+  // 4. Galpões modulares produtivos (piso técnico, paredes traseiras, grade interativa 4x2 e ponte rolante)
+  for (const hall of operationalHalls) {
+    drawModularHallFloorAndSlots(
+      ctx,
+      cam,
+      hall,
+      engine,
+      uiState,
+      pickTargets
+    );
+  }
+
+  // Bancada fixa da Oficina de Manutenção (área separada no canto nordeste da planta inicial)
+  drawables.push({
+    depth: 11.1,
+    draw: () => drawMaintenanceWorkshopProps(ctx, cam),
+  });
 
   drawables.push({
     depth: 3.9,
@@ -209,45 +246,81 @@ export function renderFactoryDiorama(
   // Empilhadeira animada circulando no corredor logístico da fábrica
   const forkliftPos = computeForkliftPose(uiState.realTimeSec, expansionLevel, engine);
   drawables.push({
-    depth: forkliftPos.x + forkliftPos.y + 0.15,
+    depth:
+      forkliftPos.x >= 11.6
+        ? 85 + forkliftPos.x * 0.1
+        : forkliftPos.x + forkliftPos.y + 0.15,
     draw: () => drawAnimatedForklift(ctx, cam, forkliftPos, engine),
   });
 
-  // Veículo de entrega animado na via frontal
+  // Veículo de entrega animado na via frontal (sempre à frente na rua)
   drawables.push({
-    depth: 22.4,
+    depth: 190,
     draw: () => {
       const box = drawDeliveryVehicle(ctx, cam, engine, uiState);
       pickTargets.push({ kind: 'vehicle', bounds: box });
     },
   });
 
-  // Prédios e instalações proporcionais
+  // Prédios proporcionais e fachadas frontais dos galpões modulares
+  // Faixas isométricas limpas:
+  // - Galpões modulares ao Norte (y <= 5.2): depth 20..79 (frente da estrutura logo após suas máquinas internas)
+  // - Prédios corporativos/logísticos das Alas 2+ ao Sul da avenida (x >= 11.8, y >= 5.8): depth 100+
+  //   garantindo que nunca sejam cortados pelas vigas dos galpões ao fundo.
   engine.management.facilities.forEach((facility, index) => {
     const placement = getFacilityPlacement(facility, index, engine.management.facilities);
-    const depthOffset = facility.type === 'production_hall' ? -3.4 : 0.35;
+    const isBuiltHall =
+      facility.type === 'production_hall' && facility.constructionRemainingMin <= 0;
+    const isSouthExpansionBuilding = placement.x >= 11.8 && placement.y >= 5.8;
+    const depth = isBuiltHall
+      ? 55 + placement.x * 0.45
+      : isSouthExpansionBuilding
+        ? 100 + placement.x + placement.y + placement.w * 0.45 + placement.d * 0.45
+        : placement.x + placement.y + placement.w * 0.45 + placement.d * 0.45 + 0.35;
     drawables.push({
-      depth: placement.x + placement.y + placement.w * 0.4 + placement.d * 0.4 + depthOffset,
+      depth,
       draw: () => {
         const box = drawFacilityBuilding(ctx, cam, facility, placement, uiState);
-        pickTargets.push({ kind: 'facility', facilityId: facility.id, bounds: box });
+        // Só adiciona pick target de fachada inteira se não for galpão operacional (para não bloquear o toque nos slots e máquinas internas)
+        if (!isBuiltHall) {
+          pickTargets.push({ kind: 'facility', facilityId: facility.id, bounds: box });
+        } else {
+          // Área clicável discreta na marquise frontal do galpão
+          const marqueeBox = computeWorldBounds(
+            cam,
+            placement.x + 0.4,
+            placement.y + placement.d - 0.3,
+            placement.x + placement.w - 0.4,
+            placement.y + placement.d + 0.15,
+            placement.h + 0.25
+          );
+          pickTargets.push({ kind: 'facility', facilityId: facility.id, bounds: marqueeBox });
+        }
       },
     });
   });
 
-  // Máquinas paralelas/auxiliares instaladas no Galpão Ala 2 e Módulo 2
+  // Máquinas instaladas dentro dos galpões modulares (nunca fora de um galpão!)
+  const opHallIds = new Set(operationalHalls.map((h) => h.id));
   for (const aux of engine.management.installedAuxMachines) {
-    const bay = getAuxBayCoords(aux.bayIndex);
+    if (!opHallIds.has(aux.hallId)) continue;
+    const rect = getMachineWorldRect(
+      aux.wingIndex,
+      aux.gridX,
+      aux.gridY,
+      aux.footprintW,
+      aux.footprintH
+    );
     drawables.push({
-      depth: bay.x + bay.y + 1.9,
+      depth: 22 + (rect.x + rect.w * 0.5) * 0.55 + (rect.y + rect.d * 0.5) * 1.15,
       draw: () => {
-        const box = drawAuxMachine(ctx, cam, aux, bay.x, bay.y, engine, uiState);
+        const box = drawAuxMachine(ctx, cam, aux, rect, engine, uiState);
         pickTargets.push({ kind: 'aux_machine', auxMachineId: aux.id, bounds: box });
       },
     });
   }
 
-  // Equipe administrativa, técnica e operadores extras circulando nos setores
+  // Equipe administrativa, técnica e operadores extras circulando nos setores reais
   const additionalStaff = engine.management.employees.filter(
     (employee) =>
       employee.active &&
@@ -258,7 +331,8 @@ export function renderFactoryDiorama(
     const placement = getStaffPlacement(
       employee.role,
       staffIndex,
-      engine.management.facilities,
+      engine,
+      operationalHalls,
       uiState.realTimeSec
     );
     if (!placement) return;
@@ -267,13 +341,16 @@ export function renderFactoryDiorama(
     );
     const breakSpot =
       employee.breakBehavior === 'coffee_break'
-        ? { x: 4.1, y: 7.75 }
+        ? { x: 4.1, y: 7.82 }
         : employee.breakBehavior === 'chatting'
-          ? { x: 5.45, y: 7.1 }
-          : { x: 1.5, y: 7.75 };
+          ? { x: 5.55, y: 7.35 }
+          : { x: 1.45, y: 7.82 };
     const position = onBreak ? breakSpot : placement;
+    const isSouthExpansionStaff = position.x >= 11.8 && position.y >= 5.8;
     drawables.push({
-      depth: position.x + position.y + 0.3,
+      depth: isSouthExpansionStaff
+        ? 100 + position.x + position.y + 0.3
+        : position.x + position.y + 0.3,
       draw: () => {
         const bounds = drawManagementEmployee(
           ctx,
@@ -352,10 +429,11 @@ function drawDioramaBaseSlab(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
   engine: SimulationEngine,
+  allHalls: FactoryHall[],
   realTimeSec: number
 ): void {
   const expansionLevel = engine.management.expansionLevel;
-  const totalWidth = 12 + expansionLevel * 7.5;
+  const totalWidth = getCampusWidth(expansionLevel);
 
   // Sombra projetada sob o terreno industrial completo
   const s0 = worldToScreen(cam, 0.2, 0.2, -0.62);
@@ -364,7 +442,7 @@ function drawDioramaBaseSlab(
   const s3 = worldToScreen(cam, 0.2, 12.15, -0.62);
   fillPolygon(ctx, [s0, s1, s2, s3], 'rgba(3, 6, 12, 0.56)');
 
-  // Laje principal da fábrica (0..12, 0..10)
+  // Laje principal da fábrica inicial (0..12, 0..10)
   drawIsoBox(ctx, cam, 0, 0, -0.48, 12, 10, 0.48, {
     top: '#2d3746',
     right: '#1e2632',
@@ -373,7 +451,7 @@ function drawDioramaBaseSlab(
   });
 
   // Grade de juntas de dilatação do piso principal
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.038)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.036)';
   ctx.lineWidth = 1;
   for (let gx = 1; gx < 12; gx++) {
     const a = worldToScreen(cam, gx, 0, 0.004);
@@ -392,39 +470,95 @@ function drawDioramaBaseSlab(
     ctx.stroke();
   }
 
-  // Expansões físicas do parque industrial (7.5 un. por módulo)
-  for (let level = 0; level < expansionLevel; level++) {
-    const x = 12 + level * 7.5;
-    drawIsoBox(ctx, cam, x, 0, -0.48, 7.5, 10, 0.48, {
-      top: level === 0 ? '#313c4d' : '#344154',
+  // Expansões físicas do parque industrial (9.5 un. por ala modular)
+  for (let wing = 1; wing <= expansionLevel; wing++) {
+    const wx = getWingOriginX(wing);
+    drawIsoBox(ctx, cam, wx, 0, -0.48, EXPANSION_WING_WIDTH, 10, 0.48, {
+      top: wing % 2 === 1 ? '#313c4d' : '#344154',
       right: '#202936',
       left: '#171f2b',
       stroke: 'rgba(255,255,255,0.05)',
     });
-    for (let gx = 1; gx < 7.5; gx += 1.5) {
-      const a = worldToScreen(cam, x + gx, 0, 0.004);
-      const b = worldToScreen(cam, x + gx, 10, 0.004);
-      ctx.strokeStyle = 'rgba(255,255,255,0.032)';
+
+    // Juntas de concreto do terreno expandido
+    ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+    for (let gx = 1.5; gx < EXPANSION_WING_WIDTH; gx += 1.9) {
+      const a = worldToScreen(cam, wx + gx, 0, 0.004);
+      const b = worldToScreen(cam, wx + gx, 10, 0.004);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
     }
-    drawIsoText(
+
+    // Se ainda não há galpão construído nesta ala, mostra terreno terraplanado aguardando galpão (sem baias soltas!)
+    const hasHallInWing = allHalls.some((h) => h.wingIndex === wing);
+    if (!hasHallInWing) {
+      const hb = getHallBounds(wing);
+      drawIsoFloorRect(
+        ctx,
+        cam,
+        hb.x,
+        hb.y,
+        hb.w,
+        hb.d,
+        0.008,
+        'rgba(148, 163, 184, 0.055)',
+        'rgba(148, 163, 184, 0.28)',
+        1.2
+      );
+      // Balizadores de terreno nos 4 cantos do lote do galpão
+      [
+        [hb.x + 0.14, hb.y + 0.14],
+        [hb.x + hb.w - 0.14, hb.y + 0.14],
+        [hb.x + 0.14, hb.y + hb.d - 0.14],
+        [hb.x + hb.w - 0.14, hb.y + hb.d - 0.14],
+      ].forEach(([bx, by]) => {
+        drawIsoBox(ctx, cam, bx - 0.06, by - 0.06, 0, 0.12, 0.12, 0.28, {
+          top: '#eba030',
+          right: '#b87616',
+          left: '#85530d',
+        });
+      });
+      drawIsoText(
+        ctx,
+        cam,
+        hb.x + hb.w * 0.5,
+        hb.y + hb.d * 0.5 - 0.18,
+        `TERRENO PRODUTIVO · ALA ${wing + 1}`,
+        'rgba(203, 213, 225, 0.48)',
+        8.5
+      );
+      drawIsoText(
+        ctx,
+        cam,
+        hb.x + hb.w * 0.5,
+        hb.y + hb.d * 0.5 + 0.35,
+        'CONSTRUA UM GALPÃO NA ABA PLANTA',
+        'rgba(235, 160, 48, 0.52)',
+        7
+      );
+    }
+
+    // Lote sul pavimentado para edifícios corporativos e logística
+    drawIsoFloorRect(
       ctx,
       cam,
-      x + 3.75,
-      0.32,
-      level === 0 ? 'EXPANSÃO · ALA 2' : 'EXPANSÃO · ALA 3',
-      'rgba(210,224,238,0.34)',
-      8
+      wx + 0.2,
+      5.92,
+      EXPANSION_WING_WIDTH - 0.4,
+      3.84,
+      0.005,
+      'rgba(15, 23, 34, 0.18)',
+      'rgba(148, 163, 184, 0.14)',
+      1
     );
   }
 
-  // Canteiro de obras animado enquanto uma expansão está em andamento
+  // Canteiro de obras animado enquanto uma expansão de terreno está em andamento
   if (engine.management.expansionRemainingMin > 0) {
-    const ex = 12 + expansionLevel * 7.5;
-    drawIsoBox(ctx, cam, ex, 0.2, -0.48, 7.2, 9.6, 0.4, {
+    const ex = getWingOriginX(expansionLevel + 1);
+    drawIsoBox(ctx, cam, ex, 0.15, -0.48, EXPANSION_WING_WIDTH - 0.3, 9.7, 0.4, {
       top: '#4b4539',
       right: '#353027',
       left: '#26221c',
@@ -433,26 +567,26 @@ function drawDioramaBaseSlab(
     drawIsoFloorRect(
       ctx,
       cam,
-      ex + 0.2,
+      ex + 0.25,
       0.4,
-      6.8,
+      EXPANSION_WING_WIDTH - 0.8,
       9.2,
       -0.06,
-      'rgba(235, 160, 48, 0.07)',
-      'rgba(235, 160, 48, 0.55)',
+      'rgba(235, 160, 48, 0.08)',
+      'rgba(235, 160, 48, 0.58)',
       1.5
     );
-    // Pilares de aço sendo erguidos + guindaste giratório
     const craneAngle = Math.sin(realTimeSec * 0.9) * 0.7;
-    drawIsoBox(ctx, cam, ex + 3.3, 4.4, -0.08, 0.55, 0.55, 2.4, {
+    const cx = ex + EXPANSION_WING_WIDTH * 0.46;
+    drawIsoBox(ctx, cam, cx, 4.4, -0.08, 0.55, 0.55, 2.5, {
       top: '#f0b94b',
       right: '#c98e27',
       left: '#966718',
     });
-    const jibEndX = ex + 3.55 + Math.cos(craneAngle) * 2.5;
-    const jibEndY = 4.65 + Math.sin(craneAngle) * 2.2;
-    const jibTop = worldToScreen(cam, ex + 3.55, 4.65, 2.32);
-    const jibTip = worldToScreen(cam, jibEndX, jibEndY, 2.38);
+    const jibEndX = cx + 0.25 + Math.cos(craneAngle) * 2.8;
+    const jibEndY = 4.65 + Math.sin(craneAngle) * 2.4;
+    const jibTop = worldToScreen(cam, cx + 0.25, 4.65, 2.42);
+    const jibTip = worldToScreen(cam, jibEndX, jibEndY, 2.48);
     ctx.save();
     ctx.strokeStyle = '#f0b94b';
     ctx.lineWidth = Math.max(2, 3 * cam.zoom);
@@ -465,9 +599,9 @@ function drawDioramaBaseSlab(
     drawCompactCanvasBadge(
       ctx,
       cam,
-      ex + 3.6,
+      cx + 0.3,
       4.8,
-      2.65,
+      2.75,
       `OBRA ${Math.ceil(engine.management.expansionRemainingMin)}m`,
       '#eba030',
       '#111722'
@@ -537,7 +671,7 @@ function drawCutawayWallsAndSunbeams(
     });
   });
 
-  // Parede nordeste contínua ao longo da fábrica expandida (wy = 0, wx = 0..totalWidth)
+  // Parede nordeste contínua ao longo de todo o complexo industrial
   drawIsoBox(ctx, cam, 0, -0.22, 0, totalWidth, 0.22, 2.35, {
     top: '#47556b',
     right: '#2c3747',
@@ -549,22 +683,26 @@ function drawCutawayWallsAndSunbeams(
     left: '#1a212b',
   });
 
-  // Janelas clerestório nordeste (repetem nos módulos expandidos!)
-  const winStarts = [1.8, 6.6];
-  if (expansionLevel >= 1) winStarts.push(13.2, 16.4);
-  if (expansionLevel >= 2) winStarts.push(20.6, 23.8);
+  // Janelas clerestório nordeste (escalam automaticamente com qualquer número de alas)
+  const winStarts = [1.8, 6.4];
+  for (let wing = 1; wing <= expansionLevel; wing++) {
+    const wx = getWingOriginX(wing);
+    winStarts.push(wx + 1.2, wx + 5.2);
+  }
   for (const wx of winStarts) {
-    drawIsoBox(ctx, cam, wx, -0.04, 1.32, 2.5, 0.06, 0.68, {
+    drawIsoBox(ctx, cam, wx, -0.04, 1.32, 2.6, 0.06, 0.68, {
       top: '#9bcce8',
       right: '#6ea4c4',
       left: '#84bada',
     });
   }
 
-  // Pilares metálicos estruturais
-  const pillars = [0, 5.1, 11.74];
-  if (expansionLevel >= 1) pillars.push(15.6, 19.24);
-  if (expansionLevel >= 2) pillars.push(23.1, 26.74);
+  // Pilares metálicos estruturais ao longo da parede traseira
+  const pillars = [0, 5.1, 9.7, 11.78];
+  for (let wing = 1; wing <= expansionLevel; wing++) {
+    const wx = getWingOriginX(wing);
+    pillars.push(wx + 4.65, wx + EXPANSION_WING_WIDTH - 0.22);
+  }
   for (const px of pillars) {
     drawIsoBox(ctx, cam, px, -0.22, 0, 0.26, 0.26, 2.48, {
       top: '#5d6e87',
@@ -585,31 +723,94 @@ function drawSectorFloorMarkings(
   uiState: RenderContextState,
   totalWidth: number
 ): void {
-  // Corredor principal de circulação logística / empilhadeira
+  // Corredor principal de circulação logística / empilhadeira (conectando toda a planta)
   drawIsoFloorRect(
     ctx,
     cam,
     0.15,
-    5.16,
+    5.15,
     totalWidth - 0.3,
-    0.54,
+    0.64,
     0.006,
-    'rgba(18, 25, 36, 0.38)',
-    'rgba(229, 177, 67, 0.34)',
+    'rgba(18, 25, 36, 0.42)',
+    'rgba(229, 177, 67, 0.36)',
     1.1
   );
-  // Corredor transversal de acesso à ala de apoio
+  // Faixas de travessia de pedestres no corredor principal
+  for (let cx = 5.45; cx < totalWidth - 1.5; cx += 9.5) {
+    for (let s = 0; s < 3; s++) {
+      drawIsoFloorRect(
+        ctx,
+        cam,
+        cx + 0.08,
+        5.22 + s * 0.18,
+        0.48,
+        0.09,
+        0.009,
+        'rgba(226, 232, 240, 0.22)'
+      );
+    }
+  }
+  // Corredor transversal de acesso à ala de apoio (Ala 1)
   drawIsoFloorRect(
     ctx,
     cam,
-    5.52,
-    5.7,
-    0.52,
-    4.0,
+    5.48,
+    5.78,
+    0.58,
+    3.92,
     0.006,
-    'rgba(18, 25, 36, 0.32)',
+    'rgba(18, 25, 36, 0.34)',
     'rgba(148, 163, 184, 0.2)',
     1
+  );
+
+  // Área separada de Recebimento / Estoque de Matéria-Prima (Noroeste)
+  const rawSelected = uiState.selectedEntity?.kind === 'raw_stock';
+  const rawHovered = uiState.hoveredEntityKey === 'raw_stock';
+  drawIsoFloorRect(
+    ctx,
+    cam,
+    0.25,
+    1.25,
+    1.45,
+    3.65,
+    0.008,
+    rawSelected ? 'rgba(248, 250, 252, 0.12)' : 'rgba(148, 163, 184, 0.08)',
+    rawSelected ? '#f8fafc' : rawHovered ? '#cbd5e1' : 'rgba(148, 163, 184, 0.42)',
+    rawSelected ? 2.1 : 1.15
+  );
+  drawIsoText(
+    ctx,
+    cam,
+    0.98,
+    4.7,
+    'ESTOQUE MP',
+    rawSelected ? '#f8fafc' : 'rgba(186, 202, 220, 0.72)',
+    7.2
+  );
+
+  // Área separada de Oficina de Manutenção (Nordeste da planta inicial)
+  drawIsoFloorRect(
+    ctx,
+    cam,
+    9.85,
+    0.45,
+    1.95,
+    4.52,
+    0.008,
+    'rgba(30, 41, 59, 0.42)',
+    'rgba(235, 160, 48, 0.42)',
+    1.2
+  );
+  drawIsoText(
+    ctx,
+    cam,
+    10.82,
+    4.18,
+    'MANUTENÇÃO',
+    'rgba(235, 160, 48, 0.72)',
+    6.8
   );
 
   // Setores produtivos da linha principal
@@ -625,10 +826,10 @@ function drawSectorFloorMarkings(
   }> = [
     {
       id: 'press',
-      wx: 0.7,
-      wy: 1.2,
-      dx: 3.3,
-      dy: 3.7,
+      wx: 1.85,
+      wy: 1.25,
+      dx: 2.3,
+      dy: 3.65,
       accent: 'rgba(235, 160, 48, 0.62)',
       fill: 'rgba(235, 160, 48, 0.075)',
       label: '01 PRENSAGEM',
@@ -636,9 +837,9 @@ function drawSectorFloorMarkings(
     {
       id: 'assembly',
       wx: 5.5,
-      wy: 1.2,
-      dx: 4.2,
-      dy: 3.75,
+      wy: 1.25,
+      dx: 4.15,
+      dy: 3.7,
       accent: 'rgba(74, 178, 212, 0.58)',
       fill: 'rgba(74, 178, 212, 0.07)',
       label: '02 MONTAGEM',
@@ -675,8 +876,8 @@ function drawSectorFloorMarkings(
       isSelected ? '#f8fafc' : isHovered ? '#cbd5e1' : s.accent,
       isSelected ? 2.4 : isHovered ? 1.9 : 1.3
     );
-    const labelWx = s.id === 'assembly' ? s.wx + s.dx - 0.75 : s.wx + s.dx * 0.5;
-    const labelWy = s.wy + s.dy - 0.25;
+    const labelWx = s.id === 'assembly' ? s.wx + s.dx - 0.85 : s.wx + s.dx * 0.5;
+    const labelWy = s.wy + s.dy - 0.22;
     drawIsoText(
       ctx,
       cam,
@@ -684,395 +885,243 @@ function drawSectorFloorMarkings(
       labelWy,
       s.label,
       isSelected ? '#f8fafc' : s.accent,
-      9
+      8.5
     );
   }
 
-  // Área de expedição
+  // Área separada de Expedição (Sudeste, conectada diretamente à baia do caminhão)
   const dispatchSelected = uiState.selectedEntity?.kind === 'dispatch_stock';
   const dispatchHovered = uiState.hoveredEntityKey === 'dispatch_stock';
   drawIsoFloorRect(
     ctx,
     cam,
-    9.45,
-    6.15,
-    2.1,
-    2.85,
+    9.48,
+    6.0,
+    2.25,
+    3.58,
     0.009,
-    dispatchSelected ? 'rgba(248, 250, 252, 0.11)' : 'rgba(229, 177, 67, 0.055)',
+    dispatchSelected ? 'rgba(248, 250, 252, 0.11)' : 'rgba(229, 177, 67, 0.065)',
     dispatchSelected
       ? '#f8fafc'
       : dispatchHovered
         ? '#e2e8f0'
-        : 'rgba(229, 177, 67, 0.36)',
-    dispatchSelected ? 2.2 : 1.2
+        : 'rgba(229, 177, 67, 0.44)',
+    dispatchSelected ? 2.2 : 1.3
   );
   drawIsoText(
     ctx,
     cam,
-    10.5,
-    8.75,
+    10.6,
+    9.32,
     'EXPEDIÇÃO',
-    dispatchSelected ? '#f8fafc' : 'rgba(229, 177, 67, 0.68)',
+    dispatchSelected ? '#f8fafc' : 'rgba(229, 177, 67, 0.78)',
     8
   );
-
-  // Baias extras no Módulo 2 (se expandido)
-  if (engine.management.expansionLevel >= 2) {
-    [2, 3].forEach((idx) => {
-      const b = getAuxBayCoords(idx);
-      drawIsoFloorRect(
-        ctx,
-        cam,
-        b.x - 0.15,
-        b.y - 0.15,
-        2.5,
-        2.05,
-        0.008,
-        'rgba(74, 178, 212, 0.05)',
-        'rgba(74, 178, 212, 0.35)',
-        1.1
-      );
-      drawIsoText(ctx, cam, b.x + 1.1, b.y + 1.72, `BAIA L3-0${idx - 1}`, 'rgba(125,211,252,0.55)', 7);
-    });
-  }
 }
 
-function drawProductionHallFloorAndBack(
+function drawMaintenanceWorkshopProps(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera
+): void {
+  // Bancada de ferramentas + armário técnico na parede norte da Oficina de Manutenção
+  drawIsoBox(ctx, cam, 10.02, 0.55, 0, 1.55, 0.52, 0.58, {
+    top: '#64748b',
+    right: '#475569',
+    left: '#334155',
+  });
+  // Caixa de ferramentas vermelha sobre a bancada
+  drawIsoBox(ctx, cam, 10.16, 0.66, 0.58, 0.52, 0.3, 0.28, {
+    top: '#ef4444',
+    right: '#b91c1c',
+    left: '#991b1b',
+  });
+  // Armário cinza de peças sobressalentes
+  drawIsoBox(ctx, cam, 11.15, 0.58, 0, 0.52, 0.48, 1.12, {
+    top: '#718096',
+    right: '#4a5568',
+    left: '#2d3748',
+  });
+  // Balizadores de separação entre Montagem e Manutenção
+  [1.2, 2.6, 4.1].forEach((by) => {
+    drawIsoCylinder(ctx, cam, 9.88, by, 0, 0.06, 0.46, '#eba030', '#a16207');
+  });
+}
+
+function drawModularHallFloorAndSlots(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
+  hall: FactoryHall,
   engine: SimulationEngine,
-  realTimeSec: number
+  uiState: RenderContextState,
+  pickTargets: PickTarget[]
 ): void {
-  // Piso epóxi técnico do Galpão Ala 2
+  const b = getHallBounds(hall.wingIndex);
+
+  // Fundação elevada + piso epóxi técnico do galpão modular
+  drawIsoBox(ctx, cam, b.x, b.y, 0, b.w, b.d, 0.07, {
+    top: '#32475e',
+    right: '#243547',
+    left: '#1a2735',
+    stroke: 'rgba(96, 165, 250, 0.38)',
+  });
+
+  // Faixa de circulação interna (corredores laterais e corredor frontal)
   drawIsoFloorRect(
     ctx,
     cam,
-    12.25,
-    0.35,
-    6.95,
-    4.7,
-    0.01,
-    'rgba(48, 72, 96, 0.38)',
-    'rgba(96, 165, 250, 0.55)',
-    1.6
+    b.x + 0.1,
+    b.y + b.d - 0.48,
+    b.w - 0.2,
+    0.36,
+    0.078,
+    'rgba(15, 23, 34, 0.4)',
+    'rgba(235, 160, 48, 0.42)',
+    1.1
   );
-  // Demarcação das 2 baias internas de máquinas paralelas
-  [0, 1].forEach((bayIdx) => {
-    const b = getAuxBayCoords(bayIdx);
-    drawIsoFloorRect(
-      ctx,
-      cam,
-      b.x - 0.18,
-      b.y - 0.18,
-      2.56,
-      2.6,
-      0.014,
-      'rgba(235, 160, 48, 0.06)',
-      'rgba(235, 160, 48, 0.45)',
-      1.2
-    );
-    drawIsoText(
-      ctx,
-      cam,
-      b.x + 1.1,
-      b.y + 2.22,
-      `BAIA L2-0${bayIdx + 1}`,
-      'rgba(245, 194, 107, 0.68)',
-      7
-    );
-  });
 
-  // Colunas de aço traseiras e viga de ponte rolante
-  [12.3, 15.65, 19.0].forEach((px) => {
-    drawIsoBox(ctx, cam, px, 0.36, 0, 0.22, 0.22, 2.38, {
-      top: '#60748d',
-      right: '#435369',
-      left: '#2f3b4d',
+  // Parede lateral esquerda baixa (divisória entre alas com janela técnica)
+  drawIsoBox(ctx, cam, b.x, b.y, 0.07, 0.14, b.d - 0.45, 1.55, {
+    top: '#4f657e',
+    right: '#384b61',
+    left: '#283647',
+  });
+  // Parede traseira interna do galpão com acabamento claro
+  drawIsoBox(ctx, cam, b.x, b.y, 0.07, b.w, 0.16, 2.36, {
+    top: '#526882',
+    right: '#394b61',
+    left: '#2b3a4c',
+  });
+  // Janelas clerestório do galpão
+  [0.85, 3.6, 6.35].forEach((ox) => {
+    drawIsoBox(ctx, cam, b.x + ox, b.y + 0.14, 1.48, 1.85, 0.05, 0.62, {
+      top: '#bae6fd',
+      right: '#7dd3fc',
+      left: '#38bdf8',
     });
   });
+
+  // Colunas estruturais traseiras de aço
+  [0.04, b.w * 0.5 - 0.1, b.w - 0.24].forEach((ox) => {
+    drawIsoBox(ctx, cam, b.x + ox, b.y + 0.04, 0.07, 0.22, 0.22, b.h - 0.07, {
+      top: '#647991',
+      right: '#46586e',
+      left: '#313f50',
+    });
+  });
+
+  // Grade produtiva 4x2 interativa (espaços reais para instalação de máquinas)
+  for (let gy = 0; gy < hall.gridRows; gy++) {
+    for (let gx = 0; gx < hall.gridCols; gx++) {
+      const slot = getHallSlotWorldRect(hall.wingIndex, gx, gy);
+      const occupant = isSlotOccupied(
+        hall.id,
+        engine.management.installedAuxMachines,
+        gx,
+        gy
+      );
+      const slotKey = `hall_slot:${hall.id}:${gx}:${gy}`;
+      const isSelected =
+        uiState.selectedEntity?.kind === 'hall_slot' &&
+        uiState.selectedEntity.hallId === hall.id &&
+        uiState.selectedEntity.gridX === gx &&
+        uiState.selectedEntity.gridY === gy;
+      const isHovered = uiState.hoveredEntityKey === slotKey;
+
+      drawIsoFloorRect(
+        ctx,
+        cam,
+        slot.x + 0.06,
+        slot.y + 0.06,
+        slot.w - 0.12,
+        slot.d - 0.12,
+        0.082,
+        occupant
+          ? 'rgba(56, 189, 248, 0.08)'
+          : isSelected
+            ? 'rgba(235, 160, 48, 0.24)'
+            : isHovered
+              ? 'rgba(96, 165, 250, 0.18)'
+              : 'rgba(15, 23, 34, 0.26)',
+        occupant
+          ? 'rgba(56, 189, 248, 0.22)'
+          : isSelected
+            ? '#eba030'
+            : isHovered
+              ? '#93c5fd'
+              : 'rgba(148, 163, 184, 0.34)',
+        isSelected ? 2.1 : isHovered ? 1.6 : 1.0
+      );
+
+      if (!occupant) {
+        const coord = formatGridCoord(gx, gy);
+        drawIsoText(
+          ctx,
+          cam,
+          slot.x + slot.w * 0.5,
+          slot.y + slot.d * 0.5,
+          isHovered || isSelected ? `+ ${coord}` : coord,
+          isSelected
+            ? '#fde68a'
+            : isHovered
+              ? '#e0f2fe'
+              : 'rgba(186, 208, 230, 0.45)',
+          7.2
+        );
+        const bounds = computeWorldBounds(
+          cam,
+          slot.x + 0.12,
+          slot.y + 0.12,
+          slot.x + slot.w - 0.12,
+          slot.y + slot.d - 0.12,
+          0.25
+        );
+        pickTargets.push({
+          kind: 'hall_slot',
+          hallId: hall.id,
+          wingIndex: hall.wingIndex,
+          gridX: gx,
+          gridY: gy,
+          bounds,
+        });
+      }
+    }
+  }
+
   // Trilho longitudinal da ponte rolante (viga amarela industrial)
-  drawIsoBox(ctx, cam, 12.3, 0.4, 2.24, 6.9, 0.18, 0.18, {
+  drawIsoBox(ctx, cam, b.x + 0.06, b.y + 0.12, b.h - 0.24, b.w - 0.12, 0.18, 0.18, {
     top: '#eba030',
     right: '#c47e1c',
     left: '#995e10',
   });
-  // Carro da ponte rolante deslizando suavemente quando há máquinas ativas na Ala 2
-  const anyAuxRunning = engine.management.installedAuxMachines.some(
+
+  // Carro da ponte rolante deslizando quando há máquinas ativas neste galpão
+  const hallMachines = engine.management.installedAuxMachines.filter(
+    (m) => m.hallId === hall.id
+  );
+  const anyActive = hallMachines.some(
     (m) => m.status === 'RUNNING' || m.status === 'INSTALLING'
   );
-  const craneX = anyAuxRunning
-    ? 15.6 + Math.sin(realTimeSec * 0.55) * 2.1
-    : 14.2;
-  drawIsoBox(ctx, cam, craneX, 0.45, 2.08, 0.42, 4.35, 0.16, {
+  const craneOffset = anyActive
+    ? b.w * 0.5 + Math.sin(uiState.realTimeSec * 0.55 + hall.wingIndex) * (b.w * 0.32)
+    : b.w * 0.28;
+  drawIsoBox(ctx, cam, b.x + craneOffset, b.y + 0.22, b.h - 0.4, 0.42, b.d - 0.52, 0.16, {
     top: '#f2b84b',
     right: '#cc8f24',
     left: '#9d6a14',
   });
 }
 
-interface FacilityPlacement {
-  x: number;
-  y: number;
-  w: number;
-  d: number;
-  h: number;
-  wallTop: string;
-  wallRight: string;
-  wallLeft: string;
-  accent: string;
-  sign: string;
-  label: string;
-}
+type FacilityPlacement = FacilityWorldPlacement;
 
 function getFacilityPlacement(
   facility: FacilityState,
-  index: number,
+  _index: number,
   all: FacilityState[]
 ): FacilityPlacement {
   const sameTypeIndex = all
     .filter((item) => item.type === facility.type)
     .findIndex((item) => item.id === facility.id);
-
-  const positions: Record<FacilityType, FacilityPlacement> = {
-    locker_room: {
-      x: 0.35,
-      y: 5.9,
-      w: 2.35,
-      d: 1.75,
-      h: 1.55,
-      wallTop: '#566d84',
-      wallRight: '#3c4e61',
-      wallLeft: '#2a3847',
-      accent: '#90c2db',
-      sign: 'VESTIÁRIO',
-      label: 'VESTIÁRIO',
-    },
-    cafeteria: {
-      x: 2.95,
-      y: 5.9,
-      w: 2.45,
-      d: 1.85,
-      h: 1.65,
-      wallTop: '#8f6c4a',
-      wallRight: '#694e34',
-      wallLeft: '#4e3925',
-      accent: '#eab863',
-      sign: 'REFEITÓRIO',
-      label: 'REFEITÓRIO',
-    },
-    rest_area: {
-      x: 0.35,
-      y: 7.95,
-      w: 2.35,
-      d: 1.75,
-      h: 1.5,
-      wallTop: '#4a7569',
-      wallRight: '#35574e',
-      wallLeft: '#253f38',
-      accent: '#82cba7',
-      sign: 'DESCANSO',
-      label: 'DESCANSO',
-    },
-    admin_office: {
-      x: 2.95,
-      y: 7.95,
-      w: 2.48,
-      d: 1.82,
-      h: 2.05,
-      wallTop: '#506785',
-      wallRight: '#374961',
-      wallLeft: '#263447',
-      accent: '#8db9e6',
-      sign: 'ADMIN',
-      label: 'ADMINISTRAÇÃO',
-    },
-    vending: {
-      x: 5.62,
-      y: 6.2 + sameTypeIndex * 0.95,
-      w: 0.48,
-      d: 0.62,
-      h: 1.05,
-      wallTop: '#4b617a',
-      wallRight: '#314257',
-      wallLeft: '#223042',
-      accent: '#e8a44d',
-      sign: '',
-      label: 'LANCHES',
-    },
-    spare_machine: {
-      x: 10.05,
-      y: 1.35,
-      w: 1.65,
-      d: 2.05,
-      h: 1.25,
-      wallTop: '#646e78',
-      wallRight: '#465059',
-      wallLeft: '#323a42',
-      accent: '#e2ae52',
-      sign: 'RESERVA',
-      label: 'MÁQ. RESERVA',
-    },
-    production_hall: {
-      x: 12.25,
-      y: 0.35,
-      w: 6.95,
-      d: 4.7,
-      h: 2.38,
-      wallTop: '#4d647d',
-      wallRight: '#34475c',
-      wallLeft: '#253445',
-      accent: '#60a5fa',
-      sign: 'ALA 2',
-      label: 'GALPÃO ALA 2',
-    },
-    hr_office: {
-      x: 12.35,
-      y: 5.85,
-      w: 2.25,
-      d: 1.85,
-      h: 1.9,
-      wallTop: '#516987',
-      wallRight: '#394c63',
-      wallLeft: '#273649',
-      accent: '#93c5fd',
-      sign: 'RH',
-      label: 'RH',
-    },
-    sales_office: {
-      x: 14.85,
-      y: 5.85,
-      w: 2.25,
-      d: 1.85,
-      h: 1.95,
-      wallTop: '#63577d',
-      wallRight: '#493f5e',
-      wallLeft: '#342c45',
-      accent: '#c4b5fd',
-      sign: 'VENDAS',
-      label: 'VENDAS',
-    },
-    research_office: {
-      x: 17.3,
-      y: 5.85,
-      w: 2.05,
-      d: 1.85,
-      h: 1.85,
-      wallTop: '#4a6b7d',
-      wallRight: '#334d5c',
-      wallLeft: '#233845',
-      accent: '#67e8f9',
-      sign: 'PESQUISA',
-      label: 'PESQUISAS',
-    },
-    warehouse: {
-      x: 12.35 + sameTypeIndex * 7.45,
-      y: 7.95,
-      w: 2.45,
-      d: 1.82,
-      h: 2.15,
-      wallTop: '#76634b',
-      wallRight: '#574835',
-      wallLeft: '#403425',
-      accent: '#d6b078',
-      sign: 'ESTOQUE',
-      label: 'ALMOXARIFADO',
-    },
-    loading_dock: {
-      x: 15.0 + sameTypeIndex * 7.65,
-      y: 7.95,
-      w: 2.18,
-      d: 1.88,
-      h: 1.9,
-      wallTop: '#5f6a78',
-      wallRight: '#454f5b',
-      wallLeft: '#313943',
-      accent: '#eba030',
-      sign: 'DOCA',
-      label: 'DOCA CARGA',
-    },
-    quality_lab: {
-      x: 17.35,
-      y: 7.95,
-      w: 2.0,
-      d: 1.82,
-      h: 1.78,
-      wallTop: '#457063',
-      wallRight: '#315449',
-      wallLeft: '#233d35',
-      accent: '#6ee7b7',
-      sign: 'QUALIDADE',
-      label: 'QUALIDADE',
-    },
-    rd_lab: {
-      x: 19.8,
-      y: 0.45,
-      w: 3.4,
-      d: 2.35,
-      h: 2.25,
-      wallTop: '#4f6482',
-      wallRight: '#374861',
-      wallLeft: '#263447',
-      accent: '#a78bfa',
-      sign: 'CENTRO P&D',
-      label: 'LABORATÓRIO P&D',
-    },
-    training_center: {
-      x: 23.45,
-      y: 0.45,
-      w: 3.25,
-      d: 2.35,
-      h: 1.95,
-      wallTop: '#7c6a4a',
-      wallRight: '#5c4e36',
-      wallLeft: '#433826',
-      accent: '#f2cb79',
-      sign: 'TREINO',
-      label: 'TREINAMENTO',
-    },
-    marketing_office: {
-      x: 19.8,
-      y: 5.85,
-      w: 2.4,
-      d: 1.85,
-      h: 1.95,
-      wallTop: '#73577b',
-      wallRight: '#553f5c',
-      wallLeft: '#3d2c42',
-      accent: '#f0abfc',
-      sign: 'MARCA',
-      label: 'MARKETING',
-    },
-    recreation_area: {
-      x: 22.5,
-      y: 5.85,
-      w: 4.1,
-      d: 1.85,
-      h: 1.35,
-      wallTop: '#487562',
-      wallRight: '#345849',
-      wallLeft: '#254035',
-      accent: '#86efac',
-      sign: 'LAZER',
-      label: 'ÁREA DE LAZER',
-    },
-  };
-
-  return (
-    positions[facility.type] ?? {
-      x: 1 + index * 2.4,
-      y: 8,
-      w: 2.1,
-      d: 1.7,
-      h: 1.6,
-      wallTop: '#52677b',
-      wallRight: '#394a5b',
-      wallLeft: '#273442',
-      accent: '#9ac1d5',
-      sign: '',
-      label: facility.name.toUpperCase(),
-    }
-  );
+  return getFacilityWorldPlacement(facility.type, Math.max(0, sameTypeIndex));
 }
 
 function drawFacilityBuilding(
@@ -1171,24 +1220,48 @@ function drawFacilityBuilding(
       ctx.restore();
     }
   } else if (facility.type === 'production_hall') {
-    // Galpão Produtivo Ala 2: estrutura aberta cutaway (colunas frontais laterais + letreiro de fachada)
-    drawIsoBox(ctx, cam, p.x, p.y + p.d - 0.22, 0, 0.22, 0.22, 2.38, {
-      top: '#60748d',
-      right: '#435369',
-      left: '#2f3b4d',
+    // Galpão Produtivo Modular: colunas frontais, treliças cutaway de cobertura e fachada de acesso
+    drawIsoBox(ctx, cam, p.x, p.y + p.d - 0.22, 0.07, 0.22, 0.22, h - 0.07, {
+      top: '#647991',
+      right: '#46586e',
+      left: '#313f50',
     });
-    drawIsoBox(ctx, cam, p.x + p.w - 0.22, p.y + p.d - 0.22, 0, 0.22, 0.22, 2.38, {
-      top: '#60748d',
-      right: '#435369',
-      left: '#2f3b4d',
+    drawIsoBox(ctx, cam, p.x + p.w - 0.22, p.y + p.d - 0.22, 0.07, 0.22, 0.22, h - 0.07, {
+      top: '#647991',
+      right: '#46586e',
+      left: '#313f50',
     });
-    // Marquise / fachada superior do galpão
-    drawIsoBox(ctx, cam, p.x, p.y + p.d - 0.24, 2.15, p.w, 0.24, 0.26, {
+    // Coluna central de portão frontal (com grande vão livre de acesso à esquerda e direita)
+    drawIsoBox(ctx, cam, p.x + p.w * 0.5 - 0.1, p.y + p.d - 0.2, 0.07, 0.2, 0.2, h - 0.07, {
+      top: '#5d7187',
+      right: '#415266',
+      left: '#2d3a4a',
+    });
+    // Beiral e platibanda frontal do galpão
+    drawIsoBox(ctx, cam, p.x - 0.04, p.y + p.d - 0.26, h - 0.22, p.w + 0.08, 0.28, 0.26, {
       top: '#556c87',
       right: '#3b4e66',
       left: '#29384a',
     });
-    drawIsoBox(ctx, cam, p.x + 0.2, p.y + p.d - 0.02, 2.2, p.w - 0.4, 0.04, 0.1, {
+    // Treliças laterais de telhado cutaway (mostrando cobertura real sem ocultar o interior)
+    drawIsoBox(ctx, cam, p.x - 0.04, p.y, h - 0.14, 0.24, p.d, 0.16, {
+      top: '#5f7691',
+      right: '#44576e',
+      left: '#314052',
+    });
+    drawIsoBox(ctx, cam, p.x + p.w - 0.2, p.y, h - 0.14, 0.24, p.d, 0.16, {
+      top: '#5f7691',
+      right: '#44576e',
+      left: '#314052',
+    });
+    // Faixa traseira de cobertura com claraboia (corte arquitetônico no topo)
+    drawIsoBox(ctx, cam, p.x, p.y - 0.04, h - 0.06, p.w, 0.55, 0.14, {
+      top: '#647991',
+      right: '#47596e',
+      left: '#314052',
+    });
+    // Faixa luminosa de identificação na fachada do galpão
+    drawIsoBox(ctx, cam, p.x + 0.24, p.y + p.d - 0.01, h - 0.16, p.w - 0.48, 0.05, 0.1, {
       top: '#60a5fa',
       right: '#3b82f6',
       left: '#2563eb',
@@ -1511,126 +1584,285 @@ function drawAuxMachine(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
   aux: InstalledAuxMachine,
-  bx: number,
-  by: number,
+  rect: { x: number; y: number; w: number; d: number },
   engine: SimulationEngine,
   uiState: RenderContextState
 ): { minX: number; minY: number; maxX: number; maxY: number } {
+  const { x: bx, y: by, w: bw, d: bd } = rect;
   const isSelected =
     uiState.selectedEntity?.kind === 'aux_machine' &&
     uiState.selectedEntity.auxMachineId === aux.id;
   const isHovered = uiState.hoveredEntityKey === `aux_machine:${aux.id}`;
   const isRobotic = aux.type === 'aux_compact_line';
+  const isAssembly = aux.type === 'aux_assembly_cell';
   const prodColors = getProductPalette(engine.management.currentProduct, false);
+  const floorZ = 0.07;
 
-  drawShadowEllipse(ctx, cam, bx + 1.1, by + 1.0, 2.2, 2.0, 0.28);
+  drawShadowEllipse(ctx, cam, bx + bw * 0.5, by + bd * 0.52, bw * 0.92, bd * 0.92, 0.28);
 
   if (isSelected || isHovered) {
     drawIsoFloorRect(
       ctx,
       cam,
-      bx - 0.14,
-      by - 0.14,
-      2.48,
-      2.28,
-      0.016,
-      isSelected ? 'rgba(248,250,252,0.14)' : 'rgba(148,163,184,0.08)',
+      bx - 0.08,
+      by - 0.08,
+      bw + 0.16,
+      bd + 0.16,
+      floorZ + 0.02,
+      isSelected ? 'rgba(248,250,252,0.16)' : 'rgba(148,163,184,0.1)',
       isSelected ? '#f8fafc' : '#cbd5e1',
       isSelected ? 2.2 : 1.4
     );
   }
 
-  // Animação de chegada/instalação de máquina nova
+  // Animação física de montagem / instalação respeitando a área exata do equipamento
   if (aux.installRemainingMin > 0) {
     const progress =
       aux.installDurationMin > 0
         ? Math.max(0.15, 1 - aux.installRemainingMin / aux.installDurationMin)
         : 0.5;
-    drawIsoBox(ctx, cam, bx, by, 0, 2.2, 1.9, 0.42, {
+    // Perímetro de segurança de obra
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      bx - 0.06,
+      by - 0.06,
+      bw + 0.12,
+      bd + 0.12,
+      floorZ + 0.02,
+      'rgba(235, 160, 48, 0.14)',
+      'rgba(235, 160, 48, 0.78)',
+      1.6
+    );
+    // Base chumbada no piso
+    drawIsoBox(ctx, cam, bx, by, floorZ, bw, bd, 0.28, {
       top: '#475569',
       right: '#334155',
       left: '#1e293b',
     });
-    // Equipamento sendo baixado sobre a base
-    const liftZ = 0.42 + (1 - progress) * 0.65 + Math.sin(uiState.realTimeSec * 2.5) * 0.04;
-    drawIsoBox(ctx, cam, bx + 0.25, by + 0.25, liftZ, 1.7, 1.4, 1.05, {
-      top: isRobotic ? '#7c3aed' : '#0284c7',
-      right: isRobotic ? '#5b21b6' : '#0369a1',
-      left: isRobotic ? '#4c1d95' : '#075985',
+    // Pilares de andaime nos 4 cantos da área ocupada
+    [
+      [bx + 0.06, by + 0.06],
+      [bx + bw - 0.14, by + 0.06],
+      [bx + 0.06, by + bd - 0.14],
+      [bx + bw - 0.14, by + bd - 0.14],
+    ].forEach(([px, py]) => {
+      drawIsoBox(ctx, cam, px, py, floorZ + 0.28, 0.08, 0.08, 1.48, {
+        top: '#f0b94b',
+        right: '#c48920',
+        left: '#8c5e12',
+      });
     });
-    drawMaintenanceCone(ctx, cam, bx + 2.15, by + 1.95);
+    // Chassi do equipamento descendo sobre a base
+    const liftZ =
+      floorZ + 0.3 + (1 - progress) * 0.62 + Math.sin(uiState.realTimeSec * 2.5) * 0.035;
+    drawIsoBox(ctx, cam, bx + 0.18, by + 0.18, liftZ, bw - 0.36, bd - 0.36, 0.92, {
+      top: isRobotic ? '#7c3aed' : isAssembly ? '#0d9488' : '#0284c7',
+      right: isRobotic ? '#5b21b6' : isAssembly ? '#0f766e' : '#0369a1',
+      left: isRobotic ? '#4c1d95' : isAssembly ? '#115e59' : '#075985',
+    });
+    // Faísca de solda durante a montagem
+    if (Math.sin(uiState.realTimeSec * 12 + bx) > 0.62) {
+      const sp = worldToScreen(cam, bx + bw * 0.5, by + bd * 0.45, liftZ + 0.55);
+      ctx.save();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, Math.max(2.5, 4 * cam.zoom), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    drawMaintenanceCone(ctx, cam, bx + bw - 0.12, by + bd + 0.08);
     drawCompactCanvasBadge(
       ctx,
       cam,
-      bx + 1.1,
-      by + 0.95,
-      liftZ + 1.35,
+      bx + bw * 0.5,
+      by + bd * 0.5,
+      liftZ + 1.25,
       `INST. ${Math.ceil(aux.installRemainingMin)}m`,
       '#eba030',
       '#111722'
     );
-    return computeWorldBounds(cam, bx - 0.15, by - 0.15, bx + 2.35, by + 2.15, 2.5);
+    return computeWorldBounds(cam, bx - 0.1, by - 0.1, bx + bw + 0.1, by + bd + 0.1, 2.35);
   }
 
-  // Base industrial da célula paralela
-  drawIsoBox(ctx, cam, bx, by, 0, 2.2, 1.9, 0.46, {
-    top: '#3f4f63',
-    right: '#2c394a',
-    left: '#1d2734',
-  });
-
-  // Cabine CNC / Célula Robotizada com visor frontal e cabeçote móvel real
-  drawIsoBox(ctx, cam, bx + 0.12, by + 0.14, 0.46, 1.96, 1.62, 1.28, {
-    top: isRobotic ? '#5b4b8a' : '#2f5f7d',
-    right: isRobotic ? '#423569' : '#22475e',
-    left: isRobotic ? '#2f254c' : '#183446',
-  });
-
-  // Visor técnico frontal mostrando o cabeçote em movimento
-  drawIsoBox(ctx, cam, bx + 0.32, by + 1.73, 0.72, 1.56, 0.06, 0.72, {
-    top: '#0f172a',
-    right: '#1e293b',
-    left: '#0f172a',
-  });
-
-  // Movimento real do pórtico/braço dentro ou acima da célula
   const active = aux.status === 'RUNNING';
-  const headX = active
-    ? bx + 0.65 + Math.sin(aux.cycleProgress * Math.PI * 2) * 0.45
-    : bx + 0.95;
-  const headZ = active
-    ? 1.18 - Math.pow(Math.sin(aux.cycleProgress * Math.PI * 2), 2) * 0.24
-    : 1.24;
-  drawIsoBox(ctx, cam, headX, by + 1.72, headZ, 0.34, 0.12, 0.26, {
-    top: isRobotic ? '#f59e0b' : '#38bdf8',
-    right: isRobotic ? '#d97706' : '#0284c7',
-    left: isRobotic ? '#b45309' : '#0369a1',
-  });
-
-  // Peça usinada / saída de caixa na lateral direita
-  if (active) {
-    const slide = aux.cycleProgress > 0.65 ? (aux.cycleProgress - 0.65) / 0.35 : 0;
-    drawIsoBox(ctx, cam, bx + 2.08 + slide * 0.28, by + 0.75, 0.46, 0.32, 0.32, 0.24, {
-      top: prodColors.top,
-      right: prodColors.right,
-      left: prodColors.left,
-    });
-  }
-
-  // Farol/sinalizador de topo
   const lampColor =
     aux.status === 'RUNNING'
       ? '#34d399'
       : aux.status === 'MAINTENANCE'
         ? '#f59e0b'
         : '#ef4444';
-  drawIsoCylinder(ctx, cam, bx + 1.88, by + 0.35, 1.74, 0.1, 0.18, lampColor, lampColor);
 
-  if (aux.status === 'MAINTENANCE') {
-    drawMaintenanceCone(ctx, cam, bx + 2.2, by + 1.9);
+  if (isRobotic) {
+    // 2×2: Linha Modular Robotizada (grande célula com guarda-corpo, 2 mesas e braço articulado)
+    drawIsoBox(ctx, cam, bx, by, floorZ, bw, bd, 0.24, {
+      top: '#384759',
+      right: '#273342',
+      left: '#1b2430',
+    });
+    // Grade de proteção de segurança nas bordas traseira e lateral
+    drawIsoBox(ctx, cam, bx + 0.06, by + 0.06, floorZ + 0.24, bw - 0.12, 0.08, 0.72, {
+      top: '#eba030',
+      right: '#b87616',
+      left: '#85530d',
+    });
+    drawIsoBox(ctx, cam, bx + 0.06, by + 0.06, floorZ + 0.24, 0.08, bd - 0.12, 0.72, {
+      top: '#eba030',
+      right: '#b87616',
+      left: '#85530d',
+    });
+    // Gabinete de controle CNC/CLP à esquerda
+    drawIsoBox(ctx, cam, bx + 0.24, by + 0.32, floorZ + 0.24, 0.78, 1.15, 1.38, {
+      top: '#5b4b8a',
+      right: '#423569',
+      left: '#2f254c',
+    });
+    drawIsoBox(ctx, cam, bx + 0.36, by + 1.44, floorZ + 0.78, 0.52, 0.05, 0.44, {
+      top: '#38bdf8',
+      right: '#0284c7',
+      left: '#0369a1',
+    });
+    // Mesa de entrada e mesa de saída
+    drawIsoBox(ctx, cam, bx + 0.32, by + bd - 1.15, floorZ + 0.24, 1.15, 0.85, 0.56, {
+      top: '#64748b',
+      right: '#475569',
+      left: '#334155',
+    });
+    drawIsoBox(ctx, cam, bx + bw - 1.45, by + bd - 1.15, floorZ + 0.24, 1.15, 0.85, 0.56, {
+      top: '#64748b',
+      right: '#475569',
+      left: '#334155',
+    });
+    // Peças nas mesas
+    if (active) {
+      drawIsoBox(ctx, cam, bx + 0.68, by + bd - 0.9, floorZ + 0.8, 0.38, 0.36, 0.2, {
+        top: prodColors.top,
+        right: prodColors.right,
+        left: prodColors.left,
+      });
+      if (aux.cycleProgress > 0.55) {
+        drawIsoBox(ctx, cam, bx + bw - 1.05, by + bd - 0.9, floorZ + 0.8, 0.4, 0.38, 0.26, {
+          top: prodColors.boxTop,
+          right: prodColors.right,
+          left: prodColors.left,
+        });
+      }
+    }
+    // Pedestal central e braço robótico articulado varrendo a célula 2×2
+    const rx = bx + bw * 0.54;
+    const ry = by + bd * 0.45;
+    drawIsoCylinder(ctx, cam, rx, ry, floorZ + 0.24, 0.38, 0.52, '#334155', '#1e293b');
+    const sweep = active ? Math.sin(aux.cycleProgress * Math.PI * 2) : 0;
+    const dip = active ? Math.pow(Math.sin(aux.cycleProgress * Math.PI), 2) : 0;
+    const shoulder = worldToScreen(cam, rx, ry, floorZ + 0.86);
+    const elbow = worldToScreen(cam, rx + sweep * 0.58, ry + 0.25, floorZ + 1.88 - dip * 0.22);
+    const wrist = worldToScreen(cam, rx + sweep * 0.96, ry + 0.72, floorZ + 1.18 - dip * 0.28);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = Math.max(4.5, 7 * cam.zoom);
+    ctx.beginPath();
+    ctx.moveTo(shoulder.x, shoulder.y);
+    ctx.lineTo(elbow.x, elbow.y);
+    ctx.stroke();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = Math.max(3.5, 5.2 * cam.zoom);
+    ctx.beginPath();
+    ctx.moveTo(elbow.x, elbow.y);
+    ctx.lineTo(wrist.x, wrist.y);
+    ctx.stroke();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(elbow.x, elbow.y, Math.max(3, 4.8 * cam.zoom), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    drawIsoCylinder(ctx, cam, bx + 0.62, by + 0.55, floorZ + 1.62, 0.11, 0.2, lampColor, lampColor);
+  } else if (isAssembly) {
+    // 2×1: Estação de Montagem Automática (bancada dupla alongada com mini-esteira e 2 pórticos)
+    drawIsoBox(ctx, cam, bx, by, floorZ, bw, bd, 0.42, {
+      top: '#3e5263',
+      right: '#2c3d4c',
+      left: '#1e2b36',
+    });
+    // Mini-esteira longitudinal percorrendo a bancada 2×1
+    drawIsoBox(ctx, cam, bx + 0.14, by + bd * 0.34, floorZ + 0.42, bw - 0.28, bd * 0.38, 0.12, {
+      top: '#1e293b',
+      right: '#334155',
+      left: '#0f172a',
+    });
+    // Peça deslizando pela mini-esteira interna
+    if (active) {
+      const px = bx + 0.28 + aux.cycleProgress * (bw - 0.92);
+      drawIsoBox(ctx, cam, px, by + bd * 0.42, floorZ + 0.54, 0.34, 0.3, 0.18, {
+        top: prodColors.top,
+        right: prodColors.right,
+        left: prodColors.left,
+      });
+    }
+    // Dois pórticos pneumáticos sincronizados
+    [0.24, 0.66].forEach((frac, idx) => {
+      const gx = bx + bw * frac;
+      drawIsoBox(ctx, cam, gx, by + 0.14, floorZ + 0.42, 0.55, bd - 0.28, 0.92, {
+        top: '#1d6f73',
+        right: '#155458',
+        left: '#0e3c3f',
+      });
+      const dip = active
+        ? Math.pow(Math.sin((aux.cycleProgress + idx * 0.4) * Math.PI * 2), 2) * 0.26
+        : 0;
+      drawIsoBox(ctx, cam, gx + 0.12, by + bd * 0.36, floorZ + 0.98 - dip, 0.3, 0.3, 0.32, {
+        top: '#38bdf8',
+        right: '#0284c7',
+        left: '#0369a1',
+      });
+    });
+    drawIsoCylinder(ctx, cam, bx + bw - 0.26, by + 0.28, floorZ + 1.34, 0.09, 0.18, lampColor, lampColor);
+  } else {
+    // 1×1: Célula CNC Modular compacta
+    drawIsoBox(ctx, cam, bx, by, floorZ, bw, bd, 0.4, {
+      top: '#3f4f63',
+      right: '#2c394a',
+      left: '#1d2734',
+    });
+    drawIsoBox(ctx, cam, bx + 0.1, by + 0.1, floorZ + 0.4, bw - 0.2, bd - 0.2, 1.18, {
+      top: '#2f5f7d',
+      right: '#22475e',
+      left: '#183446',
+    });
+    // Visor frontal com cabeçote CNC em movimento real
+    drawIsoBox(ctx, cam, bx + 0.24, by + bd - 0.12, floorZ + 0.62, bw - 0.48, 0.06, 0.68, {
+      top: '#0f172a',
+      right: '#1e293b',
+      left: '#0f172a',
+    });
+    const headX = active
+      ? bx + bw * 0.36 + Math.sin(aux.cycleProgress * Math.PI * 2) * (bw * 0.22)
+      : bx + bw * 0.42;
+    const headZ = active
+      ? floorZ + 1.06 - Math.pow(Math.sin(aux.cycleProgress * Math.PI * 2), 2) * 0.22
+      : floorZ + 1.12;
+    drawIsoBox(ctx, cam, headX, by + bd - 0.13, headZ, 0.28, 0.12, 0.24, {
+      top: '#38bdf8',
+      right: '#0284c7',
+      left: '#0369a1',
+    });
+    if (active && aux.cycleProgress > 0.68) {
+      drawIsoBox(ctx, cam, bx + bw - 0.16, by + bd * 0.44, floorZ + 0.4, 0.26, 0.26, 0.2, {
+        top: prodColors.top,
+        right: prodColors.right,
+        left: prodColors.left,
+      });
+    }
+    drawIsoCylinder(ctx, cam, bx + bw - 0.28, by + 0.28, floorZ + 1.58, 0.09, 0.18, lampColor, lampColor);
   }
 
-  return computeWorldBounds(cam, bx - 0.15, by - 0.15, bx + 2.4, by + 2.15, 2.2);
+  if (aux.status === 'MAINTENANCE') {
+    drawMaintenanceCone(ctx, cam, bx + bw - 0.1, by + bd + 0.08);
+    drawMaintenanceBeacon(ctx, cam, bx + bw * 0.5, by + bd * 0.5, floorZ + 1.65, uiState.realTimeSec);
+  }
+
+  return computeWorldBounds(cam, bx - 0.08, by - 0.08, bx + bw + 0.08, by + bd + 0.08, 2.05);
 }
 
 interface ForkliftPose {
@@ -1647,14 +1879,15 @@ function computeForkliftPose(
   expansionLevel: number,
   engine: SimulationEngine
 ): ForkliftPose {
-  const maxX = expansionLevel >= 1 ? 13.4 : 10.6;
+  const maxX = Math.max(10.6, getCampusWidth(expansionLevel) - 1.6);
+  const midX = Math.min(maxX - 2, 5.4 + expansionLevel * 3.2);
   const waypoints = [
-    { x: 1.3, y: 5.42, pause: 1.8, carry: false }, // Próximo à matéria-prima
-    { x: 5.4, y: 5.42, pause: 0.2, carry: true },
-    { x: maxX, y: 5.42, pause: 1.6, carry: true }, // Expedição / Ala 2
-    { x: 5.4, y: 5.42, pause: 0.2, carry: false },
+    { x: 1.3, y: 5.46, pause: 1.8, carry: false },
+    { x: midX, y: 5.46, pause: 0.2, carry: true },
+    { x: maxX, y: 5.46, pause: 1.5, carry: true },
+    { x: midX, y: 5.46, pause: 0.2, carry: false },
   ];
-  const speed = 1.65;
+  const speed = 1.95;
   let totalTime = 0;
   const segs: Array<{
     from: (typeof waypoints)[number];
@@ -1666,7 +1899,7 @@ function computeForkliftPose(
     const from = waypoints[i];
     const to = waypoints[(i + 1) % waypoints.length];
     const dist = Math.hypot(to.x - from.x, to.y - from.y);
-    const moveT = dist / speed;
+    const moveT = Math.max(0.4, dist / speed);
     segs.push({ from, to, moveT, pauseT: from.pause });
     totalTime += from.pause + moveT;
   }
@@ -1681,7 +1914,9 @@ function computeForkliftPose(
         dirX: s.to.x >= s.from.x ? 1 : -1,
         dirY: 0,
         forkZ: 0.08 + liftPhase * 0.24,
-        carryingBox: s.from.carry && (engine.management.rawMaterial > 0 || engine.management.finishedGoods > 0),
+        carryingBox:
+          s.from.carry &&
+          (engine.management.rawMaterial > 0 || engine.management.finishedGoods > 0),
       };
     }
     t -= s.pauseT;
@@ -1693,12 +1928,14 @@ function computeForkliftPose(
         dirX: s.to.x >= s.from.x ? 1 : -1,
         dirY: 0,
         forkZ: 0.14,
-        carryingBox: s.to.carry && (engine.management.rawMaterial > 0 || engine.management.finishedGoods > 0),
+        carryingBox:
+          s.to.carry &&
+          (engine.management.rawMaterial > 0 || engine.management.finishedGoods > 0),
       };
     }
     t -= s.moveT;
   }
-  return { x: 1.3, y: 5.42, dirX: 1, dirY: 0, forkZ: 0.12, carryingBox: false };
+  return { x: 1.3, y: 5.46, dirX: 1, dirY: 0, forkZ: 0.12, carryingBox: false };
 }
 
 function drawAnimatedForklift(
@@ -1710,7 +1947,6 @@ function drawAnimatedForklift(
   const { x, y, dirX, forkZ, carryingBox } = pose;
   drawShadowEllipse(ctx, cam, x, y, 0.92, 0.56, 0.28);
 
-  // Rodas
   drawIsoBox(ctx, cam, x - 0.3, y - 0.22, 0, 0.16, 0.44, 0.14, {
     top: '#1f2937',
     right: '#111827',
@@ -1722,26 +1958,22 @@ function drawAnimatedForklift(
     left: '#090d14',
   });
 
-  // Corpo amarelo industrial + contrapeso
   drawIsoBox(ctx, cam, x - 0.34, y - 0.2, 0.12, 0.68, 0.4, 0.28, {
     top: '#f5b038',
     right: '#d48d1e',
     left: '#a36811',
   });
-  // Gaiola de proteção do operador
   drawIsoBox(ctx, cam, x - 0.22, y - 0.17, 0.4, 0.44, 0.34, 0.34, {
     top: '#334155',
     right: '#1e293b',
     left: '#0f172a',
   });
-  // Mastro vertical na frente conforme direção
   const mastX = dirX > 0 ? x + 0.34 : x - 0.42;
   drawIsoBox(ctx, cam, mastX, y - 0.18, 0.08, 0.08, 0.36, 0.72, {
     top: '#64748b',
     right: '#475569',
     left: '#334155',
   });
-  // Garfos e carga transportada
   const forkX = dirX > 0 ? x + 0.42 : x - 0.72;
   drawIsoBox(ctx, cam, forkX, y - 0.14, forkZ, 0.32, 0.28, 0.04, {
     top: '#94a3b8',
@@ -1761,54 +1993,84 @@ function drawAnimatedForklift(
 function getStaffPlacement(
   role: string,
   index: number,
-  facilities: FacilityState[],
+  engine: SimulationEngine,
+  operationalHalls: FactoryHall[],
   realTimeSec: number
 ): { x: number; y: number } | null {
-  const walk = Math.sin(realTimeSec * 0.9 + index * 1.7) * 0.35;
-  const map: Record<string, { facility: FacilityType; x: number; y: number }> = {
-    hr: { facility: 'hr_office', x: 13.4, y: 7.78 },
-    sales: { facility: 'sales_office', x: 15.9, y: 7.78 },
-    researcher: { facility: 'research_office', x: 18.2, y: 7.78 },
-    quality: { facility: 'quality_lab', x: 18.2, y: 9.82 },
-    marketer: { facility: 'marketing_office', x: 20.9, y: 7.78 },
-    engineer: { facility: 'rd_lab', x: 21.3, y: 2.95 },
-    trainer: { facility: 'training_center', x: 24.9, y: 2.95 },
-    manager: { facility: 'admin_office', x: 4.1, y: 9.82 },
+  const facilities = engine.management.facilities;
+  const walk = Math.sin(realTimeSec * 0.85 + index * 1.7) * 0.45;
+
+  if (role === 'operator') {
+    // Operadores extras circulam pelos galpões modulares ativos (ou pela linha principal)
+    if (operationalHalls.length > 0) {
+      const hall = operationalHalls[index % operationalHalls.length];
+      const hb = getHallBounds(hall.wingIndex);
+      return {
+        x: hb.x + hb.w * (0.28 + ((index * 0.29) % 0.5)) + walk * 0.8,
+        y: hb.y + hb.d - 0.3,
+      };
+    }
+    return {
+      x: 5.75 + (index % 3) * 0.55 + walk * 0.35,
+      y: 5.5 + (Math.floor(index / 3) % 2) * 0.22,
+    };
+  }
+
+  if (role === 'mechanic') {
+    // Mecânicos patrulham entre a Oficina de Manutenção e máquinas em serviço/instalação
+    const maintMachine = (['press', 'assembly', 'packaging'] as MachineId[]).find(
+      (id) =>
+        engine.machines[id].status === 'MAINTENANCE' ||
+        engine.machines[id].installRemainingMin > 0
+    );
+    if (maintMachine === 'press') return { x: 3.6 + walk * 0.25, y: 4.35 };
+    if (maintMachine === 'assembly') return { x: 8.1 + walk * 0.25, y: 4.25 };
+    if (maintMachine === 'packaging') return { x: 8.85 + walk * 0.25, y: 8.35 };
+    return {
+      x: 10.65 + walk * 0.5,
+      y: 4.32 + (index % 2) * 0.26,
+    };
+  }
+
+  if (role === 'supervisor') {
+    const span = Math.min(14, getCampusWidth(engine.management.expansionLevel) * 0.42);
+    return {
+      x: 5.8 + (Math.sin(realTimeSec * 0.32 + index) * 0.5 + 0.5) * span,
+      y: 5.38 + (index % 2) * 0.16,
+    };
+  }
+
+  if (role === 'cleaner') {
+    return {
+      x: 2.8 + walk * 1.15,
+      y: 7.84 + (index % 2) * 0.1,
+    };
+  }
+
+  const roleToFacility: Partial<Record<string, FacilityType>> = {
+    hr: 'hr_office',
+    sales: 'sales_office',
+    researcher: 'research_office',
+    quality: 'quality_lab',
+    marketer: 'marketing_office',
+    engineer: 'rd_lab',
+    trainer: 'training_center',
+    manager: 'admin_office',
   };
-  if (role === 'operator')
-    return {
-      x: 5.8 + (index % 3) * 0.55 + walk * 0.3,
-      y: 5.55 + (Math.floor(index / 3) % 2) * 0.3,
-    };
-  if (role === 'mechanic')
-    return {
-      x: 4.3 + (index % 2) * 0.5 + walk * 0.6,
-      y: 4.85 + (index % 3) * 0.2,
-    };
-  if (role === 'supervisor')
-    return {
-      x: 5.2 + walk * 1.4,
-      y: 5.38 + (index % 2) * 0.2,
-    };
-  if (role === 'cleaner')
-    return {
-      x: 2.8 + walk * 1.1,
-      y: 7.82 + (index % 2) * 0.12,
-    };
-  const placement = map[role];
-  if (!placement) return null;
-  const active = facilities.some(
+  const facType = roleToFacility[role];
+  if (!facType) return null;
+  const activeFac = facilities.find(
     (facility) =>
-      facility.type === placement.facility &&
+      facility.type === facType &&
       facility.constructionRemainingMin <= 0 &&
       facility.repairRemainingMin <= 0
   );
-  return active
-    ? {
-        x: placement.x + (index % 2) * 0.3 + walk * 0.25,
-        y: placement.y + Math.floor(index / 2) * 0.22,
-      }
-    : null;
+  if (!activeFac) return null;
+  const placement = getFacilityWorldPlacement(facType, 0);
+  return {
+    x: placement.doorX + walk * 0.35 + (index % 2) * 0.22,
+    y: placement.doorY,
+  };
 }
 
 function drawManagementEmployee(
@@ -2785,6 +3047,31 @@ function drawInstallRigOverlay(
   remainingMin: number,
   realTimeSec: number
 ): void {
+  // Pórtico provisório de montagem ao redor do equipamento em substituição
+  drawIsoFloorRect(
+    ctx,
+    cam,
+    wx - 1.05,
+    wy - 0.95,
+    2.1,
+    1.9,
+    0.02,
+    'rgba(56, 189, 248, 0.12)',
+    'rgba(235, 160, 48, 0.72)',
+    1.6
+  );
+  [
+    [wx - 0.96, wy - 0.88],
+    [wx + 0.88, wy - 0.88],
+    [wx - 0.96, wy + 0.82],
+    [wx + 0.88, wy + 0.82],
+  ].forEach(([px, py]) => {
+    drawIsoBox(ctx, cam, px, py, 0, 0.08, 0.08, Math.min(2.2, wz - 0.35), {
+      top: '#f0b94b',
+      right: '#c48920',
+      left: '#8c5e12',
+    });
+  });
   const pulse = Math.sin(realTimeSec * 5) * 0.05;
   drawCompactCanvasBadge(
     ctx,
@@ -3143,14 +3430,27 @@ function drawMachineLabels(
     );
   }
 
-  // Rótulos das máquinas paralelas no Galpão Ala 2
+  // Rótulos das máquinas instaladas nos galpões modulares
   const selectedAuxId =
     uiState.selectedEntity?.kind === 'aux_machine'
       ? uiState.selectedEntity.auxMachineId
       : null;
+  const opHalls = new Set(getOperationalHalls(engine.management.facilities).map((h) => h.id));
   for (const aux of engine.management.installedAuxMachines) {
-    const bay = getAuxBayCoords(aux.bayIndex);
-    const p = worldToScreen(cam, bay.x + 1.1, bay.y + 0.95, 2.25);
+    if (!opHalls.has(aux.hallId)) continue;
+    const rect = getMachineWorldRect(
+      aux.wingIndex,
+      aux.gridX,
+      aux.gridY,
+      aux.footprintW,
+      aux.footprintH
+    );
+    const p = worldToScreen(
+      cam,
+      rect.x + rect.w * 0.5,
+      rect.y + rect.d * 0.5,
+      aux.type === 'aux_compact_line' ? 2.28 : 2.12
+    );
     const isSelected = selectedAuxId === aux.id;
     const label =
       aux.installRemainingMin > 0
@@ -3192,12 +3492,14 @@ function drawLabelPlate(
   textColor: string
 ): void {
   ctx.save();
-  ctx.font = `600 ${Math.max(10, Math.round(11 * cam.zoom))}px "JetBrains Mono", monospace`;
+  const fontSize = Math.max(8, Math.round(11 * cam.zoom));
+  ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
   const textW = ctx.measureText(label).width;
-  const dotR = Math.max(2.5, 3 * cam.zoom);
-  const padX = 7 * cam.zoom;
-  const boxW = textW + padX * 2 + dotR * 2 + 5;
-  const boxH = Math.max(18, 20 * cam.zoom);
+  const dotR = Math.max(2, 3 * cam.zoom);
+  const padX = Math.max(4, 7 * cam.zoom);
+  const gap = Math.max(3.5, 5 * cam.zoom);
+  const boxW = textW + padX * 2 + dotR * 2 + gap;
+  const boxH = Math.max(14, 20 * cam.zoom);
 
   ctx.fillStyle = isSelected ? 'rgba(15, 23, 34, 0.96)' : 'rgba(15, 21, 30, 0.88)';
   ctx.strokeStyle = borderColor;
@@ -3216,7 +3518,7 @@ function drawLabelPlate(
   ctx.fillStyle = textColor;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, dotX + dotR + 5, py + 0.5);
+  ctx.fillText(label, dotX + dotR + gap, py + 0.5);
   ctx.restore();
 }
 

@@ -28,6 +28,15 @@ import {
   getAuxMachineDefinition,
   getProductResearchDefinition,
 } from './equipmentCatalog';
+import {
+  canPlaceMachineInHall,
+  findFreePlacementInHalls,
+  formatGridCoord,
+  getExpansionCost,
+  getExpansionDuration,
+  getOperationalHalls,
+  MAX_EXPANSION_LEVEL,
+} from './factoryLayout';
 
 export interface FacilityDefinition {
   type: FacilityType;
@@ -56,7 +65,7 @@ export const FACILITY_DEFINITIONS: FacilityDefinition[] = [
   { type: 'training_center', name: 'Centro de treinamento', description: 'Permite cursos mais rápidos, certificações e ganho maior de conhecimento.', cost: 6200, buildMinutes: 115, expansionRequired: 2, productivityBonus: 0.016 },
   { type: 'recreation_area', name: 'Área de lazer', description: 'Melhora moral, recuperação e retenção dos funcionários.', cost: 5100, buildMinutes: 95, expansionRequired: 2, productivityBonus: 0.028 },
   { type: 'spare_machine', name: 'Máquina reserva antiga', description: 'Equipamento usado, mais lento, mas permite manter parte da produção durante uma manutenção prolongada.', cost: 7900, buildMinutes: 180, expansionRequired: 1, productivityBonus: 0.007 },
-  { type: 'production_hall', name: 'Galpão produtivo (Ala 2)', description: 'Amplia a área fabril com ponte rolante e baias para instalar novas células e linhas paralelas.', cost: 7400, buildMinutes: 85, expansionRequired: 1, productivityBonus: 0.032 },
+  { type: 'production_hall', name: 'Galpão produtivo modular', description: 'Constrói uma nova ala produtiva com piso técnico, ponte rolante e 8 espaços (4×2) para instalar máquinas.', cost: 7400, buildMinutes: 85, expansionRequired: 1, productivityBonus: 0.032 },
 ];
 
 
@@ -430,6 +439,30 @@ export function getFacilityDefinition(type: FacilityType): FacilityDefinition {
 export function startFacilityConstruction(state: ManagementState, type: FacilityType): boolean {
   const def = getFacilityDefinition(type);
   const count = state.facilities.filter((facility) => facility.type === type).length;
+
+  if (type === 'production_hall') {
+    if (count >= MAX_EXPANSION_LEVEL) return false;
+    const requiredExpansion = count + 1;
+    const cost = def.cost + count * 1200;
+    if (state.expansionLevel < requiredExpansion || state.cash < cost) return false;
+    const wingLabel = `Ala ${count + 2}`;
+    const hallName = `Galpão produtivo (${wingLabel})`;
+    postAccounting(state, 'investment', `Construção: ${hallName}`, -cost);
+    const facility: FacilityState = {
+      id: `FAC-${state.nextFacilityId++}`,
+      type,
+      name: hallName,
+      level: 1,
+      condition: 100,
+      constructionRemainingMin: def.buildMinutes,
+      repairRemainingMin: 0,
+      issue: null,
+      issueSeverity: 0,
+    };
+    state.facilities.push(facility);
+    return true;
+  }
+
   const repeatable = type === 'vending' || type === 'warehouse' || type === 'loading_dock';
   if (!repeatable && count > 0) return false;
   if (repeatable && count >= 2) return false;
@@ -439,7 +472,7 @@ export function startFacilityConstruction(state: ManagementState, type: Facility
   const facility: FacilityState = {
     id: `FAC-${state.nextFacilityId++}`,
     type,
-    name: def.name,
+    name: count > 0 ? `${def.name} ${count + 1}` : def.name,
     level: 1,
     condition: 100,
     constructionRemainingMin: def.buildMinutes,
@@ -452,13 +485,18 @@ export function startFacilityConstruction(state: ManagementState, type: Facility
 }
 
 export function expandFactory(state: ManagementState): boolean {
-  if (state.expansionLevel + (state.expansionRemainingMin > 0 ? 1 : 0) >= 2 || state.expansionRemainingMin > 0) return false;
+  if (
+    state.expansionLevel + (state.expansionRemainingMin > 0 ? 1 : 0) >= MAX_EXPANSION_LEVEL ||
+    state.expansionRemainingMin > 0
+  ) {
+    return false;
+  }
   const nextLevel = state.expansionLevel + 1;
-  const cost = nextLevel === 1 ? 9200 : 14800;
+  const cost = getExpansionCost(nextLevel);
   if (state.cash < cost) return false;
   postAccounting(state, 'investment', `Obra de expansão industrial · módulo ${nextLevel}`, -cost);
   state.expansionTargetLevel = nextLevel;
-  state.expansionRemainingMin = nextLevel === 1 ? 180 : 300;
+  state.expansionRemainingMin = getExpansionDuration(nextLevel);
   return true;
 }
 
@@ -1055,28 +1093,61 @@ export function startProductResearch(
 export function buyAuxMachine(
   state: ManagementState,
   type: AuxMachineType,
-  elapsedMin: number
+  elapsedMin: number,
+  preferredPlacement?: { hallId: string; gridX: number; gridY: number }
 ): InstalledAuxMachine | null {
   const def = getAuxMachineDefinition(type);
-  const hasHall = state.facilities.some(
-    (f) =>
-      f.type === 'production_hall' &&
-      f.constructionRemainingMin <= 0 &&
-      f.repairRemainingMin <= 0 &&
-      !f.issue
-  );
-  if (def.requiresProductionHall && !hasHall) return null;
   if (state.expansionLevel < def.expansionRequired) return null;
-  const maxBays = state.expansionLevel >= 2 ? 4 : 2;
-  if (state.installedAuxMachines.length >= maxBays) return null;
-  const sameTypeCount = state.installedAuxMachines.filter((m) => m.type === type).length;
-  if (sameTypeCount >= def.maxUnits) return null;
+
+  const operationalHalls = getOperationalHalls(state.facilities);
+  if (operationalHalls.length === 0) return null;
+
+  let placement: { hallId: string; wingIndex: number; gridX: number; gridY: number } | null = null;
+  if (preferredPlacement) {
+    const hall = operationalHalls.find((h) => h.id === preferredPlacement.hallId);
+    if (
+      !hall ||
+      !canPlaceMachineInHall(
+        hall,
+        state.installedAuxMachines,
+        preferredPlacement.gridX,
+        preferredPlacement.gridY,
+        def.footprintW,
+        def.footprintH
+      )
+    ) {
+      return null;
+    }
+    placement = {
+      hallId: hall.id,
+      wingIndex: hall.wingIndex,
+      gridX: preferredPlacement.gridX,
+      gridY: preferredPlacement.gridY,
+    };
+  } else {
+    placement = findFreePlacementInHalls(
+      operationalHalls,
+      state.installedAuxMachines,
+      def.footprintW,
+      def.footprintH
+    );
+  }
+
+  if (!placement) return null;
   if (state.cash < def.cost) return null;
 
-  const id = `AUX-${String(state.nextAuxMachineId++).padStart(2, '0')}`;
+  const seq = state.nextAuxMachineId++;
+  const id = `AUX-${String(seq).padStart(2, '0')}`;
   const bayIndex = state.installedAuxMachines.length;
-  const code = `${def.codePrefix}-${bayIndex + 1}`;
-  postAccounting(state, 'investment', `Compra de equipamento: ${def.name} (${code})`, -def.cost, elapsedMin);
+  const code = `A${placement.wingIndex + 1}-${def.codePrefix}-${seq}`;
+  const coordLabel = formatGridCoord(placement.gridX, placement.gridY);
+  postAccounting(
+    state,
+    'investment',
+    `Compra de equipamento: ${def.name} (${code} · ${coordLabel})`,
+    -def.cost,
+    elapsedMin
+  );
 
   const unit: InstalledAuxMachine = {
     id,
@@ -1084,6 +1155,12 @@ export function buyAuxMachine(
     code,
     name: `${def.name} ${code}`,
     bayIndex,
+    hallId: placement.hallId,
+    wingIndex: placement.wingIndex,
+    gridX: placement.gridX,
+    gridY: placement.gridY,
+    footprintW: def.footprintW,
+    footprintH: def.footprintH,
     status: 'INSTALLING',
     installDurationMin: def.installMinutes,
     installRemainingMin: def.installMinutes,

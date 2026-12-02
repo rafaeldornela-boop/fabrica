@@ -1,9 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { SelectedEntity } from '../canvas/factoryRenderer';
 import {
+  AUX_MACHINE_CATALOG,
   getAuxMachineDefinition,
   getMachineModel,
 } from '../engine/equipmentCatalog';
+import {
+  canPlaceMachineInHall,
+  formatGridCoord,
+  getAllModularHalls,
+  getHallOccupancyStats,
+  getOperationalHalls,
+} from '../engine/factoryLayout';
 import {
   estimateLogisticsRoute,
   LOGISTICS_STOPS,
@@ -22,6 +30,7 @@ import {
   INVESTIGATION_DURATIONS_MIN,
 } from '../engine/investigationSystem';
 import {
+  AuxMachineType,
   EmployeeBehavior,
   InterventionType,
   InvestigationTool,
@@ -72,6 +81,10 @@ interface ContextualSheetProps {
   onCallEmployeeBack: (employeeId: string) => void;
   onDispatchVehicle: () => void;
   onResolveFacilityIssue: (facilityId: string) => void;
+  onBuyAuxMachine: (
+    type: AuxMachineType,
+    placement?: { hallId: string; gridX: number; gridY: number }
+  ) => void;
   onMaintainAuxMachine: (auxId: string) => void;
   onSelectEntity: (entity: SelectedEntity | null) => void;
   onOpenManagement: (tab: ManagementTabId) => void;
@@ -141,6 +154,7 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onCallEmployeeBack,
   onDispatchVehicle,
   onResolveFacilityIssue,
+  onBuyAuxMachine,
   onMaintainAuxMachine,
   onSelectEntity,
   onOpenManagement,
@@ -288,6 +302,20 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           snapshot={snapshot}
           onResolveFacilityIssue={onResolveFacilityIssue}
           onOpenStructure={() => onOpenManagement('structure')}
+          onOpenProduction={() => onOpenManagement('production')}
+          onClose={onClose}
+        />
+      )}
+
+      {entity.kind === 'hall_slot' && (
+        <HallSlotSheetBody
+          hallId={entity.hallId}
+          wingIndex={entity.wingIndex}
+          gridX={entity.gridX}
+          gridY={entity.gridY}
+          snapshot={snapshot}
+          onBuyAuxMachine={onBuyAuxMachine}
+          onOpenProduction={() => onOpenManagement('production')}
           onClose={onClose}
         />
       )}
@@ -817,12 +845,14 @@ const AuxMachineSheetBody: React.FC<{
     !isMaintaining &&
     snapshot.management.cash >= def.maintenanceCost;
 
+  const locationLabel = `Ala ${aux.wingIndex + 1} · ${formatGridCoord(aux.gridX, aux.gridY)} · ${aux.footprintW}×${aux.footprintH}`;
+
   return (
     <>
       <SheetHeader
         icon={<CogIcon className="w-5 h-5 text-[#4ab2d4]" />}
         title={`${aux.code} · ${def.shortName}`}
-        statusText={statusText}
+        statusText={`${locationLabel} · ${statusText}`}
         statusColor={statusColor}
         elapsedMin={snapshot.elapsedMin}
         onClose={onClose}
@@ -1274,12 +1304,14 @@ const FacilitySheetBody: React.FC<{
   snapshot: SimulationSnapshot;
   onResolveFacilityIssue: (facilityId: string) => void;
   onOpenStructure: () => void;
+  onOpenProduction: () => void;
   onClose: () => void;
 }> = ({
   facilityId,
   snapshot,
   onResolveFacilityIssue,
   onOpenStructure,
+  onOpenProduction,
   onClose,
 }) => {
   const facility = snapshot.management.facilities.find((f) => f.id === facilityId);
@@ -1288,6 +1320,15 @@ const FacilitySheetBody: React.FC<{
   const isBuilding = facility.constructionRemainingMin > 0;
   const isRepairing = facility.repairRemainingMin > 0;
   const hasIssue = Boolean(facility.issue) && !isRepairing;
+  const isHall = facility.type === 'production_hall';
+  const hallObj = isHall
+    ? getAllModularHalls(snapshot.management.facilities).find(
+        (h) => h.facilityId === facility.id
+      )
+    : undefined;
+  const hallStats = hallObj
+    ? getHallOccupancyStats([hallObj], snapshot.management.installedAuxMachines)
+    : null;
 
   const statusText = isBuilding
     ? `Em obra · ${Math.ceil(facility.constructionRemainingMin)}m`
@@ -1295,7 +1336,9 @@ const FacilitySheetBody: React.FC<{
       ? `Em reparo · ${Math.ceil(facility.repairRemainingMin)}m`
       : hasIssue
         ? facility.issue ?? 'Atenção necessária'
-        : 'Operacional';
+        : hallStats
+          ? `Operacional · ${hallStats.freeTiles}/${hallStats.totalTiles} espaços livres`
+          : 'Operacional';
 
   return (
     <>
@@ -1328,8 +1371,18 @@ const FacilitySheetBody: React.FC<{
             tone={facility.condition < 65 ? 'text-[#eba030]' : 'text-[#42ba84]'}
           />
           <MiniStat
-            label="Situação"
-            value={isBuilding ? 'Obra' : isRepairing ? 'Reparo' : hasIssue ? 'Falha' : 'OK'}
+            label={hallStats ? 'Espaço ocupado' : 'Situação'}
+            value={
+              hallStats
+                ? `${hallStats.usedTiles}/${hallStats.totalTiles}`
+                : isBuilding
+                  ? 'Obra'
+                  : isRepairing
+                    ? 'Reparo'
+                    : hasIssue
+                      ? 'Falha'
+                      : 'OK'
+            }
             tone={hasIssue ? 'text-[#f87171]' : 'text-[#e6edf5]'}
           />
         </div>
@@ -1346,6 +1399,16 @@ const FacilitySheetBody: React.FC<{
               <span>Reparar · R$ 300</span>
             </button>
           )}
+          {isHall && !isBuilding && !hasIssue && (
+            <button
+              type="button"
+              onClick={onOpenProduction}
+              className="flex-1 min-h-[48px] px-4 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <CogIcon className="w-4 h-4" />
+              <span>Instalar máquinas</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenStructure}
@@ -1354,6 +1417,118 @@ const FacilitySheetBody: React.FC<{
             Ver planta
           </button>
         </div>
+      </div>
+    </>
+  );
+};
+
+/* ---------- 8. ESPAÇO PRODUTIVO LIVRE NO GALPÃO ---------- */
+const HallSlotSheetBody: React.FC<{
+  hallId: string;
+  wingIndex: number;
+  gridX: number;
+  gridY: number;
+  snapshot: SimulationSnapshot;
+  onBuyAuxMachine: (
+    type: AuxMachineType,
+    placement?: { hallId: string; gridX: number; gridY: number }
+  ) => void;
+  onOpenProduction: () => void;
+  onClose: () => void;
+}> = ({
+  hallId,
+  wingIndex,
+  gridX,
+  gridY,
+  snapshot,
+  onBuyAuxMachine,
+  onOpenProduction,
+  onClose,
+}) => {
+  const m = snapshot.management;
+  const hall = getOperationalHalls(m.facilities).find((h) => h.id === hallId);
+  const coord = formatGridCoord(gridX, gridY);
+  const stats = hall
+    ? getHallOccupancyStats([hall], m.installedAuxMachines)
+    : { hallCount: 0, operationalHallCount: 0, totalTiles: 8, usedTiles: 0, freeTiles: 8 };
+
+  return (
+    <>
+      <SheetHeader
+        icon={<LayersIcon className="w-5 h-5 text-[#4ab2d4]" />}
+        title={`Ala ${wingIndex + 1} · Espaço ${coord}`}
+        statusText={
+          hall
+            ? `${stats.freeTiles}/${stats.totalTiles} espaços livres no galpão`
+            : 'Galpão indisponível'
+        }
+        statusColor={hall ? 'text-[#42ba84]' : 'text-[#eba030]'}
+        elapsedMin={snapshot.elapsedMin}
+        onClose={onClose}
+      />
+
+      <div className="flex-1 overflow-y-auto industrial-scroll p-3.5 space-y-2.5">
+        {AUX_MACHINE_CATALOG.map((def) => {
+          const fitsHere = hall
+            ? canPlaceMachineInHall(
+                hall,
+                m.installedAuxMachines,
+                gridX,
+                gridY,
+                def.footprintW,
+                def.footprintH
+              )
+            : false;
+          const hasCash = m.cash >= def.cost;
+          const disabled = !hall || !fitsHere || !hasCash;
+
+          return (
+            <div
+              key={def.type}
+              className="rounded-lg border border-[#94a3b8]/16 bg-[#17202e] p-2.5 flex items-center justify-between gap-2.5"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold text-[#f3f6fa] truncate">
+                    {def.shortName}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-[#1f2c3f] font-mono text-[10px] font-bold text-[#4ab2d4] shrink-0">
+                    {def.footprintLabel}
+                  </span>
+                </div>
+                <div className="mt-0.5 flex flex-wrap gap-x-2 font-mono tabular-nums text-[10px] text-[#9fb0c3]">
+                  <span className="text-[#70d4a6]">{def.cycleDurationMin.toFixed(1)}m/un.</span>
+                  <span>{Math.round(def.qualityRate * 100)}% ok</span>
+                  <span>{def.installMinutes}m</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-testid={`slot-install-${def.type}`}
+                disabled={disabled}
+                onClick={() =>
+                  onBuyAuxMachine(def.type, {
+                    hallId,
+                    gridX,
+                    gridY,
+                  })
+                }
+                className="shrink-0 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                {!fitsHere ? 'Não cabe' : money(def.cost)}
+              </button>
+            </div>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={onOpenProduction}
+          className="w-full min-h-[44px] rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold cursor-pointer"
+        >
+          Abrir catálogo completo
+        </button>
       </div>
     </>
   );

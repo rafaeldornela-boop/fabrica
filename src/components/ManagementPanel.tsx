@@ -9,6 +9,14 @@ import {
   PRODUCT_RESEARCH_PROJECTS,
 } from '../engine/equipmentCatalog';
 import {
+  findFreePlacementInHalls,
+  getAllModularHalls,
+  getExpansionCost,
+  getHallOccupancyStats,
+  getOperationalHalls,
+  MAX_EXPANSION_LEVEL,
+} from '../engine/factoryLayout';
+import {
   estimateContractEtaMin,
   estimateLogisticsRoute,
   estimateSeverance,
@@ -87,7 +95,10 @@ interface ManagementPanelProps {
   onStartResearch: (project: ResearchProjectId) => void;
   onStartProductResearch: (project: ProductResearchId) => void;
   onUpgradeMachine: (machineId: MachineId, modelId: MachineModelId) => void;
-  onBuyAuxMachine: (type: AuxMachineType) => void;
+  onBuyAuxMachine: (
+    type: AuxMachineType,
+    placement?: { hallId: string; gridX: number; gridY: number }
+  ) => void;
   onMaintainAuxMachine: (auxId: string) => void;
 }
 
@@ -152,7 +163,13 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
     setTab(initialTab);
   }, [initialTab]);
 
-  const expansionCost = management.expansionLevel === 0 ? 9200 : 14800;
+  const expansionCost = getExpansionCost(management.expansionLevel + 1);
+  const allHalls = getAllModularHalls(management.facilities);
+  const operationalHalls = getOperationalHalls(management.facilities);
+  const hallStats = getHallOccupancyStats(
+    operationalHalls,
+    management.installedAuxMachines
+  );
   const selectedCandidate =
     management.candidates.find(
       (candidate) => candidate.id === (candidateId || management.candidates[0]?.id)
@@ -353,7 +370,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-semibold text-[#eef3f8]">
-                      Terreno · Módulo {management.expansionLevel}/2
+                      Terreno · Módulo {management.expansionLevel}/{MAX_EXPANSION_LEVEL}
                     </h3>
                     <div className="mt-1 h-1.5 w-36 rounded bg-[#0c121b] overflow-hidden">
                       <div
@@ -363,18 +380,25 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                             100,
                             ((management.expansionLevel +
                               (management.expansionRemainingMin > 0 ? 0.3 : 0)) /
-                              2) *
+                              MAX_EXPANSION_LEVEL) *
                               100
                           )}%`,
                         }}
                       />
                     </div>
+                    {allHalls.length > 0 && (
+                      <div className="mt-1 font-mono tabular-nums text-[11px] text-[#4ab2d4]">
+                        {operationalHalls.length}/{allHalls.length} galpões ativos ·{' '}
+                        {hallStats.freeTiles}/{hallStats.totalTiles} espaços livres
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
+                    data-testid="expand-factory-btn"
                     onClick={onExpand}
                     disabled={
-                      management.expansionLevel >= 2 ||
+                      management.expansionLevel >= MAX_EXPANSION_LEVEL ||
                       management.expansionRemainingMin > 0 ||
                       management.cash < expansionCost
                     }
@@ -382,7 +406,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   >
                     {management.expansionRemainingMin > 0
                       ? `Obra · ${Math.ceil(management.expansionRemainingMin)}m`
-                      : management.expansionLevel >= 2
+                      : management.expansionLevel >= MAX_EXPANSION_LEVEL
                         ? 'Máximo'
                         : `Expandir · ${money(expansionCost)}`}
                   </button>
@@ -435,16 +459,29 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                     const count = management.facilities.filter(
                       (item) => item.type === facility.type
                     ).length;
+                    const isHall = facility.type === 'production_hall';
                     const repeatable =
+                      isHall ||
                       facility.type === 'vending' ||
                       facility.type === 'warehouse' ||
                       facility.type === 'loading_dock';
-                    const limitReached = repeatable ? count >= 2 : count >= 1;
-                    const reqMod =
-                      count > 0 && repeatable ? 2 : facility.expansionRequired;
+                    const maxCount = isHall ? MAX_EXPANSION_LEVEL : repeatable ? 2 : 1;
+                    const limitReached = count >= maxCount;
+                    const reqMod = isHall
+                      ? Math.min(MAX_EXPANSION_LEVEL, count + 1)
+                      : count > 0 && repeatable
+                        ? 2
+                        : facility.expansionRequired;
+                    const effectiveCost = isHall
+                      ? facility.cost + count * 1200
+                      : facility.cost;
                     const locked = management.expansionLevel < reqMod;
                     const disabled =
-                      limitReached || locked || management.cash < facility.cost;
+                      limitReached || locked || management.cash < effectiveCost;
+                    const displayName =
+                      isHall && count > 0
+                        ? `Galpão produtivo (Ala ${count + 2})`
+                        : facility.name;
 
                     return (
                       <article
@@ -454,7 +491,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <h4 className="text-[13px] font-semibold text-[#e9eff6] truncate">
-                              {facility.name}
+                              {displayName}
                             </h4>
                             <p className="mt-0.5 text-[11px] leading-snug text-[#91a2b5] line-clamp-2">
                               {facility.description}
@@ -468,10 +505,11 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                           <span className="font-mono tabular-nums text-[11px] text-[#8092a8]">
                             {locked
                               ? `Módulo ${reqMod}`
-                              : `${facility.buildMinutes}m · ${money(facility.cost)}`}
+                              : `${facility.buildMinutes}m · ${money(effectiveCost)}`}
                           </span>
                           <button
                             type="button"
+                            data-testid={`build-${facility.type}`}
                             disabled={disabled}
                             onClick={() => onBuild(facility.type)}
                             className="min-h-[44px] px-3.5 rounded-lg bg-[#26374a] hover:bg-[#344b64] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
@@ -480,9 +518,11 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               ? 'Pronto'
                               : locked
                                 ? 'Bloq.'
-                                : count > 0
-                                  ? '+ 2º'
-                                  : 'Construir'}
+                                : isHall && count > 0
+                                  ? `+ Ala ${count + 2}`
+                                  : count > 0
+                                    ? '+ 2º'
+                                    : 'Construir'}
                           </button>
                         </div>
                       </article>
@@ -784,15 +824,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
             const lockedProducts = PRODUCT_DEFINITIONS.filter(
               (p) => !management.unlockedProducts.includes(p.id)
             );
-            const hasProductionHall = management.facilities.some(
-              (f) =>
-                f.type === 'production_hall' &&
-                f.constructionRemainingMin <= 0 &&
-                f.repairRemainingMin <= 0 &&
-                !f.issue
-            );
-            const maxAuxBays =
-              management.expansionLevel >= 2 ? 4 : management.expansionLevel >= 1 ? 2 : 0;
+            const hasProductionHall = operationalHalls.length > 0;
 
             return (
               <>
@@ -959,22 +991,22 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   </div>
                 </section>
 
-                {/* Novas Máquinas Paralelas no Galpão Produtivo (Ala 2) */}
+                {/* Novas Máquinas Paralelas nos Galpões Produtivos */}
                 <section className="space-y-2" data-testid="aux-machine-catalog">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">
-                      Novas Linhas · Galpão Ala 2
+                      Novas Máquinas · Galpões Produtivos
                     </h3>
                     <span className="font-mono tabular-nums text-[11px] text-[#4ab2d4]">
-                      {management.installedAuxMachines.length}/{maxAuxBays} baias
+                      {hallStats.freeTiles}/{hallStats.totalTiles} espaços livres
                     </span>
                   </div>
 
-                  {!hasProductionHall && (
+                  {!hasProductionHall ? (
                     <div className="rounded-lg border border-[#eba030]/30 bg-[#1e1b14] p-2.5 flex items-center justify-between gap-2">
                       <span className="text-xs text-[#f3d18d]">
-                        Expanda para o Módulo 1 e construa o Galpão Produtivo (Ala 2) para
-                        instalar células paralelas.
+                        Expanda o terreno e construa um Galpão Produtivo na aba Planta para
+                        liberar espaços reais de instalação.
                       </span>
                       <button
                         type="button"
@@ -984,6 +1016,16 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                         Planta
                       </button>
                     </div>
+                  ) : (
+                    <div className="rounded-lg border border-[#94a3b8]/14 bg-[#111926] px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] text-[#9fb0c3]">
+                      <span>
+                        {operationalHalls.length} galpão(ões) pronto(s) · toque em um espaço
+                        no mapa ou instale abaixo.
+                      </span>
+                      <span className="font-mono text-[#70d4a6] shrink-0">
+                        {management.installedAuxMachines.length} inst.
+                      </span>
+                    </div>
                   )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -992,14 +1034,18 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                         (m) => m.type === def.type
                       ).length;
                       const lockedByExp = management.expansionLevel < def.expansionRequired;
-                      const baysFull =
-                        maxAuxBays === 0 ||
-                        management.installedAuxMachines.length >= maxAuxBays ||
-                        ownedCount >= def.maxUnits;
+                      const canFit =
+                        hasProductionHall &&
+                        findFreePlacementInHalls(
+                          operationalHalls,
+                          management.installedAuxMachines,
+                          def.footprintW,
+                          def.footprintH
+                        ) !== null;
                       const disabled =
                         lockedByExp ||
                         !hasProductionHall ||
-                        baysFull ||
+                        !canFit ||
                         management.cash < def.cost;
 
                       return (
@@ -1012,8 +1058,8 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               <h4 className="text-[13px] font-semibold text-[#e9eff6]">
                                 {def.name}
                               </h4>
-                              <span className="font-mono text-[10px] text-[#4ab2d4] whitespace-nowrap">
-                                {ownedCount}/{def.maxUnits}
+                              <span className="px-1.5 py-0.5 rounded bg-[#1d2b3e] font-mono text-[10px] font-bold text-[#4ab2d4] whitespace-nowrap shrink-0">
+                                {def.footprintLabel}
                               </span>
                             </div>
                             <p className="mt-0.5 text-[11px] leading-snug text-[#91a2b5]">
@@ -1025,6 +1071,9 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               </span>
                               <span>{Math.round(def.qualityRate * 100)}% ok</span>
                               <span>{money(def.powerCostPerShift)}/T</span>
+                              {ownedCount > 0 && (
+                                <span className="text-[#e7b45e]">{ownedCount} ativa(s)</span>
+                              )}
                             </div>
                           </div>
 
@@ -1044,9 +1093,9 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               {lockedByExp
                                 ? 'Bloq.'
                                 : !hasProductionHall
-                                  ? 'Sem Ala 2'
-                                  : baysFull
-                                    ? 'Limite'
+                                  ? 'Sem galpão'
+                                  : !canFit
+                                    ? 'Sem espaço'
                                     : 'Instalar'}
                             </button>
                           </div>

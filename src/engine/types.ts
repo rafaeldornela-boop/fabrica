@@ -47,7 +47,20 @@ export type MachineModelId =
   | 'packaging_std'
   | 'packaging_auto'
   | 'packaging_highspeed';
-export type AuxMachineType = 'aux_cnc_cell' | 'aux_compact_line';
+export type AuxMachineType = 'aux_cnc_cell' | 'aux_assembly_cell' | 'aux_compact_line';
+
+export interface FactoryHall {
+  id: string;
+  facilityId: string;
+  wingIndex: number;
+  name: string;
+  shortName: string;
+  gridCols: number;
+  gridRows: number;
+  operational: boolean;
+  constructionRemainingMin: number;
+  assignedProductId?: ProductId;
+}
 
 export interface InstalledAuxMachine {
   id: string;
@@ -55,6 +68,12 @@ export interface InstalledAuxMachine {
   code: string;
   name: string;
   bayIndex: number;
+  hallId: string;
+  wingIndex: number;
+  gridX: number;
+  gridY: number;
+  footprintW: number;
+  footprintH: number;
   status: 'INSTALLING' | 'RUNNING' | 'NO_MATERIAL' | 'BLOCKED' | 'MAINTENANCE';
   installDurationMin: number;
   installRemainingMin: number;

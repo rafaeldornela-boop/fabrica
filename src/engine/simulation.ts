@@ -56,6 +56,7 @@ import {
   getMachineModel,
   getProductResearchDefinition,
 } from './equipmentCatalog';
+import { formatGridCoord } from './factoryLayout';
 import {
   ActiveInvestigation,
   AuxMachineType,
@@ -278,8 +279,8 @@ export class SimulationEngine {
       this.emitTimelineEvent({
         timeMin: this.clock.elapsedMin,
         category: 'management',
-        title: 'Terreno industrial ampliado',
-        description: `A fábrica ganhou um novo módulo de terreno. Expansão ${previous + 1} concluída.`,
+        title: `Obra de expansão · Módulo ${previous + 1}`,
+        description: `Preparação do terreno da Ala ${previous + 2} iniciada (${Math.ceil(this.management.expansionRemainingMin)} min).`,
       });
     }
     return expanded;
@@ -611,14 +612,23 @@ export class SimulationEngine {
     return true;
   }
 
-  public buyAuxMachine(type: AuxMachineType): InstalledAuxMachine | null {
-    const unit = buyManagementAuxMachine(this.management, type, this.clock.elapsedMin);
+  public buyAuxMachine(
+    type: AuxMachineType,
+    preferredPlacement?: { hallId: string; gridX: number; gridY: number }
+  ): InstalledAuxMachine | null {
+    const unit = buyManagementAuxMachine(
+      this.management,
+      type,
+      this.clock.elapsedMin,
+      preferredPlacement
+    );
     if (unit) {
+      const coord = formatGridCoord(unit.gridX, unit.gridY);
       this.emitTimelineEvent({
         timeMin: this.clock.elapsedMin,
         category: 'management',
         title: `Nova máquina comprada: ${unit.name}`,
-        description: `Montagem iniciada no Galpão Ala 2 (${unit.installDurationMin} min). Entrará em produção paralela ao concluir.`,
+        description: `Montagem iniciada na Ala ${unit.wingIndex + 1} · posição ${coord} (${unit.installDurationMin} min). Entrará em produção ao concluir.`,
       });
     }
     return unit;
@@ -1559,7 +1569,7 @@ export class SimulationEngine {
             timeMin: this.clock.elapsedMin,
             category: 'management',
             title: `${unit.name} entrou em operação`,
-            description: 'A nova célula do Galpão Ala 2 iniciou produção paralela.',
+            description: `A nova máquina na Ala ${unit.wingIndex + 1} iniciou produção paralela.`,
           });
         }
         continue;

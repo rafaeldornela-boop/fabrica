@@ -107,8 +107,14 @@ export function updateWorkers(
       worker.behavior = kind;
       worker.behaviorTimerMin = 6 + (worker.reliability < 0.6 ? 4 : 0);
       worker.lastBreakAtMin = elapsedMin;
-      const destination = kind === 'coffee_break' ? { x: 4.7, y: 8.8 } : kind === 'chatting' ? { x: 5.5, y: 7.7 } : { x: 10.7, y: 5.8 };
-      worker.targetX = destination.x; worker.targetY = destination.y;
+      const destination =
+        kind === 'coffee_break'
+          ? { x: 4.1, y: 7.82 }
+          : kind === 'chatting'
+            ? { x: 5.55, y: 7.35 }
+            : { x: 1.45, y: 7.82 };
+      worker.targetX = destination.x;
+      worker.targetY = destination.y;
     }
   }
 

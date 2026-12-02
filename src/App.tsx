@@ -110,10 +110,12 @@ export default function App() {
     if (phase === 'playing') industrialAudio.updateFactoryAmbience(snapshot);
   }, [snapshot, phase]);
 
-  // Hook invisível para verificação automatizada do encerramento de turno (sem UI)
+  // Hook invisível para verificação automatizada (sem UI)
   useEffect(() => {
     const win = window as unknown as {
       __fabricaAdvanceMin?: (minutes: number) => void;
+      __fabricaSetCash?: (amount: number) => void;
+      __fabricaNextDay?: () => void;
     };
     win.__fabricaAdvanceMin = (minutes: number) => {
       const prevSpeed = engine.clock.speed;
@@ -125,8 +127,20 @@ export default function App() {
       engine.setSpeed(prevSpeed);
       setSnapshot(engine.getSnapshot());
     };
+    win.__fabricaSetCash = (amount: number) => {
+      engine.management.cash = amount;
+      setSnapshot(engine.getSnapshot());
+    };
+    win.__fabricaNextDay = () => {
+      engine.startNextDay();
+      setShiftReport(null);
+      setPhase('playing');
+      setSnapshot(engine.getSnapshot());
+    };
     return () => {
       delete win.__fabricaAdvanceMin;
+      delete win.__fabricaSetCash;
+      delete win.__fabricaNextDay;
     };
   }, [engine]);
 
@@ -416,10 +430,16 @@ export default function App() {
   );
 
   const handleBuyAuxMachine = useCallback(
-    (type: AuxMachineType) => {
+    (
+      type: AuxMachineType,
+      placement?: { hallId: string; gridX: number; gridY: number }
+    ) => {
       industrialAudio.playIntervention();
-      engine.buyAuxMachine(type);
+      const created = engine.buyAuxMachine(type, placement);
       setSnapshot(engine.getSnapshot());
+      if (created && placement) {
+        setSelectedEntity({ kind: 'aux_machine', auxMachineId: created.id });
+      }
     },
     [engine]
   );
@@ -603,6 +623,7 @@ export default function App() {
               onCallEmployeeBack={handleCallEmployeeBack}
               onDispatchVehicle={handleDispatchVehicle}
               onResolveFacilityIssue={handleResolveFacilityIssue}
+              onBuyAuxMachine={handleBuyAuxMachine}
               onMaintainAuxMachine={handleMaintainAuxMachine}
               onSelectEntity={handleSelectEntity}
               onOpenManagement={handleOpenManagement}
