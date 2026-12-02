@@ -8,6 +8,7 @@ import {
   IncidentState,
   MachineId,
   MachineState,
+  MaintenanceTicket,
   OperatorCondition,
   WorkerBehavior,
   WorkerId,
@@ -403,6 +404,7 @@ export function buildLivingDialogue(params: {
   issues?: FactoryIssues;
   commissioningStalled?: boolean;
   commissioningStallReason?: string | null;
+  activeTicket?: MaintenanceTicket | null;
 }): string {
   const {
     personality,
@@ -417,6 +419,8 @@ export function buildLivingDialogue(params: {
     commissioningStalled,
     commissioningStallReason,
     assignedMachineId,
+    role,
+    activeTicket,
   } = params;
 
   if (onDayOff) {
@@ -536,6 +540,40 @@ export function buildLivingDialogue(params: {
     return '"Esse calor e a postura no posto tão acabando com a minha lombar hoje."';
   }
 
+  if (role === 'mechanic' && behavior === 'working') {
+    if (activeTicket) {
+      if (activeTicket.isFakingWork) {
+        return personality === 'sycophant'
+          ? `"Já tô nos últimos ajustes da ${activeTicket.targetCode}, chefe! Logo mais libero zero bala!"`
+          : `"Essas máquinas dão mais trabalho do que parece... já tô quase finalizando na ${activeTicket.targetCode}."`;
+      }
+      if (activeTicket.stage === 'awaiting_parts') {
+        return `"Tô travado na ${activeTicket.targetCode} por falta de peça no estoque, chefe. Preciso de reposição ou aval pra medida provisória."`;
+      }
+      if (activeTicket.stage === 'awaiting_qualification') {
+        return `"Não consigo concluir a ${activeTicket.targetCode} sem ferramenta específica ou habilitação técnica pro modelo."`;
+      }
+      if (activeTicket.stage === 'dispatching') {
+        return `"Tô indo agora mesmo até a ${activeTicket.targetCode} atender o chamado."`;
+      }
+      if (activeTicket.stage === 'inspecting') {
+        return `"Tô abrindo as proteções da ${activeTicket.targetCode} pra confirmar se há avaria real."`;
+      }
+      if (activeTicket.stage === 'fetching_parts') {
+        return `"Fui na bancada separar peça e ferramenta pra fechar o serviço da ${activeTicket.targetCode}."`;
+      }
+      if (activeTicket.stage === 'repairing') {
+        return `"Na ${activeTicket.targetCode}: ${activeTicket.visibleAction.toLowerCase()}."`;
+      }
+      if (activeTicket.stage === 'testing') {
+        return `"Serviço montado na ${activeTicket.targetCode}. Tô rodando teste em carga antes de liberar."`;
+      }
+    }
+    return personality === 'meticulous' || personality === 'dedicated' || personality === 'responsible'
+      ? '"Bancada organizada e ferramentas conferidas. Fazendo ronda preventiva entre os setores."'
+      : '"Tô por aqui na oficina aguardando chamado ou dando uma olhada no corredor."';
+  }
+
   if (assignedMachineId === null && params.role === 'operator') {
     return '"Tô sem máquina fixa no momento, aguardando você me designar pra alguma estação."';
   }
@@ -623,6 +661,18 @@ export function generateSpontaneousBubble(params: {
   }
   if (employee.pendingRequest === 'raise') {
     return make('Esse ritmo pede reajuste.', 'request', false);
+  }
+
+  if (employee.role === 'mechanic' && employee.mechanicActionLabel && behavior === 'working') {
+    if (employee.personality === 'liar' || employee.personality === 'slacker') {
+      return make('Quase terminando aqui...', 'chatter', true);
+    }
+    if (employee.mechanicActionLabel.includes('Aguardando peça')) {
+      return make('Faltando peça na oficina!', 'alert', false);
+    }
+    if (employee.mechanicActionLabel.includes('Testando')) {
+      return make('Testando antes de liberar.', 'chatter', false);
+    }
   }
 
   // Observação real da máquina atribuída (com distorções ou exageros por personalidade)

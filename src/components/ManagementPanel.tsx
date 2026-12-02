@@ -28,6 +28,17 @@ import {
   TRAINING_COURSES,
 } from '../engine/factoryManagement';
 import {
+  formatCallerCredibilityNote,
+  getCallSourceLabel,
+  getFaultDisplayName,
+  getMaintenanceStageLabel,
+  getSparePartDefinition,
+  getSpecialToolDefinition,
+  sortTicketsByPriority,
+  SPARE_PARTS_CATALOG,
+  SPECIAL_TOOLS_CATALOG,
+} from '../engine/maintenanceSystem';
+import {
   AuxMachineType,
   EmployeeRole,
   EquipmentTechId,
@@ -38,11 +49,14 @@ import {
   MachineModelId,
   MachineState,
   MaintenanceFallback,
+  MaintenancePriority,
   MaintenanceProvider,
   ManagementState,
   ProductId,
   ProductResearchId,
   ResearchProjectId,
+  SparePartId,
+  SpecialToolId,
   TrainingCourseId,
 } from '../engine/types';
 import {
@@ -114,6 +128,23 @@ interface ManagementPanelProps {
     placement?: { hallId: string; gridX: number; gridY: number }
   ) => void;
   onMaintainAuxMachine: (auxId: string) => void;
+  onBuySparePart: (partId: SparePartId) => void;
+  onBuySpecialTool: (toolId: SpecialToolId) => void;
+  onCreateMaintenanceCall: (params: {
+    machineId?: MachineId;
+    auxMachineId?: string;
+    priority?: MaintenancePriority;
+    stopMachine?: boolean;
+  }) => void;
+  onAssignTicket: (ticketId: string, mechanicId: string | null) => void;
+  onReprioritizeTicket: (ticketId: string, priority: MaintenancePriority) => void;
+  onApproveWorkaround: (ticketId: string) => void;
+  onOutsourceTicket: (ticketId: string) => void;
+  onVerifyMechanicService: (mechanicOrTicketId: string) => {
+    verified: boolean;
+    caughtFaking: boolean;
+    message: string;
+  };
 }
 
 const money = (value: number) => `R$ ${Math.round(value).toLocaleString('pt-BR')}`;
@@ -166,6 +197,14 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
   onUpgradeMachine,
   onBuyAuxMachine,
   onMaintainAuxMachine,
+  onBuySparePart,
+  onBuySpecialTool,
+  onCreateMaintenanceCall,
+  onAssignTicket,
+  onReprioritizeTicket,
+  onApproveWorkaround,
+  onOutsourceTicket,
+  onVerifyMechanicService,
 }) => {
   const [tab, setTab] = useState<ManagementTabId>(initialTab);
   const [hireRole, setHireRole] = useState<EmployeeRole>('operator');
@@ -181,6 +220,10 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
     useState<MaintenanceProvider>('internal');
   const [maintenanceFallback, setMaintenanceFallback] =
     useState<MaintenanceFallback>('manual');
+  const [callTarget, setCallTarget] = useState<string>('press');
+  const [callPriority, setCallPriority] = useState<MaintenancePriority>('corrective');
+  const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
+  const [logTargetFilter, setLogTargetFilter] = useState<string>('all');
 
   useEffect(() => {
     setTab(initialTab);
@@ -243,6 +286,24 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
   ).length;
   const contractsBadge = management.offers.length + activeContracts.length;
 
+  const openMaintenanceTickets = sortTicketsByPriority(
+    management.maintenanceTickets.filter(
+      (t) =>
+        t.stage !== 'released' &&
+        t.stage !== 'aborted_false_alarm' &&
+        !t.fakeCompleted
+    )
+  );
+  const blockedMaintenanceCount = openMaintenanceTickets.filter(
+    (t) =>
+      t.stage === 'awaiting_parts' ||
+      t.stage === 'awaiting_qualification' ||
+      t.stage === 'outsourced_pending'
+  ).length;
+  const recentFakeCandidates = management.maintenanceTickets.filter(
+    (t) => t.fakeCompleted && !t.supervisorChecked
+  );
+
   const categories: Array<{
     id: ManagementTabId;
     label: string;
@@ -265,7 +326,13 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
       badgeAlert: management.operatorsOnDuty < 3,
     },
     { id: 'production', label: 'Linha', icon: <CogIcon className="w-4 h-4" /> },
-    { id: 'maintenance', label: 'Manut.', icon: <WrenchIcon className="w-4 h-4" /> },
+    {
+      id: 'maintenance',
+      label: 'Manut.',
+      icon: <WrenchIcon className="w-4 h-4" />,
+      badge: openMaintenanceTickets.length > 0 ? openMaintenanceTickets.length : undefined,
+      badgeAlert: blockedMaintenanceCount > 0,
+    },
     { id: 'development', label: 'P&D', icon: <GradCapIcon className="w-4 h-4" /> },
     {
       id: 'contracts',
@@ -1305,170 +1372,754 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
             );
           })()}
 
-          {tab === 'maintenance' && (
-            <>
-              <section className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-[#eef3f8]">
-                    Manutenção noturna
-                  </h3>
-                  <span className="font-mono tabular-nums text-xs text-[#eba030]">
-                    Janela: {Math.floor(nightWindow / 60)}h
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <select
-                    value={maintenanceMachine}
-                    onChange={(e) => setMaintenanceMachine(e.target.value as MachineId)}
-                    className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
-                  >
-                    <option value="press">Prensa P-01</option>
-                    <option value="assembly">Montagem M-02</option>
-                    <option value="packaging">Embalagem E-03</option>
-                  </select>
-                  <select
-                    value={maintenanceProvider}
-                    onChange={(e) =>
-                      setMaintenanceProvider(e.target.value as MaintenanceProvider)
-                    }
-                    className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
-                  >
-                    <option value="internal">Equipe interna</option>
-                    <option value="outsourced">Terceirizada</option>
-                  </select>
-                  <select
-                    value={maintenanceFallback}
-                    onChange={(e) =>
-                      setMaintenanceFallback(e.target.value as MaintenanceFallback)
-                    }
-                    className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
-                  >
-                    <option value="stop">Parar linha</option>
-                    <option value="manual">Manual</option>
-                    <option value="backup" disabled={!hasSpareMachine}>
-                      Máquina reserva
-                    </option>
-                  </select>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onScheduleNightMaintenance(
-                      maintenanceMachine,
-                      maintenanceProvider,
-                      maintenanceFallback
-                    )
-                  }
-                  disabled={
-                    nightWindow <= 0 ||
-                    management.pendingNightMaintenance.some(
-                      (job) => job.machineId === maintenanceMachine
-                    ) ||
-                    (maintenanceFallback === 'backup' && !hasSpareMachine) ||
-                    management.cash <
-                      (maintenanceProvider === 'outsourced'
-                        ? 980
-                        : management.employees.some(
-                              (emp) =>
-                                emp.active &&
-                                emp.shift === management.activeShift &&
-                                emp.role === 'mechanic'
-                            )
-                          ? 340
-                          : 620)
-                  }
-                  className="w-full min-h-[46px] rounded-lg bg-[#3b4c62] hover:bg-[#495e79] text-xs font-bold text-white disabled:opacity-30 cursor-pointer"
+          {tab === 'maintenance' && (() => {
+            const activeShiftMechanics = management.employees.filter(
+              (emp) =>
+                emp.active &&
+                emp.shift === management.activeShift &&
+                emp.role === 'mechanic'
+            );
+            const allMechanics = management.employees.filter(
+              (emp) => emp.active && emp.role === 'mechanic'
+            );
+            const activeSupervisor = management.employees.find(
+              (emp) =>
+                emp.active &&
+                emp.shift === management.activeShift &&
+                emp.role === 'supervisor'
+            );
+            const filteredLogs = [...management.maintenanceLogs]
+              .reverse()
+              .filter((log) =>
+                logTargetFilter === 'all' ? true : log.targetCode === logTargetFilter
+              );
+            const logTargets = Array.from(
+              new Set(management.maintenanceLogs.map((l) => l.targetCode))
+            );
+
+            return (
+              <>
+                {/* 1. CENTRAL DE CHAMADOS E FILA DE PRIORIDADE */}
+                <section
+                  data-testid="maintenance-calls-queue"
+                  className="rounded-lg border border-[#4ab2d4]/28 bg-[#16202f] p-3 space-y-2.5"
                 >
-                  {nightWindow <= 0
-                    ? 'Sem janela noturna (3 turnos)'
-                    : 'Agendar manutenção noturna'}
-                </button>
-                {management.pendingNightMaintenance.length > 0 && (
-                  <div className="space-y-1">
-                    {management.pendingNightMaintenance.map((job) => (
-                      <div
-                        key={job.machineId}
-                        className="rounded-md bg-[#101722] px-2.5 py-1.5 text-xs font-mono text-[#aebed0]"
-                      >
-                        {job.machineId === 'press'
-                          ? 'P-01'
-                          : job.machineId === 'assembly'
-                            ? 'M-02'
-                            : 'E-03'}{' '}
-                        · {job.provider === 'internal' ? 'Interna' : 'Terceir.'} ·{' '}
-                        {job.fallback}
-                      </div>
-                    ))}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#eef3f8]">
+                        Central de Chamados
+                      </h3>
+                      <p className="text-[11px] text-[#94a6ba]">
+                        Emergências têm prioridade e interrompem preventivas em andamento.
+                      </p>
+                    </div>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0e1622] text-[#4ab2d4]">
+                      {openMaintenanceTickets.length} abertos
+                    </span>
                   </div>
-                )}
-              </section>
 
-              <section className="space-y-2">
-                {(['press', 'assembly', 'packaging'] as const).map((machineId) => {
-                  const machine = machines[machineId];
-                  const model = getMachineModel(machine.modelId);
-                  return (
-                    <div
-                      key={machineId}
-                      className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3"
+                  {/* Abrir novo chamado manual */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <select
+                      aria-label="Equipamento do chamado"
+                      value={callTarget}
+                      onChange={(e) => setCallTarget(e.target.value)}
+                      className="min-h-[42px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-2.5 text-xs text-[#e6edf5]"
                     >
-                      <div className="flex justify-between text-xs text-[#e6edf5]">
-                        <strong>
-                          {machine.name} ·{' '}
-                          <span className="text-[#9aa8bb] font-normal">{model.shortName}</span>
-                        </strong>
-                        <span className="font-mono tabular-nums text-[#e7b45e]">
-                          {Math.round(machine.wear)}% desgaste
-                        </span>
+                      <option value="press">Prensa P-01</option>
+                      <option value="assembly">Montagem M-02</option>
+                      <option value="packaging">Embalagem E-03</option>
+                      {management.installedAuxMachines.map((aux) => (
+                        <option key={aux.id} value={aux.id}>
+                          {aux.code} · {getAuxMachineDefinition(aux.type).shortName}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Prioridade do chamado"
+                      value={callPriority}
+                      onChange={(e) =>
+                        setCallPriority(e.target.value as MaintenancePriority)
+                      }
+                      className="min-h-[42px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-2.5 text-xs text-[#e6edf5]"
+                    >
+                      <option value="emergency">Emergência (alta)</option>
+                      <option value="corrective">Corretiva (normal)</option>
+                      <option value="preventive">Preventiva (baixa)</option>
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="create-maintenance-call-btn"
+                      onClick={() => {
+                        if (
+                          callTarget === 'press' ||
+                          callTarget === 'assembly' ||
+                          callTarget === 'packaging'
+                        ) {
+                          onCreateMaintenanceCall({
+                            machineId: callTarget,
+                            priority: callPriority,
+                            stopMachine: callPriority === 'emergency',
+                          });
+                        } else {
+                          onCreateMaintenanceCall({
+                            auxMachineId: callTarget,
+                            priority: callPriority,
+                            stopMachine: callPriority === 'emergency',
+                          });
+                        }
+                      }}
+                      className="min-h-[42px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer"
+                    >
+                      Abrir chamado
+                    </button>
+                  </div>
+
+                  {verifyFeedback && (
+                    <div
+                      data-testid="maintenance-verify-feedback"
+                      className="rounded-md border border-[#eba030]/45 bg-[#241c12] px-3 py-2 text-xs text-[#fde68a]"
+                    >
+                      {verifyFeedback}
+                    </div>
+                  )}
+
+                  {openMaintenanceTickets.length === 0 ? (
+                    <div className="rounded-md bg-[#101722] px-3 py-2.5 text-xs text-[#8fa1b5]">
+                      Nenhum chamado aberto na fila neste turno.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {openMaintenanceTickets.map((ticket) => {
+                        const assignedEmp = ticket.assignedMechanicId
+                          ? management.employees.find(
+                              (e) => e.id === ticket.assignedMechanicId
+                            )
+                          : undefined;
+                        const cKey =
+                          ticket.callerEmployeeId ??
+                          `${ticket.source}:${ticket.callerName}`;
+                        const credRecord = management.callerCredibility[cKey];
+                        const credNote = credRecord
+                          ? formatCallerCredibilityNote(credRecord)
+                          : null;
+
+                        return (
+                          <article
+                            key={ticket.id}
+                            data-testid={`queue-ticket-${ticket.id}`}
+                            className="rounded-lg border border-[#94a3b8]/16 bg-[#101722] p-2.5 space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#1b2738] text-[#4ab2d4]">
+                                    {ticket.id}
+                                  </span>
+                                  <strong className="text-xs text-[#f3f6fa]">
+                                    {ticket.targetCode} · {ticket.targetName}
+                                  </strong>
+                                  <span className="text-[11px] text-[#9fb0c3]">
+                                    ({getMaintenanceStageLabel(ticket.stage)})
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[#cfd9e5]">
+                                  {ticket.visibleAction}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap gap-x-2 text-[10px] text-[#8fa1b5]">
+                                  <span>
+                                    Origem: {getCallSourceLabel(ticket.source)} ({ticket.callerName})
+                                  </span>
+                                  {credNote && <span>· {credNote}</span>}
+                                  {ticket.diagnosedFault && ticket.diagnosedFault !== 'false_alarm' && (
+                                    <span className="text-[#e7b45e]">
+                                      · Diagnóstico: {getFaultDisplayName(ticket.diagnosedFault)}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <select
+                                aria-label={`Prioridade do chamado ${ticket.id}`}
+                                value={ticket.priority}
+                                onChange={(e) =>
+                                  onReprioritizeTicket(
+                                    ticket.id,
+                                    e.target.value as MaintenancePriority
+                                  )
+                                }
+                                className="shrink-0 min-h-[34px] rounded border border-[#94a3b8]/22 bg-[#16202f] px-2 text-[11px] font-semibold text-[#e6edf5]"
+                              >
+                                <option value="emergency">Emergência</option>
+                                <option value="corrective">Corretiva</option>
+                                <option value="preventive">Preventiva</option>
+                              </select>
+                            </div>
+
+                            {ticket.requiredParts.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                                {ticket.requiredParts.map((req) => {
+                                  const def = getSparePartDefinition(req.partId);
+                                  const qty = management.spareParts[req.partId] ?? 0;
+                                  const lacks = qty < req.qty;
+                                  return (
+                                    <span
+                                      key={req.partId}
+                                      className={`px-1.5 py-0.5 rounded border font-mono ${
+                                        lacks
+                                          ? 'bg-[#381d1d] border-[#ef4444]/40 text-[#fca5a5]'
+                                          : 'bg-[#16202f] border-[#94a3b8]/18 text-[#cbd5e1]'
+                                      }`}
+                                    >
+                                      {def.shortName} ×{req.qty} (estq: {qty})
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <select
+                                aria-label={`Atribuir mecânico ao chamado ${ticket.id}`}
+                                value={ticket.assignedMechanicId ?? ''}
+                                onChange={(e) =>
+                                  onAssignTicket(ticket.id, e.target.value || null)
+                                }
+                                className="min-h-[38px] rounded border border-[#94a3b8]/20 bg-[#16202f] px-2 text-[11px] text-[#e6edf5]"
+                              >
+                                <option value="">Fila automática</option>
+                                {activeShiftMechanics.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.name} ({m.mechanicActionLabel || 'Livre'})
+                                  </option>
+                                ))}
+                              </select>
+
+                              <div className="flex flex-wrap gap-1.5">
+                                {ticket.stage === 'awaiting_parts' &&
+                                  ticket.requiredParts
+                                    .filter(
+                                      (r) =>
+                                        (management.spareParts[r.partId] ?? 0) < r.qty
+                                    )
+                                    .map((r) => {
+                                      const def = getSparePartDefinition(r.partId);
+                                      return (
+                                        <button
+                                          key={r.partId}
+                                          type="button"
+                                          disabled={management.cash < def.unitCost}
+                                          onClick={() => onBuySparePart(r.partId)}
+                                          className="min-h-[38px] px-2.5 rounded bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-[11px] font-bold cursor-pointer"
+                                        >
+                                          +{def.shortName} ({money(def.unitCost)})
+                                        </button>
+                                      );
+                                    })}
+
+                                {ticket.stage === 'awaiting_parts' &&
+                                  ticket.workaroundAvailable && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onApproveWorkaround(ticket.id)}
+                                      className="min-h-[38px] px-2.5 rounded bg-[#233247] hover:bg-[#2d405b] text-[#fde68a] text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      Medida provisória
+                                    </button>
+                                  )}
+
+                                {ticket.stage === 'awaiting_qualification' &&
+                                  ticket.requiredToolId &&
+                                  !management.ownedSpecialTools.includes(
+                                    ticket.requiredToolId
+                                  ) && (() => {
+                                    const tool = getSpecialToolDefinition(
+                                      ticket.requiredToolId
+                                    );
+                                    return (
+                                      <button
+                                        type="button"
+                                        disabled={management.cash < tool.cost}
+                                        onClick={() => onBuySpecialTool(tool.id)}
+                                        className="min-h-[38px] px-2.5 rounded bg-[#4ab2d4] hover:bg-[#66c2e0] disabled:opacity-35 text-[#0c151c] text-[11px] font-bold cursor-pointer"
+                                      >
+                                        {tool.name} ({money(tool.cost)})
+                                      </button>
+                                    );
+                                  })()}
+
+                                {ticket.stage !== 'outsourced_pending' && (
+                                  <button
+                                    type="button"
+                                    disabled={management.cash < 560}
+                                    onClick={() => onOutsourceTicket(ticket.id)}
+                                    className="min-h-[38px] px-2.5 rounded border border-[#94a3b8]/22 bg-[#1a2433] hover:bg-[#253349] disabled:opacity-35 text-[#cbd5e1] text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Terceirizada
+                                  </button>
+                                )}
+
+                                {assignedEmp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const res = onVerifyMechanicService(ticket.id);
+                                      setVerifyFeedback(res.message);
+                                    }}
+                                    className="min-h-[38px] px-2.5 rounded bg-[#253245] hover:bg-[#31425b] text-[#e6edf5] text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Conferir
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {recentFakeCandidates.length > 0 && (
+                    <div className="rounded-md border border-[#eba030]/30 bg-[#1d1812] p-2.5 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[#fde68a]">
+                        Serviços encerrados recentes aguardando conferência
                       </div>
-                      <div className="mt-1.5 h-1.5 rounded bg-[#0c121b] overflow-hidden">
+                      <div className="flex flex-wrap gap-1.5">
+                        {recentFakeCandidates.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              const res = onVerifyMechanicService(t.id);
+                              setVerifyFeedback(res.message);
+                            }}
+                            className="min-h-[36px] px-2.5 rounded bg-[#3b3021] hover:bg-[#4e3f2b] text-[#fde68a] text-[11px] font-semibold cursor-pointer"
+                          >
+                            Conferir {t.id} ({t.targetCode})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* 2. EQUIPE TÉCNICA & FERRAMENTAS ESPECIAIS */}
+                <section className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-[#eef3f8]">
+                      Equipe Técnica e Ferramentas
+                    </h3>
+                    <span className="font-mono text-[11px] text-[#70d4a6]">
+                      {activeShiftMechanics.length} no turno ·{' '}
+                      {activeSupervisor ? `Sup.: ${activeSupervisor.name}` : 'Sem supervisor'}
+                    </span>
+                  </div>
+
+                  {allMechanics.length === 0 ? (
+                    <div className="rounded-md bg-[#101722] p-2.5 text-xs text-[#9aa8bb]">
+                      Nenhum mecânico contratado ainda. Contrate na aba Equipe para
+                      atendimento de chamados internos.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {allMechanics.map((mech) => (
                         <div
-                          className="h-full bg-[#e7b45e]"
-                          style={{ width: `${Math.max(0, Math.min(100, machine.wear))}%` }}
-                        />
-                      </div>
+                          key={mech.id}
+                          className="rounded-md border border-[#94a3b8]/14 bg-[#101722] px-2.5 py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[#e6edf5] truncate">
+                              {mech.name} · Turno {mech.shift}
+                            </div>
+                            <div className="text-[11px] text-[#94a6ba] truncate">
+                              {mech.shift === management.activeShift
+                                ? mech.mechanicActionLabel ||
+                                  getEmployeeBehaviorLabel(mech.breakBehavior ?? 'working')
+                                : 'Fora de turno'}{' '}
+                              · {mech.maintenanceTasksCompleted ?? 0} reparos ·{' '}
+                              {mech.certifications.length} cursos
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {mech.shift === management.activeShift && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const res = onVerifyMechanicService(mech.id);
+                                  setVerifyFeedback(res.message);
+                                }}
+                                className="min-h-[36px] px-2.5 rounded bg-[#243244] hover:bg-[#31445d] text-[#fde68a] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Auditar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onInspectEmployee(mech.id)}
+                              className="min-h-[36px] px-2.5 rounded bg-[#1d2b3c] hover:bg-[#283b52] text-[#4ab2d4] text-[11px] font-semibold cursor-pointer"
+                            >
+                              Ficha
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  );
-                })}
+                  )}
 
-                {management.installedAuxMachines.map((aux) => {
-                  const def = getAuxMachineDefinition(aux.type);
-                  const wear = Math.max(0, Math.min(100, 100 - aux.condition));
-                  const busy = aux.installRemainingMin > 0 || aux.downtimeRemainingMin > 0;
-                  return (
-                    <div
-                      key={aux.id}
-                      className="rounded-lg border border-[#4ab2d4]/22 bg-[#151f2d] p-3 space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs text-[#e6edf5]">
-                        <strong className="truncate">
-                          {aux.code} · {def.shortName}
-                        </strong>
-                        <span className="font-mono tabular-nums text-[#4ab2d4]">
-                          {aux.installRemainingMin > 0
-                            ? `Inst. ${Math.ceil(aux.installRemainingMin)}m`
-                            : aux.downtimeRemainingMin > 0
-                              ? `Manut. ${Math.ceil(aux.downtimeRemainingMin)}m`
-                              : `${Math.round(wear)}% desgaste`}
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded bg-[#0c121b] overflow-hidden">
-                        <div className="h-full bg-[#4ab2d4]" style={{ width: `${wear}%` }} />
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busy || management.cash < def.maintenanceCost}
-                        onClick={() => onMaintainAuxMachine(aux.id)}
-                        className="w-full min-h-[42px] rounded-lg bg-[#26374a] hover:bg-[#344b64] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
-                      >
-                        Manutenção · {money(def.maintenanceCost)} · {def.maintenanceMinutes}m
-                      </button>
+                  <div className="pt-1 space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8d9cb0]">
+                      Ferramentas Especiais
                     </div>
-                  );
-                })}
-              </section>
-            </>
-          )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {SPECIAL_TOOLS_CATALOG.map((tool) => {
+                        const owned = management.ownedSpecialTools.includes(tool.id);
+                        return (
+                          <div
+                            key={tool.id}
+                            className="rounded-md border border-[#94a3b8]/14 bg-[#101722] p-2.5 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-[#e6edf5] truncate">
+                                {tool.name}
+                              </div>
+                              <div className="text-[11px] text-[#8fa1b5] line-clamp-2">
+                                {tool.description}
+                              </div>
+                            </div>
+                            {owned ? (
+                              <span className="shrink-0 px-2 py-1 rounded bg-[#1a3a2f] text-[#70d4a6] text-[11px] font-bold">
+                                Disponível
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={management.cash < tool.cost}
+                                onClick={() => onBuySpecialTool(tool.id)}
+                                className="shrink-0 min-h-[38px] px-2.5 rounded bg-[#4ab2d4] hover:bg-[#66c2e0] disabled:opacity-35 text-[#0c151c] text-[11px] font-bold cursor-pointer"
+                              >
+                                {money(tool.cost)}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
+
+                {/* 3. ALMOXARIFADO DE PEÇAS DE REPOSIÇÃO */}
+                <section
+                  data-testid="spare-parts-warehouse"
+                  className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-[#eef3f8]">
+                      Almoxarifado de Peças
+                    </h3>
+                    <span className="text-[11px] text-[#94a6ba]">
+                      Reposição imediata na bancada técnica
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {SPARE_PARTS_CATALOG.map((part) => {
+                      const stockQty = management.spareParts[part.id] ?? 0;
+                      const lowStock = stockQty <= 1;
+                      return (
+                        <div
+                          key={part.id}
+                          data-testid={`spare-part-card-${part.id}`}
+                          className="rounded-md border border-[#94a3b8]/14 bg-[#101722] p-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-semibold text-[#e6edf5] truncate">
+                                {part.name}
+                              </span>
+                              <span
+                                className={`font-mono text-[11px] font-bold px-1.5 py-0.5 rounded ${
+                                  lowStock
+                                    ? 'bg-[#381d1d] text-[#fca5a5]'
+                                    : 'bg-[#1a2938] text-[#70d4a6]'
+                                }`}
+                              >
+                                {stockQty} un.
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[#8fa1b5] truncate">
+                              {part.description}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid={`buy-part-${part.id}`}
+                            disabled={management.cash < part.unitCost}
+                            onClick={() => onBuySparePart(part.id)}
+                            className="shrink-0 min-h-[40px] px-2.5 rounded-lg bg-[#29394d] hover:bg-[#364b65] disabled:opacity-35 text-[#f3f6fa] text-[11px] font-bold cursor-pointer"
+                          >
+                            +{part.packQty} · {money(part.unitCost)}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* 4. MANUTENÇÃO NOTURNA */}
+                <section className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-[#eef3f8]">
+                      Manutenção noturna
+                    </h3>
+                    <span className="font-mono tabular-nums text-xs text-[#eba030]">
+                      Janela: {Math.floor(nightWindow / 60)}h
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <select
+                      value={maintenanceMachine}
+                      onChange={(e) => setMaintenanceMachine(e.target.value as MachineId)}
+                      className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
+                    >
+                      <option value="press">Prensa P-01</option>
+                      <option value="assembly">Montagem M-02</option>
+                      <option value="packaging">Embalagem E-03</option>
+                    </select>
+                    <select
+                      value={maintenanceProvider}
+                      onChange={(e) =>
+                        setMaintenanceProvider(e.target.value as MaintenanceProvider)
+                      }
+                      className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
+                    >
+                      <option value="internal">Equipe interna</option>
+                      <option value="outsourced">Terceirizada</option>
+                    </select>
+                    <select
+                      value={maintenanceFallback}
+                      onChange={(e) =>
+                        setMaintenanceFallback(e.target.value as MaintenanceFallback)
+                      }
+                      className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
+                    >
+                      <option value="stop">Parar linha</option>
+                      <option value="manual">Manual</option>
+                      <option value="backup" disabled={!hasSpareMachine}>
+                        Máquina reserva
+                      </option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onScheduleNightMaintenance(
+                        maintenanceMachine,
+                        maintenanceProvider,
+                        maintenanceFallback
+                      )
+                    }
+                    disabled={
+                      nightWindow <= 0 ||
+                      management.pendingNightMaintenance.some(
+                        (job) => job.machineId === maintenanceMachine
+                      ) ||
+                      (maintenanceFallback === 'backup' && !hasSpareMachine) ||
+                      management.cash <
+                        (maintenanceProvider === 'outsourced'
+                          ? 980
+                          : management.employees.some(
+                                (emp) =>
+                                  emp.active &&
+                                  emp.shift === management.activeShift &&
+                                  emp.role === 'mechanic'
+                              )
+                            ? 340
+                            : 620)
+                    }
+                    className="w-full min-h-[46px] rounded-lg bg-[#3b4c62] hover:bg-[#495e79] text-xs font-bold text-white disabled:opacity-30 cursor-pointer"
+                  >
+                    {nightWindow <= 0
+                      ? 'Sem janela noturna (3 turnos)'
+                      : 'Agendar manutenção noturna'}
+                  </button>
+                  {management.pendingNightMaintenance.length > 0 && (
+                    <div className="space-y-1">
+                      {management.pendingNightMaintenance.map((job) => (
+                        <div
+                          key={job.machineId}
+                          className="rounded-md bg-[#101722] px-2.5 py-1.5 text-xs font-mono text-[#aebed0]"
+                        >
+                          {job.machineId === 'press'
+                            ? 'P-01'
+                            : job.machineId === 'assembly'
+                              ? 'M-02'
+                              : 'E-03'}{' '}
+                          · {job.provider === 'internal' ? 'Interna' : 'Terceir.'} ·{' '}
+                          {job.fallback}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* 5. ESTADO DOS EQUIPAMENTOS */}
+                <section className="space-y-2">
+                  {(['press', 'assembly', 'packaging'] as const).map((machineId) => {
+                    const machine = machines[machineId];
+                    const model = getMachineModel(machine.modelId);
+                    return (
+                      <div
+                        key={machineId}
+                        className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3"
+                      >
+                        <div className="flex justify-between text-xs text-[#e6edf5]">
+                          <strong>
+                            {machine.name} ·{' '}
+                            <span className="text-[#9aa8bb] font-normal">{model.shortName}</span>
+                          </strong>
+                          <span className="font-mono tabular-nums text-[#e7b45e]">
+                            {Math.round(machine.wear)}% desgaste
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 rounded bg-[#0c121b] overflow-hidden">
+                          <div
+                            className="h-full bg-[#e7b45e]"
+                            style={{ width: `${Math.max(0, Math.min(100, machine.wear))}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {management.installedAuxMachines.map((aux) => {
+                    const def = getAuxMachineDefinition(aux.type);
+                    const wear = Math.max(0, Math.min(100, 100 - aux.condition));
+                    const busy = aux.installRemainingMin > 0 || aux.downtimeRemainingMin > 0;
+                    return (
+                      <div
+                        key={aux.id}
+                        className="rounded-lg border border-[#4ab2d4]/22 bg-[#151f2d] p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs text-[#e6edf5]">
+                          <strong className="truncate">
+                            {aux.code} · {def.shortName}
+                          </strong>
+                          <span className="font-mono tabular-nums text-[#4ab2d4]">
+                            {aux.installRemainingMin > 0
+                              ? `Inst. ${Math.ceil(aux.installRemainingMin)}m`
+                              : aux.downtimeRemainingMin > 0
+                                ? `Manut. ${Math.ceil(aux.downtimeRemainingMin)}m`
+                                : `${Math.round(wear)}% desgaste`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded bg-[#0c121b] overflow-hidden">
+                          <div className="h-full bg-[#4ab2d4]" style={{ width: `${wear}%` }} />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy || management.cash < def.maintenanceCost}
+                          onClick={() => onMaintainAuxMachine(aux.id)}
+                          className="w-full min-h-[42px] rounded-lg bg-[#26374a] hover:bg-[#344b64] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
+                        >
+                          Manutenção · {money(def.maintenanceCost)} · {def.maintenanceMinutes}m
+                        </button>
+                      </div>
+                    );
+                  })}
+                </section>
+
+                {/* 6. HISTÓRICO GERAL DE MANUTENÇÃO */}
+                <section
+                  data-testid="maintenance-service-logs"
+                  className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-[#eef3f8]">
+                      Histórico Geral de Manutenção
+                    </h3>
+                    <select
+                      aria-label="Filtrar histórico por equipamento"
+                      value={logTargetFilter}
+                      onChange={(e) => setLogTargetFilter(e.target.value)}
+                      className="min-h-[34px] rounded border border-[#94a3b8]/20 bg-[#101722] px-2 text-xs text-[#e6edf5]"
+                    >
+                      <option value="all">Todos equipamentos ({management.maintenanceLogs.length})</option>
+                      {logTargets.map((code) => (
+                        <option key={code} value={code}>
+                          {code}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {filteredLogs.length === 0 ? (
+                    <div className="rounded-md bg-[#101722] px-3 py-2.5 text-xs text-[#8fa1b5]">
+                      Nenhum serviço registrado no histórico ainda.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-64 overflow-y-auto industrial-scroll">
+                      {filteredLogs.slice(0, 30).map((log) => (
+                        <div
+                          key={log.id}
+                          className="rounded-md border border-[#94a3b8]/12 bg-[#101722] p-2.5 space-y-1 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono text-[10px] text-[#4ab2d4]">
+                                {log.ticketId}
+                              </span>
+                              <strong className="text-[#eef3f8] truncate">
+                                {log.targetCode} · {log.diagnosisLabel}
+                              </strong>
+                            </div>
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                log.outcome === 'repaired'
+                                  ? 'bg-[#1a3a2f] text-[#70d4a6]'
+                                  : log.outcome === 'false_alarm'
+                                    ? 'bg-[#2a3342] text-[#cbd5e1]'
+                                    : 'bg-[#3d2d18] text-[#fde68a]'
+                              }`}
+                            >
+                              {log.outcome === 'repaired'
+                                ? 'Resolvido'
+                                : log.outcome === 'false_alarm'
+                                  ? 'Alarme falso'
+                                  : log.outcome === 'workaround'
+                                    ? 'Provisória'
+                                    : log.outcome === 'outsourced'
+                                      ? 'Terceirizada'
+                                      : log.outcome === 'fake_completed'
+                                        ? 'Sem troca de peça'
+                                        : 'Diagnóstico incorreto'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#9fb0c3]">
+                            Chamado: {log.callerName} ({getCallSourceLabel(log.source)}) ·
+                            Execução: {log.responsibleName} · {Math.max(1, Math.round(log.durationMin))}m ·{' '}
+                            {formatShiftTime(log.completedAtMin)}
+                          </div>
+                          {log.partsUsed.length > 0 && (
+                            <div className="text-[10px] font-mono text-[#70d4a6]">
+                              Peças:{' '}
+                              {log.partsUsed
+                                .map(
+                                  (p) => `${getSparePartDefinition(p.partId).shortName} ×${p.qty}`
+                                )
+                                .join(', ')}
+                            </div>
+                          )}
+                          {log.reworkTriggered && (
+                            <div className="text-[10px] text-[#f09a8d]">
+                              Retrabalho registrado na inspeção posterior.
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </>
+            );
+          })()}
 
           {tab === 'development' && (() => {
             const hasResearchOffice = management.facilities.some(

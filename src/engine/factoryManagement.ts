@@ -23,9 +23,16 @@ import {
   FacilityType,
   LogisticsStopId,
   ManagementState,
+  SparePartId,
+  SpecialToolId,
   TimelineEvent,
   WorkerPersonality,
 } from './types';
+import {
+  createInitialSpareParts,
+  getSparePartDefinition,
+  getSpecialToolDefinition,
+} from './maintenanceSystem';
 import { formatShiftTime } from './formatters';
 import {
   getAuxMachineDefinition,
@@ -387,6 +394,16 @@ export function changeEmployeeRole(
   if (newRole !== 'operator' && employee.assignedMachineId !== null) {
     employee.assignedMachineId = null;
   }
+  if (newRole !== 'mechanic' && employee.activeTicketId) {
+    const ticket = state.maintenanceTickets.find((t) => t.id === employee.activeTicketId);
+    if (ticket && ticket.stage !== 'released' && ticket.stage !== 'aborted_false_alarm') {
+      ticket.assignedMechanicId = null;
+      ticket.stage = 'queued';
+      ticket.visibleAction = 'Aguardando outro mecânico assumir chamado';
+    }
+    employee.activeTicketId = null;
+    employee.mechanicActionLabel = null;
+  }
   recordEmployeeHistory(state, employee, `Função alterada para ${def.name}`, elapsedMin);
   syncDutyCounts(state, state.totalElapsedMin + elapsedMin);
   return true;
@@ -520,6 +537,16 @@ export function dismissEmployee(state: ManagementState, employeeId: string, elap
   const noticePay = cause === 'without_cause' ? employee.salaryPerShift : 0;
   const cost = fgtsFine + noticePay;
   employee.active = false;
+  if (employee.activeTicketId) {
+    const ticket = state.maintenanceTickets.find((t) => t.id === employee.activeTicketId);
+    if (ticket && ticket.stage !== 'released' && ticket.stage !== 'aborted_false_alarm') {
+      ticket.assignedMechanicId = null;
+      ticket.stage = 'queued';
+      ticket.visibleAction = 'Chamado reaberto após desligamento';
+    }
+    employee.activeTicketId = null;
+    employee.mechanicActionLabel = null;
+  }
   state.departuresToday += 1;
   if (fgtsFine > 0) postAccounting(state, 'severance', `Multa rescisória de FGTS (40%): ${employee.name}`, -fgtsFine, elapsedMin);
   if (noticePay > 0) postAccounting(state, 'severance', `Aviso prévio simulado: ${employee.name}`, -noticePay, elapsedMin);
@@ -656,6 +683,12 @@ export function createInitialManagementState(): ManagementState {
     techResearchProgress: 0,
     completedTechResearch: [],
     paintCoatedUnitsToday: 0,
+    spareParts: createInitialSpareParts(),
+    ownedSpecialTools: [],
+    maintenanceTickets: [],
+    maintenanceLogs: [],
+    callerCredibility: {},
+    nextTicketSeq: 1,
   };
   postAccounting(state, 'capital', 'Capital inicial da empresa', 18000, 0);
   refreshCandidates(state, 0);
@@ -1765,7 +1798,49 @@ export function advanceToNextCompanyDay(state: ManagementState, previousDayDurat
   refreshCandidates(state, state.totalElapsedMin);
 }
 
+export function buySparePart(
+  state: ManagementState,
+  partId: SparePartId,
+  elapsedMin: number
+): boolean {
+  const def = getSparePartDefinition(partId);
+  const totalCost = def.unitCost * def.packQty;
+  if (state.cash < totalCost) return false;
+  postAccounting(
+    state,
+    'maintenance',
+    `Compra de peça: ${def.shortName} (×${def.packQty})`,
+    -totalCost,
+    elapsedMin
+  );
+  state.spareParts[partId] = (state.spareParts[partId] ?? 0) + def.packQty;
+  return true;
+}
+
+export function buySpecialTool(
+  state: ManagementState,
+  toolId: SpecialToolId,
+  elapsedMin: number
+): boolean {
+  if (state.ownedSpecialTools.includes(toolId)) return false;
+  const def = getSpecialToolDefinition(toolId);
+  if (state.cash < def.cost) return false;
+  postAccounting(
+    state,
+    'investment',
+    `Ferramenta técnica: ${def.name}`,
+    -def.cost,
+    elapsedMin
+  );
+  state.ownedSpecialTools.push(toolId);
+  return true;
+}
+
 export function getManagementSnapshot(state: ManagementState): ManagementState {
+  const credCopy: ManagementState['callerCredibility'] = {};
+  for (const [k, v] of Object.entries(state.callerCredibility ?? {})) {
+    credCopy[k] = { ...v };
+  }
   return {
     ...state,
     facilities: state.facilities.map((item) => ({ ...item })),
@@ -1793,6 +1868,21 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
     completedProductResearch: [...state.completedProductResearch],
     unlockedTech: [...state.unlockedTech],
     completedTechResearch: [...state.completedTechResearch],
+    spareParts: { ...(state.spareParts ?? createInitialSpareParts()) },
+    ownedSpecialTools: [...(state.ownedSpecialTools ?? [])],
+    maintenanceTickets: (state.maintenanceTickets ?? []).map((t) => ({
+      ...t,
+      requiredParts: t.requiredParts.map((p) => ({ ...p })),
+      partsConsumed: t.partsConsumed.map((p) => ({ ...p })),
+      repairSteps: [...t.repairSteps],
+      notes: [...t.notes],
+    })),
+    maintenanceLogs: (state.maintenanceLogs ?? []).map((log) => ({
+      ...log,
+      partsUsed: log.partsUsed.map((p) => ({ ...p })),
+    })),
+    callerCredibility: credCopy,
     ledger: state.ledger.map((item) => ({ ...item })),
   };
 }
+

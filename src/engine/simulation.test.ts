@@ -15,6 +15,11 @@ import {
   OPERATIONAL_RESEARCH_PROJECTS,
 } from './equipmentCatalog';
 import { FACILITY_DEFINITIONS, TRAINING_COURSES } from './factoryManagement';
+import {
+  formatCallerCredibilityNote,
+  SPARE_PARTS_CATALOG,
+  SPECIAL_TOOLS_CATALOG,
+} from './maintenanceSystem';
 import { generateSpontaneousBubble } from './workers';
 
 function advanceGameMinutes(engine: SimulationEngine, targetMinutes: number): void {
@@ -917,4 +922,249 @@ test('spontaneous speech covers random everyday topics and exaggerations across 
   assert.ok(texts.size >= 14, `expected rich variety of spontaneous speech (>=14 unique), got ${texts.size}`);
   assert.equal(sawUnreliable, true, 'expected some personalities to emit exaggerations, gossip, or lies');
 });
+
+function hireMechanicForTests(engine: SimulationEngine, shift: 1 | 2 | 3 = 1) {
+  let candidate = engine.management.candidates.find((c) => c.preferredRole === 'mechanic');
+  if (!candidate) {
+    engine.management.candidates.push({
+      id: `CAND-MECH-${engine.management.candidates.length + 1}`,
+      name: 'Geraldo Mecânico',
+      experienceYears: 6,
+      knowledge: 74,
+      skill: 76,
+      reliability: 85,
+      initiative: 70,
+      loyalty: 75,
+      preferredRole: 'mechanic',
+      interviewed: [],
+      revealed: {},
+      availableUntilMin: 999,
+    });
+    candidate = engine.management.candidates[engine.management.candidates.length - 1];
+  }
+  const ok = engine.hireEmployee('mechanic', shift, candidate.id);
+  assert.equal(ok, true, 'should hire mechanic');
+  const mech = engine.management.employees.find((e) => e.role === 'mechanic' && e.active && e.shift === shift)!;
+  return mech;
+}
+
+test('mechanic handles false alarms, consumes zero parts, and updates factual caller credibility', () => {
+  const engine = new SimulationEngine();
+  engine.incident.rootCauseFixed = true;
+  const mech = hireMechanicForTests(engine, 1);
+  mech.personality = 'meticulous';
+  mech.skill = 82;
+  mech.reliability = 90;
+
+  const totalPartsBefore = Object.values(engine.management.spareParts).reduce((a, b) => a + b, 0);
+  const ticket = engine.createMaintenanceCall({
+    machineId: 'press',
+    source: 'operator',
+    callerEmployeeId: 'EMP-001',
+    callerName: 'Marcos Lima',
+    priority: 'corrective',
+    forceFalseAlarm: true,
+  });
+  assert.ok(ticket !== null);
+  assert.equal(ticket.isFalseAlarm, true);
+
+  advanceGameMinutes(engine, 12);
+
+  assert.equal(ticket.stage, 'aborted_false_alarm');
+  assert.equal(ticket.partsConsumed.length, 0);
+  const totalPartsAfter = Object.values(engine.management.spareParts).reduce((a, b) => a + b, 0);
+  assert.equal(totalPartsAfter, totalPartsBefore, 'false alarm should not consume spare parts');
+
+  const cred = engine.management.callerCredibility['EMP-001'];
+  assert.ok(cred !== undefined);
+  assert.equal(cred.totalCalls, 1);
+  assert.equal(cred.falseAlarms, 1);
+  const note = formatCallerCredibilityNote(cred);
+  assert.ok(note && note.includes('0/1') && note.includes('1 alarme(s) falso(s)') && !note.includes('%'));
+  assert.ok(engine.management.maintenanceLogs.some((l) => l.ticketId === ticket.id && l.outcome === 'false_alarm'));
+});
+
+test('emergency call preempts active preventive call and mechanic consumes spare parts at bench', () => {
+  const engine = new SimulationEngine();
+  engine.incident.rootCauseFixed = true;
+  const mech = hireMechanicForTests(engine, 1);
+  mech.personality = 'meticulous';
+  mech.skill = 88;
+  mech.reliability = 95;
+  engine.management.cash = 15000;
+
+  const prevTicket = engine.createMaintenanceCall({
+    machineId: 'press',
+    source: 'preventive',
+    priority: 'preventive',
+    faultOverride: 'preventive_wear',
+  })!;
+  advanceGameMinutes(engine, 1.5);
+  assert.equal(mech.activeTicketId, prevTicket.id);
+
+  const emergTicket = engine.createMaintenanceCall({
+    machineId: 'assembly',
+    source: 'operator',
+    priority: 'emergency',
+    stopMachine: true,
+    faultOverride: 'assembly_air_leak',
+  })!;
+
+  assert.equal(mech.activeTicketId, emergTicket.id, 'emergency must preempt active preventive ticket');
+  assert.equal(prevTicket.stage, 'queued', 'preempted preventive ticket must return to queue');
+  assert.equal(engine.machines.assembly.status, 'MAINTENANCE');
+
+  const hosesBefore = engine.management.spareParts.hose;
+  advanceGameMinutes(engine, 60);
+
+  assert.equal(emergTicket.stage, 'released');
+  assert.equal(prevTicket.stage, 'released');
+  assert.equal(engine.machines.assembly.status, 'RUNNING');
+  assert.ok(
+    engine.management.spareParts.hose < hosesBefore,
+    'repairing air leak must consume hose from spare parts warehouse'
+  );
+});
+
+test('parts shortage blocks in awaiting_parts until restock or approved workaround', () => {
+  const engine = new SimulationEngine();
+  engine.incident.rootCauseFixed = true;
+  const mech = hireMechanicForTests(engine, 1);
+  mech.personality = 'meticulous';
+  mech.skill = 88;
+  mech.reliability = 95;
+  engine.management.cash = 10000;
+  engine.management.spareParts.bearing = 0;
+
+  const ticket = engine.createMaintenanceCall({
+    machineId: 'packaging',
+    source: 'supervisor',
+    priority: 'corrective',
+    faultOverride: 'bearing_knock',
+  })!;
+
+  advanceGameMinutes(engine, 18);
+  assert.equal(ticket.stage, 'awaiting_parts');
+  assert.equal(engine.machines.packaging.status, 'MAINTENANCE');
+
+  // Restock via buySparePart resumes and completes repair
+  assert.equal(engine.buySparePart('bearing'), true);
+  advanceGameMinutes(engine, 30);
+  assert.equal(ticket.stage, 'released');
+  assert.equal(engine.machines.packaging.status, 'RUNNING');
+
+  // Now test provisional workaround when lubricant is out of stock
+  engine.management.spareParts.lubricant = 0;
+  const workaroundTicket = engine.createMaintenanceCall({
+    machineId: 'press',
+    source: 'player',
+    priority: 'corrective',
+    faultOverride: 'preventive_wear',
+  })!;
+  advanceGameMinutes(engine, 18);
+  assert.equal(workaroundTicket.stage, 'awaiting_parts');
+  assert.equal(workaroundTicket.workaroundAvailable, true);
+  assert.equal(engine.approveTemporaryWorkaround(workaroundTicket.id), true);
+
+  advanceGameMinutes(engine, 25);
+  assert.equal(workaroundTicket.stage, 'released');
+  assert.ok(
+    engine.management.maintenanceLogs.some(
+      (l) => l.ticketId === workaroundTicket.id && l.outcome === 'workaround'
+    )
+  );
+});
+
+test('complex equipment blocks in awaiting_qualification until special tool or outsourced dispatch', () => {
+  const engine = new SimulationEngine();
+  engine.incident.rootCauseFixed = true;
+  const mech = hireMechanicForTests(engine, 1);
+  mech.personality = 'meticulous';
+  mech.skill = 85;
+  mech.reliability = 92;
+  mech.certifications = []; // lacks 'Segurança e manutenção' and tool
+  engine.management.cash = 20000;
+  engine.machines.press.modelId = 'press_cnc';
+  engine.machines.press.modelTier = 3;
+
+  const ticket = engine.createMaintenanceCall({
+    machineId: 'press',
+    source: 'operator',
+    priority: 'corrective',
+    faultOverride: 'sensor_drift',
+  })!;
+
+  advanceGameMinutes(engine, 18);
+  assert.equal(ticket.stage, 'awaiting_qualification');
+
+  // Dispatching outsourced team resolves complex blocked call cleanly
+  assert.equal(engine.dispatchOutsourcedMaintenance(ticket.id), true);
+  assert.equal(ticket.stage, 'outsourced_pending');
+  advanceGameMinutes(engine, 22);
+  assert.equal(ticket.stage, 'released');
+  assert.ok(
+    engine.management.maintenanceLogs.some(
+      (l) => l.ticketId === ticket.id && l.outcome === 'outsourced'
+    )
+  );
+
+  // Buying special tool + certification allows internal mechanic to complete Tier 3 call
+  mech.certifications.push('Segurança e manutenção');
+  const ticket2 = engine.createMaintenanceCall({
+    machineId: 'press',
+    source: 'player',
+    priority: 'corrective',
+    faultOverride: 'sensor_drift',
+  })!;
+  advanceGameMinutes(engine, 18);
+  assert.equal(ticket2.stage, 'awaiting_qualification');
+  assert.equal(engine.buySpecialTool('cnc_diagnostic_scanner'), true);
+  advanceGameMinutes(engine, 30);
+  assert.equal(ticket2.stage, 'released');
+});
+
+test('verifyMechanicService catches mechanic faking repair and enforces real repair', () => {
+  const engine = new SimulationEngine();
+  engine.incident.rootCauseFixed = true;
+  const mech = hireMechanicForTests(engine, 1);
+  mech.personality = 'slacker';
+  mech.skill = 55;
+  mech.reliability = 20;
+  engine.management.cash = 10000;
+
+  const ticket = engine.createMaintenanceCall({
+    machineId: 'assembly',
+    source: 'player',
+    priority: 'corrective',
+    faultOverride: 'belt_slip',
+  })!;
+
+  // Move to repairing and force faking state for deterministic verification
+  advanceGameMinutes(engine, 7);
+  ticket.stage = 'repairing';
+  ticket.isFakingWork = true;
+  ticket.fakeCompleted = false;
+  ticket.diagnosedFault = ticket.trueFault;
+
+  const check = engine.verifyMechanicService(mech.id);
+  assert.equal(check.verified, true);
+  assert.equal(check.caughtFaking, true);
+  assert.equal(ticket.isFakingWork, false);
+  assert.ok(mech.warnings.length >= 1, 'caught mechanic should receive an HR warning');
+
+  advanceGameMinutes(engine, 30);
+  assert.equal(ticket.stage, 'released');
+});
+
+test('spare parts and special tool catalogs expose zero percentage or hidden stats', () => {
+  for (const part of SPARE_PARTS_CATALOG) {
+    assert.equal(part.name.includes('%'), false);
+    assert.equal(part.description.includes('%'), false);
+  }
+  for (const tool of SPECIAL_TOOLS_CATALOG) {
+    assert.equal(tool.name.includes('%'), false);
+    assert.equal(tool.description.includes('%'), false);
+  }
+});
+
 

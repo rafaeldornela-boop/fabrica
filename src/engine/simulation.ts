@@ -54,7 +54,30 @@ import {
   startAuxMachineMaintenance as startManagementAuxMaintenance,
   startProductResearch as startManagementProductResearch,
   startEquipmentTechResearch as startManagementEquipmentTechResearch,
+  buySparePart as buyManagementSparePart,
+  buySpecialTool as buyManagementSpecialTool,
 } from './factoryManagement';
+import {
+  PARTS_BENCH_COORDS,
+  computeMechanicProfile,
+  consumePartsFromStock,
+  detectAuxMachineRealFault,
+  detectMachineRealFault,
+  evaluateCallFalseAlarm,
+  getCallSourceLabel,
+  getFalseAlarmReasonLabel,
+  getFaultDisplayName,
+  getMaintenanceTargetCoords,
+  getSparePartDefinition,
+  getSpecialToolDefinition,
+  hasRequiredParts,
+  isMechanicCapableForTicket,
+  pickWrongDiagnosisFault,
+  priorityWeight,
+  recordCallerCredibility,
+  resolveFaultRequirements,
+  sortTicketsByPriority,
+} from './maintenanceSystem';
 import {
   computeActualUnitsPerHour,
   computeCommissioningPenalties,
@@ -82,8 +105,13 @@ import {
   ResearchProjectId,
   ProductId,
   ProductResearchId,
+  MaintenanceCallSource,
+  MaintenanceFaultCategory,
+  MaintenancePriority,
   MaintenanceProvider,
   MaintenanceFallback,
+  MaintenanceServiceLog,
+  MaintenanceTicket,
   FacilityType,
   LogisticsStopId,
   ManagementState,
@@ -99,6 +127,8 @@ import {
   OrderState,
   ShiftReport,
   SimulationSnapshot,
+  SparePartId,
+  SpecialToolId,
   SpeedMultiplier,
   SpontaneousFaultKind,
   TimelineEvent,
@@ -199,6 +229,16 @@ export class SimulationEngine {
   private faultVisualCooldown = 0;
   private faultCheckAccumMin = 0;
   private lastSpontaneousFaultAtMin = -999;
+  private lastAutoCallAtByTarget: Record<string, number> = {};
+  private lastSupervisorAuditAtMin = -999;
+  private mechanicRelapseQueue: Array<{
+    targetKind: 'main' | 'aux';
+    machineId?: MachineId;
+    auxMachineId?: string;
+    fault: MaintenanceFaultCategory;
+    triggerAtMin: number;
+    ticketId: string;
+  }> = [];
 
   private createInitialOrders(): OrderState[] {
     return [
@@ -282,6 +322,9 @@ export class SimulationEngine {
     this.lastInterventionTimeByMachine = {};
     this.commissioningGuidedIds.clear();
     this.faultVisualCooldown = 0;
+    this.lastAutoCallAtByTarget = {};
+    this.lastSupervisorAuditAtMin = -999;
+    this.mechanicRelapseQueue = [];
   }
 
   public setSpeed(speed: SpeedMultiplier): void {
@@ -809,6 +852,9 @@ export class SimulationEngine {
     const employee = this.management.employees.find((item) => item.active && item.linkedWorkerId === workerId);
     const machineId = employee?.assignedMachineId ?? worker.machineId;
     const machine = machineId ? this.machines[machineId] : undefined;
+    const activeTicket = employee?.activeTicketId
+      ? this.management.maintenanceTickets.find((t) => t.id === employee.activeTicketId) ?? null
+      : null;
     const quote = buildLivingDialogue({
       name: worker.name,
       personality: worker.personality,
@@ -825,6 +871,7 @@ export class SimulationEngine {
       issues: this.factoryIssues,
       commissioningStalled: machine?.commissioningStalled,
       commissioningStallReason: machine?.commissioningStallReason,
+      activeTicket,
     });
     worker.lastDialogue = quote;
     if (employee) employee.lastDialogue = quote;
@@ -837,6 +884,9 @@ export class SimulationEngine {
     if (employee.linkedWorkerId) return this.talkToWorker(employee.linkedWorkerId);
     this.advanceByGameMinutes(2);
     const machine = employee.assignedMachineId ? this.machines[employee.assignedMachineId] : undefined;
+    const activeTicket = employee.activeTicketId
+      ? this.management.maintenanceTickets.find((t) => t.id === employee.activeTicketId) ?? null
+      : null;
     const quote = buildLivingDialogue({
       name: employee.name,
       personality: employee.personality,
@@ -853,6 +903,7 @@ export class SimulationEngine {
       issues: this.factoryIssues,
       commissioningStalled: machine?.commissioningStalled,
       commissioningStallReason: machine?.commissioningStallReason,
+      activeTicket,
     });
     employee.lastDialogue = quote;
     return quote;
@@ -980,6 +1031,7 @@ export class SimulationEngine {
     this.totalInvestigationTimeMin = 0; this.assemblyLeakInvestigated = false; this.packagingBearingInvestigated = false; this.tapeInvestigated = false;
     this.assemblyCurrentItem = null; this.assemblyClearingScrap = false; this.packagingCurrentItem = null; this.oilPuffCooldown = 0; this.finishNotified = false;
     this.lastOrderShift = 1; this.pressToolsAfterSymptom.clear(); this.assemblyToolsAfterDefect.clear(); this.packagingToolsAfterImpact.clear(); this.lastInterventionTimeByMachine = {};
+    this.lastAutoCallAtByTarget = {}; this.lastSupervisorAuditAtMin = -999; this.mechanicRelapseQueue = [];
     this.emitTimelineEvent({ timeMin: 0, category: 'management', title: `Início do dia ${this.management.companyDay}`, description: 'A empresa manteve seu caixa, instalações, equipe, pesquisa e compromissos. Um novo ciclo de produção começou.' });
   }
 
@@ -1085,6 +1137,972 @@ export class SimulationEngine {
     if (machineId === 'press') { this.incident.misalignment = 0; this.incident.rootCauseFixed = true; this.incident.stage = 0; this.incident.adjustHoldRemainingMin = 0; }
     if (machineId === 'assembly') { this.factoryIssues.assemblyLeak = 0; this.factoryIssues.assemblyLeakFixed = true; this.factoryIssues.assemblyLeakHoldMin = 0; }
     if (machineId === 'packaging') { this.factoryIssues.packagingBearingWear = 0; this.factoryIssues.packagingBearingFixed = true; this.factoryIssues.packagingBearingHoldMin = 0; }
+  }
+
+  private getActiveMechanicsInShift(): EmployeeState[] {
+    const absNow = this.getAbsoluteNowMin();
+    const shift = this.management.activeShift;
+    return this.management.employees.filter(
+      (e) =>
+        e.active &&
+        e.role === 'mechanic' &&
+        e.shift === shift &&
+        !e.onDayOff &&
+        e.refusingUntilMin <= absNow &&
+        e.breakBehavior !== 'training'
+    );
+  }
+
+  private hasActiveMaintenanceStop(machineId: MachineId): boolean {
+    return this.management.maintenanceTickets.some(
+      (t) =>
+        t.machineId === machineId &&
+        t.stage !== 'released' &&
+        t.stage !== 'aborted_false_alarm' &&
+        (t.isMachineStopped ||
+          t.stage === 'repairing' ||
+          t.stage === 'testing' ||
+          t.stage === 'outsourced_pending' ||
+          t.stage === 'awaiting_parts' ||
+          t.stage === 'awaiting_qualification')
+    );
+  }
+
+  private hasActiveAuxMaintenanceStop(auxId: string): boolean {
+    return this.management.maintenanceTickets.some(
+      (t) =>
+        t.auxMachineId === auxId &&
+        t.stage !== 'released' &&
+        t.stage !== 'aborted_false_alarm' &&
+        (t.isMachineStopped ||
+          t.stage === 'repairing' ||
+          t.stage === 'testing' ||
+          t.stage === 'outsourced_pending' ||
+          t.stage === 'awaiting_parts' ||
+          t.stage === 'awaiting_qualification')
+    );
+  }
+
+  private setTargetMachineStatusForTicket(ticket: MaintenanceTicket, status: 'MAINTENANCE' | 'RUNNING'): void {
+    if (ticket.machineId) {
+      const m = this.machines[ticket.machineId];
+      if (m.installRemainingMin <= 0 && (status === 'MAINTENANCE' || m.downtimeRemainingMin <= 0)) {
+        m.status = status;
+      }
+    } else if (ticket.auxMachineId) {
+      const aux = this.management.installedAuxMachines.find((a) => a.id === ticket.auxMachineId);
+      if (aux && aux.installRemainingMin <= 0 && (status === 'MAINTENANCE' || aux.downtimeRemainingMin <= 0)) {
+        aux.status = status;
+      }
+    }
+  }
+
+  private assignTicketNow(mech: EmployeeState, ticket: MaintenanceTicket): void {
+    const absNow = this.getAbsoluteNowMin();
+    ticket.assignedMechanicId = mech.id;
+    mech.activeTicketId = ticket.id;
+    ticket.startedAtMin = ticket.startedAtMin ?? absNow;
+
+    const coords = getMaintenanceTargetCoords(ticket, this.management.installedAuxMachines);
+    if (ticket.diagnosedFault && ticket.diagnosedFault !== 'false_alarm') {
+      ticket.stage = 'fetching_parts';
+      ticket.stageElapsedMin = 0;
+      ticket.stageDurationMin = 1.6;
+      mech.mechanicTargetX = PARTS_BENCH_COORDS.x;
+      mech.mechanicTargetY = PARTS_BENCH_COORDS.y;
+      mech.mechanicActionLabel = `Separando peças · ${ticket.targetCode}`;
+      ticket.visibleAction = `${mech.name} retomou atendimento`;
+    } else {
+      ticket.stage = 'dispatching';
+      ticket.stageElapsedMin = 0;
+      ticket.stageDurationMin = 0;
+      mech.mechanicTargetX = coords.x;
+      mech.mechanicTargetY = coords.y;
+      mech.mechanicActionLabel = `A caminho de ${ticket.targetCode}`;
+      ticket.visibleAction = `${mech.name} em deslocamento até ${ticket.targetCode}`;
+    }
+  }
+
+  private dispatchMechanics(): void {
+    const absNow = this.getAbsoluteNowMin();
+    const shift = this.management.activeShift;
+    const queued = sortTicketsByPriority(
+      this.management.maintenanceTickets.filter((t) => t.stage === 'queued' && !t.assignedMechanicId)
+    );
+    if (queued.length === 0) return;
+
+    const workingMechanics = this.management.employees.filter(
+      (e) =>
+        e.active &&
+        e.role === 'mechanic' &&
+        e.shift === shift &&
+        !e.onDayOff &&
+        e.refusingUntilMin <= absNow &&
+        (e.breakBehavior ?? 'working') === 'working'
+    );
+    if (workingMechanics.length === 0) return;
+
+    const idleMechanics = workingMechanics.filter((m) => !m.activeTicketId);
+    for (const ticket of queued) {
+      const mech = idleMechanics.shift();
+      if (!mech) break;
+      this.assignTicketNow(mech, ticket);
+    }
+
+    // Emergência com máquina parada interrompe manutenção preventiva em andamento
+    const remainingEmergencies = sortTicketsByPriority(
+      this.management.maintenanceTickets.filter(
+        (t) => t.stage === 'queued' && !t.assignedMechanicId && t.priority === 'emergency'
+      )
+    );
+    for (const emergency of remainingEmergencies) {
+      const preemptable = workingMechanics.find((m) => {
+        if (!m.activeTicketId) return false;
+        const active = this.management.maintenanceTickets.find((t) => t.id === m.activeTicketId);
+        return (
+          active &&
+          active.priority === 'preventive' &&
+          active.stage !== 'testing' &&
+          active.stage !== 'released' &&
+          active.stage !== 'outsourced_pending'
+        );
+      });
+      if (!preemptable) break;
+      const prevTicket = this.management.maintenanceTickets.find((t) => t.id === preemptable.activeTicketId);
+      if (prevTicket) {
+        prevTicket.assignedMechanicId = null;
+        prevTicket.stage = 'queued';
+        prevTicket.visibleAction = 'Preventiva interrompida por emergência';
+        prevTicket.notes.push(`Preventiva pausada: ${preemptable.name} deslocado para emergência ${emergency.targetCode}.`);
+      }
+      this.assignTicketNow(preemptable, emergency);
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        machineId: emergency.machineId,
+        title: `Emergência priorizada · ${emergency.targetCode}`,
+        description: `${preemptable.name} interrompeu manutenção preventiva para atender parada urgente em ${emergency.targetCode}.`,
+      });
+    }
+  }
+
+  private releaseMechanicFromTicket(mech: EmployeeState): void {
+    mech.activeTicketId = null;
+    mech.mechanicActionLabel = null;
+    mech.mechanicTargetX = undefined;
+    mech.mechanicTargetY = undefined;
+  }
+
+  private finalizeTicketLog(
+    ticket: MaintenanceTicket,
+    responsible: EmployeeState | null,
+    responsibleName: string,
+    outcome: MaintenanceServiceLog['outcome'],
+    absNow: number,
+    reworkTriggered = false
+  ): void {
+    const started = ticket.startedAtMin ?? ticket.createdAtMin;
+    const durationMin = Math.max(1, Math.round(absNow - started));
+    const log: MaintenanceServiceLog = {
+      id: `MLOG-${this.management.maintenanceLogs.length + 1}`,
+      ticketId: ticket.id,
+      targetCode: ticket.targetCode,
+      targetName: ticket.targetName,
+      machineId: ticket.machineId,
+      auxMachineId: ticket.auxMachineId,
+      source: ticket.source,
+      callerName: ticket.callerName,
+      responsibleEmployeeId: responsible?.id,
+      responsibleName,
+      diagnosisLabel: getFaultDisplayName(ticket.diagnosedFault ?? ticket.trueFault),
+      diagnosisAccurate: !ticket.wrongDiagnosis && outcome !== 'fake_completed',
+      isFalseAlarm: ticket.isFalseAlarm,
+      falseAlarmReason: ticket.falseAlarmReason,
+      workaroundUsed: ticket.workaroundApproved,
+      partsUsed: ticket.partsConsumed.map((p) => ({ ...p })),
+      toolUsed: ticket.requiredToolId,
+      startedAtMin: started,
+      completedAtMin: absNow,
+      durationMin,
+      outcome,
+      reworkTriggered,
+      supervisorNote: ticket.supervisorFlagged ? 'Sinalizado durante conferência de supervisão.' : undefined,
+    };
+    this.management.maintenanceLogs.push(log);
+  }
+
+  private applyRealRepairOutcome(
+    ticket: MaintenanceTicket,
+    mech: EmployeeState | null,
+    responsibleName: string,
+    absNow: number,
+    isTemporaryWorkaround: boolean
+  ): void {
+    const fault = ticket.trueFault;
+    if (ticket.machineId) {
+      const m = this.machines[ticket.machineId];
+      if (isTemporaryWorkaround) {
+        if (ticket.machineId === 'press') {
+          this.incident.misalignment *= 0.28;
+          this.incident.adjustHoldRemainingMin = 70;
+        } else if (ticket.machineId === 'assembly') {
+          this.factoryIssues.assemblyLeak *= 0.35;
+          this.factoryIssues.assemblyLeakHoldMin = 65;
+        } else if (ticket.machineId === 'packaging') {
+          this.factoryIssues.packagingBearingWear *= 0.35;
+          this.factoryIssues.packagingBearingHoldMin = 65;
+        }
+        if (m.spontaneousFault) m.spontaneousFault.severity = Math.max(0.18, m.spontaneousFault.severity * 0.45);
+        m.wear = Math.max(12, m.wear - 8);
+        m.conservation = Math.min(86, 100 - m.wear * 0.85);
+      } else {
+        if (fault === 'press_misalignment' || ticket.machineId === 'press') {
+          this.incident.misalignment = 0;
+          this.incident.rootCauseFixed = true;
+          this.incident.stage = 0;
+          this.incident.adjustHoldRemainingMin = 0;
+        }
+        if (fault === 'assembly_air_leak' || ticket.machineId === 'assembly') {
+          this.factoryIssues.assemblyLeak = 0;
+          this.factoryIssues.assemblyLeakFixed = true;
+          this.factoryIssues.assemblyLeakHoldMin = 0;
+        }
+        if (fault === 'packaging_bearing' || ticket.machineId === 'packaging') {
+          this.factoryIssues.packagingBearingWear = 0;
+          this.factoryIssues.packagingBearingFixed = true;
+          this.factoryIssues.packagingBearingHoldMin = 0;
+        }
+        m.spontaneousFault = null;
+        m.wear = Math.max(6, m.wear - (fault === 'preventive_wear' ? 16 : 22));
+        m.conservation = Math.min(98, 100 - m.wear * 0.85);
+        m.temperature = 40;
+        m.vibration = 1.3;
+        m.productionQuality = 100;
+      }
+
+      m.downtimeRemainingMin = 0;
+      m.pendingIntervention = null;
+      m.status = 'RUNNING';
+      m.lastMaintenanceAtMin = absNow;
+      m.lastMaintenanceSummary = isTemporaryWorkaround ? 'Medida provisória' : getFaultDisplayName(fault);
+      m.maintenanceHistory.push({
+        timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+        dateLabel: this.getHistoryDateLabel(),
+        employee: responsibleName,
+        action: isTemporaryWorkaround ? 'Medida alternativa provisória' : `Manutenção: ${getFaultDisplayName(fault)}`,
+        result: isTemporaryWorkaround ? 'Operação retomada temporariamente (requer peça correta)' : 'Falha corrigida e equipamento testado',
+        note: `${responsibleName} concluiu atendimento ${ticket.id}${ticket.partsConsumed.length ? ` usando ${ticket.partsConsumed.map((p) => `${p.qty}x ${getSparePartDefinition(p.partId).shortName}`).join(', ')}` : ''}.`,
+        kind: 'intervention',
+      });
+      this.markInterventionCompleted(ticket.machineId, 'maintenance');
+      this.management.maintenanceFallback[ticket.machineId] = 'stop';
+    } else if (ticket.auxMachineId) {
+      const aux = this.management.installedAuxMachines.find((a) => a.id === ticket.auxMachineId);
+      if (aux) {
+        if (isTemporaryWorkaround) {
+          aux.wear = Math.max(14, aux.wear - 10);
+          aux.condition = Math.min(85, Math.round(100 - aux.wear * 0.85));
+        } else {
+          aux.faultKind = null;
+          aux.wear = Math.max(6, aux.wear - 24);
+          aux.condition = Math.min(97, Math.round(100 - aux.wear * 0.85));
+        }
+        aux.downtimeRemainingMin = 0;
+        aux.status = 'RUNNING';
+      }
+    }
+
+    if (mech) {
+      mech.maintenanceTasksCompleted = (mech.maintenanceTasksCompleted ?? 0) + 1;
+      mech.experienceYears = Math.round((mech.experienceYears + 0.03) * 100) / 100;
+      recordEmployeeHistory(
+        this.management,
+        mech,
+        `${isTemporaryWorkaround ? 'Reparo provisório' : 'Manutenção concluída'} em ${ticket.targetCode} (${ticket.id})`,
+        this.clock.elapsedMin
+      );
+    }
+  }
+
+  private stepAutoMaintenanceCalls(absNow: number): void {
+    const activeMechs = this.getActiveMechanicsInShift();
+    if (activeMechs.length === 0) return;
+
+    const supervisors = this.management.employees.filter(
+      (e) =>
+        e.active &&
+        e.shift === this.management.activeShift &&
+        e.role === 'supervisor' &&
+        !e.onDayOff &&
+        (e.breakBehavior ?? 'working') === 'working'
+    );
+
+    const targets: Array<{
+      key: string;
+      machineId?: MachineId;
+      aux?: InstalledAuxMachine;
+      wear: number;
+      realFault: MaintenanceFaultCategory | null;
+      status: string;
+      installRemaining: number;
+    }> = [
+      ...(['press', 'assembly', 'packaging'] as MachineId[]).map((id) => ({
+        key: `main:${id}`,
+        machineId: id,
+        wear: this.machines[id].wear,
+        realFault: detectMachineRealFault(
+          this.machines[id],
+          this.incident.misalignment,
+          this.factoryIssues.assemblyLeak,
+          this.factoryIssues.packagingBearingWear
+        ),
+        status: this.machines[id].status,
+        installRemaining: this.machines[id].installRemainingMin,
+      })),
+      ...this.management.installedAuxMachines.map((aux) => ({
+        key: `aux:${aux.id}`,
+        aux,
+        wear: aux.wear,
+        realFault: detectAuxMachineRealFault(aux),
+        status: aux.status,
+        installRemaining: aux.installRemainingMin,
+      })),
+    ];
+
+    for (const target of targets) {
+      if (target.installRemaining > 0) continue;
+      if (absNow - (this.lastAutoCallAtByTarget[target.key] ?? -999) < 115) continue;
+      const alreadyOpen = this.management.maintenanceTickets.some(
+        (t) =>
+          (target.machineId ? t.machineId === target.machineId : t.auxMachineId === target.aux?.id) &&
+          t.stage !== 'released' &&
+          t.stage !== 'aborted_false_alarm'
+      );
+      if (alreadyOpen) continue;
+
+      const op = target.machineId ? this.getAssignedEmployeeForMachine(target.machineId) : null;
+      const opWorking = op && !op.onDayOff && op.refusingUntilMin <= absNow && (op.breakBehavior ?? 'working') === 'working';
+
+      if (target.realFault && target.realFault !== 'preventive_wear') {
+        const urgent =
+          (target.machineId && Boolean(this.machines[target.machineId].spontaneousFault)) ||
+          Boolean(target.aux?.faultKind);
+        if (opWorking || supervisors.length > 0) {
+          this.createMaintenanceCall({
+            machineId: target.machineId,
+            auxMachineId: target.aux?.id,
+            source: opWorking ? 'operator' : 'supervisor',
+            callerEmployeeId: opWorking ? op!.id : supervisors[0].id,
+            callerName: opWorking ? op!.name : supervisors[0].name,
+            priority: urgent ? 'emergency' : 'corrective',
+            stopMachine: urgent,
+          });
+          continue;
+        }
+      }
+
+      if (target.wear >= 54 && this.management.completedResearch.includes('preventive_maintenance')) {
+        this.createMaintenanceCall({
+          machineId: target.machineId,
+          auxMachineId: target.aux?.id,
+          source: 'preventive',
+          callerName: 'Plano Preventivo',
+          priority: 'preventive',
+          stopMachine: false,
+        });
+        continue;
+      }
+
+      // Ocasionalmente operador desatento/exagerado/malandro abre alarme falso
+      if (
+        this.clock.elapsedMin >= 35 &&
+        !target.realFault &&
+        opWorking &&
+        op &&
+        ['liar', 'slacker', 'explosive', 'grumpy', 'distracted'].includes(op.personality)
+      ) {
+        const roll = (Math.floor(absNow * 13) + op.name.charCodeAt(0) * 19 + target.key.length * 7) % 100;
+        if (roll < 8) {
+          this.createMaintenanceCall({
+            machineId: target.machineId,
+            auxMachineId: target.aux?.id,
+            source: 'operator',
+            callerEmployeeId: op.id,
+            callerName: op.name,
+            priority: 'corrective',
+            stopMachine: false,
+            forceFalseAlarm: true,
+          });
+        }
+      }
+    }
+
+    // Ronda espontânea de mecânicos ociosos
+    for (const mech of activeMechs) {
+      if (mech.activeTicketId || (mech.breakBehavior ?? 'working') !== 'working') continue;
+      if (absNow - (mech.lastRoundAtMin ?? -999) < 28) continue;
+      mech.lastRoundAtMin = absNow;
+      const profile = computeMechanicProfile(mech);
+      const stationOrder: MachineId[] = ['press', 'assembly', 'packaging'];
+      const pickIdx = Math.floor(absNow / 28 + mech.name.charCodeAt(0)) % stationOrder.length;
+      const targetCoords = getMaintenanceTargetCoords(
+        { targetKind: 'main', machineId: stationOrder[pickIdx] },
+        this.management.installedAuxMachines
+      );
+      mech.mechanicTargetX = targetCoords.x;
+      mech.mechanicTargetY = targetCoords.y;
+      mech.mechanicActionLabel = `Em ronda preventiva (${this.machines[stationOrder[pickIdx]].code})`;
+
+      for (const target of targets) {
+        if (!target.realFault) continue;
+        if (absNow - (this.lastAutoCallAtByTarget[target.key] ?? -999) < 90) continue;
+        const alreadyOpen = this.management.maintenanceTickets.some(
+          (t) =>
+            (target.machineId ? t.machineId === target.machineId : t.auxMachineId === target.aux?.id) &&
+            t.stage !== 'released' &&
+            t.stage !== 'aborted_false_alarm'
+        );
+        if (alreadyOpen) continue;
+        const detectRoll = ((Math.floor(absNow * 7) + mech.skill * 3 + target.key.length * 11) % 100) / 100;
+        if (detectRoll < profile.roundDetectionSkill) {
+          this.createMaintenanceCall({
+            machineId: target.machineId,
+            auxMachineId: target.aux?.id,
+            source: 'mechanic_round',
+            callerEmployeeId: mech.id,
+            callerName: mech.name,
+            priority: target.realFault === 'preventive_wear' ? 'preventive' : 'corrective',
+            stopMachine: false,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  private advanceActiveMechanicTicket(
+    mech: EmployeeState,
+    ticket: MaintenanceTicket,
+    dt: number,
+    absNow: number
+  ): void {
+    const away =
+      mech.onDayOff ||
+      mech.refusingUntilMin > absNow ||
+      (mech.breakBehavior ?? 'working') !== 'working';
+    if (away) {
+      if (
+        ticket.priority === 'emergency' ||
+        mech.onDayOff ||
+        mech.breakBehavior === 'training' ||
+        mech.breakBehavior === 'napping' ||
+        mech.breakBehavior === 'refusing'
+      ) {
+        ticket.assignedMechanicId = null;
+        ticket.stage = 'queued';
+        ticket.visibleAction = 'Mecânico ausente — aguardando outro técnico';
+        this.releaseMechanicFromTicket(mech);
+      } else {
+        mech.mechanicActionLabel = 'Em pausa temporária';
+      }
+      return;
+    }
+
+    const profile = computeMechanicProfile(mech);
+    const targetCoords = getMaintenanceTargetCoords(ticket, this.management.installedAuxMachines);
+    const curX = mech.worldX ?? targetCoords.x;
+    const curY = mech.worldY ?? targetCoords.y;
+
+    if (ticket.stage === 'dispatching') {
+      mech.mechanicTargetX = targetCoords.x;
+      mech.mechanicTargetY = targetCoords.y;
+      mech.mechanicActionLabel = `Deslocando até ${ticket.targetCode}`;
+      ticket.visibleAction = `${mech.name} caminhando até ${ticket.targetCode}`;
+      if (Math.hypot(targetCoords.x - curX, targetCoords.y - curY) <= 0.55) {
+        if (ticket.diagnosedFault && ticket.diagnosedFault !== 'false_alarm') {
+          ticket.stage = 'fetching_parts';
+          ticket.stageElapsedMin = 0;
+          ticket.stageDurationMin = 1.4;
+        } else {
+          ticket.stage = 'inspecting';
+          ticket.stageElapsedMin = 0;
+          ticket.stageDurationMin = Math.max(1.8, 3.2 / profile.speedFactor);
+          ticket.visibleAction = 'Inspecionando equipamento no local';
+          mech.mechanicActionLabel = `Inspecionando ${ticket.targetCode}`;
+        }
+      }
+      return;
+    }
+
+    if (ticket.stage === 'inspecting') {
+      mech.mechanicTargetX = targetCoords.x;
+      mech.mechanicTargetY = targetCoords.y;
+      mech.mechanicActionLabel = `Inspecionando ${ticket.targetCode}`;
+      ticket.stageElapsedMin += dt;
+      if (ticket.stageElapsedMin < ticket.stageDurationMin) return;
+
+      const callerKey = ticket.callerEmployeeId ?? `${ticket.source}:${ticket.callerName}`;
+      if (ticket.isFalseAlarm) {
+        recordCallerCredibility(this.management.callerCredibility, callerKey, ticket.callerName, false, absNow);
+        ticket.stage = 'aborted_false_alarm';
+        ticket.diagnosedFault = 'false_alarm';
+        ticket.completedAtMin = absNow;
+        ticket.visibleAction = getFalseAlarmReasonLabel(ticket.falseAlarmReason);
+        ticket.notes.push(`Inspeção não encontrou defeito real (${ticket.visibleAction}).`);
+        this.setTargetMachineStatusForTicket(ticket, 'RUNNING');
+        this.finalizeTicketLog(ticket, mech, mech.name, 'false_alarm', absNow, false);
+        this.releaseMechanicFromTicket(mech);
+        this.emitTimelineEvent({
+          timeMin: this.clock.elapsedMin,
+          category: 'management',
+          machineId: ticket.machineId,
+          title: `Alarme falso confirmado · ${ticket.targetCode}`,
+          description: `${mech.name} inspecionou o chamado ${ticket.id} (${ticket.callerName}): ${ticket.visibleAction}.`,
+        });
+        return;
+      }
+
+      recordCallerCredibility(this.management.callerCredibility, callerKey, ticket.callerName, true, absNow);
+
+      const fakeRoll = ((Math.floor(absNow * 11) + mech.name.charCodeAt(0) * 17 + Math.floor(ticket.createdAtMin)) % 100) / 100;
+      if (!ticket.isRework && !ticket.supervisorFlagged && profile.fakeWorkChance > 0 && fakeRoll < profile.fakeWorkChance) {
+        ticket.isFakingWork = true;
+        ticket.wrongDiagnosis = false;
+        ticket.diagnosedFault = ticket.trueFault;
+      } else {
+        ticket.isFakingWork = false;
+        const diagRoll = ((Math.floor(absNow * 19) + mech.skill * 7 + ticket.notes.length * 13) % 100) / 100;
+        if (!ticket.isRework && !ticket.supervisorFlagged && diagRoll < profile.misdiagnosisChance) {
+          ticket.wrongDiagnosis = true;
+          ticket.diagnosedFault = pickWrongDiagnosisFault(
+            ticket.trueFault,
+            Math.floor(absNow) + mech.name.charCodeAt(0)
+          );
+          const wrongReq = resolveFaultRequirements({
+            fault: ticket.diagnosedFault,
+            targetKind: ticket.targetKind,
+            modelId: ticket.machineId ? this.machines[ticket.machineId].modelId : undefined,
+            modelTier: ticket.machineId ? this.machines[ticket.machineId].modelTier : undefined,
+          });
+          ticket.requiredParts = wrongReq.parts;
+          ticket.repairSteps = wrongReq.repairSteps;
+        } else {
+          ticket.wrongDiagnosis = false;
+          ticket.diagnosedFault = ticket.trueFault;
+        }
+      }
+
+      ticket.stage = 'fetching_parts';
+      ticket.stageElapsedMin = 0;
+      ticket.stageDurationMin = 1.5;
+      mech.mechanicTargetX = PARTS_BENCH_COORDS.x;
+      mech.mechanicTargetY = PARTS_BENCH_COORDS.y;
+      mech.mechanicActionLabel = `Indo à bancada · ${ticket.targetCode}`;
+      ticket.visibleAction = 'Indo ao almoxarifado separar peças e ferramentas';
+      return;
+    }
+
+    if (ticket.stage === 'fetching_parts') {
+      mech.mechanicTargetX = PARTS_BENCH_COORDS.x;
+      mech.mechanicTargetY = PARTS_BENCH_COORDS.y;
+      mech.mechanicActionLabel = `Separando peças (${ticket.targetCode})`;
+      if (Math.hypot(PARTS_BENCH_COORDS.x - curX, PARTS_BENCH_COORDS.y - curY) > 0.65) {
+        return;
+      }
+      ticket.stageElapsedMin += dt;
+      if (ticket.stageElapsedMin < ticket.stageDurationMin) return;
+
+      const capability = isMechanicCapableForTicket(mech, ticket, this.management.ownedSpecialTools);
+      if (!capability.ok && !ticket.workaroundApproved) {
+        ticket.stage = 'awaiting_qualification';
+        ticket.isMachineStopped = true;
+        ticket.visibleAction = capability.reason ?? 'Requer ferramenta ou curso específico';
+        mech.mechanicActionLabel = `Bloqueado: ${ticket.visibleAction}`;
+        this.setTargetMachineStatusForTicket(ticket, 'MAINTENANCE');
+        ticket.notes.push(`Atendimento bloqueado na bancada: ${ticket.visibleAction}.`);
+        this.emitTimelineEvent({
+          timeMin: this.clock.elapsedMin,
+          category: 'management',
+          machineId: ticket.machineId,
+          title: `Atendimento bloqueado · ${ticket.targetCode}`,
+          description: `${mech.name} não pôde prosseguir com ${ticket.id}: ${ticket.visibleAction}.`,
+        });
+        return;
+      }
+
+      if (ticket.isFakingWork) {
+        ticket.stage = 'repairing';
+        ticket.stageElapsedMin = 0;
+        ticket.stageDurationMin = 10;
+        ticket.repairStepIndex = 0;
+        mech.mechanicTargetX = targetCoords.x;
+        mech.mechanicTargetY = targetCoords.y;
+        mech.mechanicActionLabel = `Atendendo ${ticket.targetCode}`;
+        ticket.visibleAction = 'Limpando proteção externa sem desmontar conjunto';
+        return;
+      }
+
+      const stockCheck = hasRequiredParts(this.management.spareParts, ticket.requiredParts);
+      if (!stockCheck.ok && !ticket.workaroundApproved) {
+        ticket.stage = 'awaiting_parts';
+        ticket.isMachineStopped = true;
+        const missingNames = stockCheck.missing.map((id) => getSparePartDefinition(id).shortName).join(', ');
+        ticket.visibleAction = `Falta peça em estoque: ${missingNames}`;
+        mech.mechanicActionLabel = `Sem peça: ${missingNames}`;
+        this.setTargetMachineStatusForTicket(ticket, 'MAINTENANCE');
+        ticket.notes.push(`Falta ${missingNames} no almoxarifado para concluir ${ticket.id}.`);
+        this.emitTimelineEvent({
+          timeMin: this.clock.elapsedMin,
+          category: 'management',
+          machineId: ticket.machineId,
+          title: `Falta de peça para ${ticket.targetCode}`,
+          description: `Chamado ${ticket.id} parado aguardando compra de ${missingNames} (ou medida alternativa).`,
+        });
+        return;
+      }
+
+      if (!ticket.workaroundApproved) {
+        const consumed = consumePartsFromStock(this.management.spareParts, ticket.requiredParts);
+        ticket.partsConsumed.push(...consumed);
+      }
+
+      const reqSpec = resolveFaultRequirements({
+        fault: ticket.diagnosedFault ?? ticket.trueFault,
+        targetKind: ticket.targetKind,
+        modelId: ticket.machineId ? this.machines[ticket.machineId].modelId : undefined,
+        modelTier: ticket.machineId ? this.machines[ticket.machineId].modelTier : undefined,
+      });
+      ticket.stage = 'repairing';
+      ticket.stageElapsedMin = 0;
+      ticket.stageDurationMin = Math.max(4, reqSpec.baseRepairDurationMin / profile.speedFactor);
+      ticket.repairStepIndex = 0;
+      mech.mechanicTargetX = targetCoords.x;
+      mech.mechanicTargetY = targetCoords.y;
+      ticket.visibleAction = ticket.repairSteps[0] ?? 'Executando reparo técnico';
+      mech.mechanicActionLabel = `${ticket.targetCode}: ${ticket.visibleAction}`;
+      return;
+    }
+
+    if (ticket.stage === 'awaiting_parts' || ticket.stage === 'awaiting_qualification') {
+      mech.mechanicTargetX = PARTS_BENCH_COORDS.x;
+      mech.mechanicTargetY = PARTS_BENCH_COORDS.y;
+      if (ticket.stage === 'awaiting_parts' && hasRequiredParts(this.management.spareParts, ticket.requiredParts).ok) {
+        ticket.stage = 'fetching_parts';
+        ticket.stageElapsedMin = 0;
+        ticket.stageDurationMin = 1.2;
+        ticket.visibleAction = 'Peça reposta — separando componente';
+      } else if (
+        ticket.stage === 'awaiting_qualification' &&
+        isMechanicCapableForTicket(mech, ticket, this.management.ownedSpecialTools).ok
+      ) {
+        ticket.stage = 'fetching_parts';
+        ticket.stageElapsedMin = 0;
+        ticket.stageDurationMin = 1.2;
+        ticket.visibleAction = 'Habilitação/ferramenta liberada — retomando';
+      }
+      return;
+    }
+
+    if (ticket.stage === 'repairing') {
+      mech.mechanicTargetX = targetCoords.x;
+      mech.mechanicTargetY = targetCoords.y;
+      if (Math.hypot(targetCoords.x - curX, targetCoords.y - curY) > 0.65) {
+        mech.mechanicActionLabel = `Retornando para ${ticket.targetCode}`;
+        return;
+      }
+      this.setTargetMachineStatusForTicket(ticket, 'MAINTENANCE');
+
+      if (ticket.isFakingWork) {
+        ticket.fakingMinutesAccum += dt;
+        if (ticket.fakingMinutesAccum < 3.5) {
+          ticket.visibleAction = 'Limpando proteção externa sem desmontar conjunto';
+        } else if (ticket.fakingMinutesAccum < 7.0) {
+          ticket.visibleAction = 'Parado atrás do painel mexendo no celular';
+        } else {
+          ticket.visibleAction = 'Dando aperto superficial — "já está quase pronto"';
+        }
+        mech.mechanicActionLabel = ticket.visibleAction;
+        if (ticket.fakingMinutesAccum >= 10.5) {
+          ticket.fakeCompleted = true;
+          ticket.stage = 'released';
+          ticket.completedAtMin = absNow;
+          ticket.visibleAction = 'Equipamento liberado sem troca de peças';
+          ticket.notes.push(`${mech.name} deu baixa no chamado sem aplicar peças.`);
+          this.setTargetMachineStatusForTicket(ticket, 'RUNNING');
+          this.finalizeTicketLog(ticket, mech, mech.name, 'fake_completed', absNow, false);
+          this.releaseMechanicFromTicket(mech);
+          this.mechanicRelapseQueue.push({
+            targetKind: ticket.targetKind,
+            machineId: ticket.machineId,
+            auxMachineId: ticket.auxMachineId,
+            fault: ticket.trueFault,
+            triggerAtMin: absNow + 9,
+            ticketId: ticket.id,
+          });
+          this.emitTimelineEvent({
+            timeMin: this.clock.elapsedMin,
+            category: 'management',
+            machineId: ticket.machineId,
+            title: `${ticket.targetCode} liberada por ${mech.name}`,
+            description: `Chamado ${ticket.id} encerrado rapidamente sem consumo de peças do estoque.`,
+          });
+        }
+        return;
+      }
+
+      ticket.stageElapsedMin += dt;
+      const ratio = Math.min(1, ticket.stageElapsedMin / Math.max(1, ticket.stageDurationMin));
+      const steps = ticket.repairSteps.length > 0 ? ticket.repairSteps : ['Executando reparo técnico'];
+      const stepIdx = Math.min(steps.length - 1, Math.floor(ratio * steps.length));
+      ticket.repairStepIndex = stepIdx;
+      ticket.visibleAction = steps[stepIdx];
+      mech.mechanicActionLabel = `${ticket.targetCode}: ${ticket.visibleAction}`;
+
+      if (ticket.stageElapsedMin >= ticket.stageDurationMin) {
+        ticket.stage = 'testing';
+        ticket.stageElapsedMin = 0;
+        ticket.stageDurationMin = 3.0;
+        ticket.visibleAction = 'Testando equipamento em carga';
+        mech.mechanicActionLabel = `Testando ${ticket.targetCode}`;
+      }
+      return;
+    }
+
+    if (ticket.stage === 'testing') {
+      mech.mechanicTargetX = targetCoords.x;
+      mech.mechanicTargetY = targetCoords.y;
+      mech.mechanicActionLabel = `Testando ${ticket.targetCode}`;
+      ticket.visibleAction = 'Testando equipamento em carga';
+      ticket.stageElapsedMin += dt;
+      if (ticket.stageElapsedMin < ticket.stageDurationMin) return;
+
+      if (ticket.wrongDiagnosis) {
+        const catchChance = 0.55 + profile.roundDetectionSkill * 0.25;
+        const roll = ((Math.floor(absNow * 23) + mech.skill) % 100) / 100;
+        if (roll < catchChance) {
+          ticket.wrongDiagnosis = false;
+          ticket.isRework = true;
+          ticket.diagnosedFault = ticket.trueFault;
+          const trueReq = resolveFaultRequirements({
+            fault: ticket.trueFault,
+            targetKind: ticket.targetKind,
+            modelId: ticket.machineId ? this.machines[ticket.machineId].modelId : undefined,
+            modelTier: ticket.machineId ? this.machines[ticket.machineId].modelTier : undefined,
+          });
+          ticket.requiredParts = trueReq.parts;
+          ticket.requiredToolId = trueReq.requiredToolId;
+          ticket.requiredCertification = trueReq.requiredCertification;
+          ticket.repairSteps = trueReq.repairSteps;
+          ticket.stage = 'fetching_parts';
+          ticket.stageElapsedMin = 0;
+          ticket.stageDurationMin = 1.5;
+          ticket.visibleAction = 'Defeito persistiu no teste — trocando peça correta';
+          ticket.notes.push('Falha persistiu durante o teste em carga; diagnóstico corrigido para retrabalho.');
+          mech.mechanicTargetX = PARTS_BENCH_COORDS.x;
+          mech.mechanicTargetY = PARTS_BENCH_COORDS.y;
+          this.emitTimelineEvent({
+            timeMin: this.clock.elapsedMin,
+            category: 'clue',
+            machineId: ticket.machineId,
+            title: `Teste reprovou · ${ticket.targetCode}`,
+            description: `${mech.name} notou que a falha não cedeu após a troca inicial e voltou ao almoxarifado.`,
+          });
+          return;
+        }
+
+        // Erro passou despercebido no teste — libera e provoca recaída em seguida
+        ticket.stage = 'released';
+        ticket.completedAtMin = absNow;
+        ticket.visibleAction = 'Liberado após teste inconclusivo';
+        this.setTargetMachineStatusForTicket(ticket, 'RUNNING');
+        this.finalizeTicketLog(ticket, mech, mech.name, 'wrong_diagnosis', absNow, true);
+        this.releaseMechanicFromTicket(mech);
+        this.mechanicRelapseQueue.push({
+          targetKind: ticket.targetKind,
+          machineId: ticket.machineId,
+          auxMachineId: ticket.auxMachineId,
+          fault: ticket.trueFault,
+          triggerAtMin: absNow + 12,
+          ticketId: ticket.id,
+        });
+        this.emitTimelineEvent({
+          timeMin: this.clock.elapsedMin,
+          category: 'clue',
+          machineId: ticket.machineId,
+          title: `${ticket.targetCode} liberada com ressalvas`,
+          description: `${mech.name} trocou componente incorreto (${getFaultDisplayName(ticket.diagnosedFault)}); o defeito real pode retornar.`,
+        });
+        return;
+      }
+
+      this.applyRealRepairOutcome(ticket, mech, mech.name, absNow, ticket.workaroundApproved);
+      ticket.stage = 'released';
+      ticket.completedAtMin = absNow;
+      ticket.visibleAction = ticket.workaroundApproved
+        ? 'Liberado provisoriamente (aguardando peça definitiva)'
+        : 'Reparo validado e máquina liberada';
+      this.finalizeTicketLog(
+        ticket,
+        mech,
+        mech.name,
+        ticket.workaroundApproved ? 'workaround' : 'repaired',
+        absNow,
+        ticket.isRework
+      );
+      if (ticket.workaroundApproved) {
+        this.mechanicRelapseQueue.push({
+          targetKind: ticket.targetKind,
+          machineId: ticket.machineId,
+          auxMachineId: ticket.auxMachineId,
+          fault: ticket.trueFault,
+          triggerAtMin: absNow + 75,
+          ticketId: ticket.id,
+        });
+      }
+      this.releaseMechanicFromTicket(mech);
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        machineId: ticket.machineId,
+        title: `Manutenção concluída · ${ticket.targetCode}`,
+        description: `${mech.name} concluiu ${ticket.id} (${getFaultDisplayName(ticket.trueFault)}).`,
+      });
+    }
+  }
+
+  private stepSupervisorMaintenanceAudit(absNow: number): void {
+    if (absNow - this.lastSupervisorAuditAtMin < 4) return;
+    this.lastSupervisorAuditAtMin = absNow;
+    const supervisors = this.management.employees.filter(
+      (e) =>
+        e.active &&
+        e.shift === this.management.activeShift &&
+        e.role === 'supervisor' &&
+        !e.onDayOff &&
+        (e.breakBehavior ?? 'working') === 'working' &&
+        e.initiative >= 52
+    );
+    if (supervisors.length === 0) return;
+
+    for (const ticket of this.management.maintenanceTickets) {
+      if (ticket.isFakingWork && ticket.fakingMinutesAccum >= 6.0 && !ticket.supervisorChecked && ticket.assignedMechanicId) {
+        this.verifyMechanicService(ticket.assignedMechanicId);
+        return;
+      }
+    }
+
+    const suspiciousLog = [...this.management.maintenanceLogs]
+      .reverse()
+      .find(
+        (l) =>
+          l.outcome === 'fake_completed' &&
+          !l.reworkTriggered &&
+          absNow - l.completedAtMin <= 28 &&
+          absNow - l.completedAtMin >= 3
+      );
+    if (suspiciousLog) {
+      this.verifyMechanicService(suspiciousLog.responsibleEmployeeId ?? suspiciousLog.ticketId);
+    }
+  }
+
+  private stepMaintenanceSystem(dt: number): void {
+    const absNow = this.getAbsoluteNowMin();
+
+    // 1. Recaídas de reparo falso, errado ou provisório
+    if (this.mechanicRelapseQueue.length > 0) {
+      const remaining: typeof this.mechanicRelapseQueue = [];
+      for (const entry of this.mechanicRelapseQueue) {
+        if (absNow >= entry.triggerAtMin) {
+          if (entry.machineId) {
+            const m = this.machines[entry.machineId];
+            if (entry.fault === 'press_misalignment') {
+              this.incident.misalignment = Math.max(this.incident.misalignment, 36);
+              this.incident.rootCauseFixed = false;
+            } else if (entry.fault === 'assembly_air_leak') {
+              this.factoryIssues.assemblyLeak = Math.max(this.factoryIssues.assemblyLeak, 44);
+              this.factoryIssues.assemblyLeakFixed = false;
+            } else if (entry.fault === 'packaging_bearing') {
+              this.factoryIssues.packagingBearingWear = Math.max(this.factoryIssues.packagingBearingWear, 46);
+              this.factoryIssues.packagingBearingFixed = false;
+            } else {
+              m.spontaneousFault = {
+                kind:
+                  entry.fault === 'bearing_knock' ||
+                  entry.fault === 'pressure_surge' ||
+                  entry.fault === 'sensor_drift' ||
+                  entry.fault === 'belt_slip'
+                    ? entry.fault
+                    : 'bearing_knock',
+                severity: 0.52,
+                occurredAtMin: this.clock.elapsedMin,
+                discoveredByPlayer: false,
+              };
+            }
+            this.emitTimelineEvent({
+              timeMin: this.clock.elapsedMin,
+              category: 'clue',
+              machineId: entry.machineId,
+              title: `Falha retornou em ${m.code}`,
+              description: `O sintoma voltou pouco tempo após o atendimento ${entry.ticketId}.`,
+            });
+          } else if (entry.auxMachineId) {
+            const aux = this.management.installedAuxMachines.find((a) => a.id === entry.auxMachineId);
+            if (aux) {
+              aux.faultKind = 'bearing_knock';
+            }
+          }
+        } else {
+          remaining.push(entry);
+        }
+      }
+      this.mechanicRelapseQueue = remaining;
+    }
+
+    // 2. Assistência terceirizada em andamento
+    for (const ticket of this.management.maintenanceTickets) {
+      if (ticket.stage === 'outsourced_pending') {
+        this.setTargetMachineStatusForTicket(ticket, 'MAINTENANCE');
+        ticket.outsourcedRemainingMin = Math.max(0, ticket.outsourcedRemainingMin - dt);
+        if (ticket.outsourcedRemainingMin <= 0) {
+          this.applyRealRepairOutcome(ticket, null, 'Equipe terceirizada', absNow, false);
+          ticket.stage = 'released';
+          ticket.completedAtMin = absNow;
+          ticket.visibleAction = 'Serviço terceirizado concluído';
+          this.finalizeTicketLog(ticket, null, 'Equipe terceirizada', 'outsourced', absNow, ticket.isRework);
+          this.emitTimelineEvent({
+            timeMin: this.clock.elapsedMin,
+            category: 'management',
+            machineId: ticket.machineId,
+            title: `Terceirizada concluiu · ${ticket.targetCode}`,
+            description: `Equipamento liberado pela assistência especializada (${ticket.id}).`,
+          });
+        }
+      }
+    }
+
+    // 3. Chamados automáticos e rondas (apenas quando houver mecânico ativo)
+    if (Math.floor((absNow - dt) / 4) !== Math.floor(absNow / 4)) {
+      this.stepAutoMaintenanceCalls(absNow);
+    }
+
+    // 4. Fila de prioridades e despacho
+    this.dispatchMechanics();
+
+    // 5. Avanço dos atendimentos em curso
+    for (const mech of this.management.employees) {
+      if (!mech.active || mech.role !== 'mechanic' || mech.shift !== this.management.activeShift || !mech.activeTicketId) {
+        continue;
+      }
+      const ticket = this.management.maintenanceTickets.find((t) => t.id === mech.activeTicketId);
+      if (!ticket || ticket.stage === 'released' || ticket.stage === 'aborted_false_alarm') {
+        this.releaseMechanicFromTicket(mech);
+        continue;
+      }
+      this.advanceActiveMechanicTicket(mech, ticket, dt, absNow);
+    }
+
+    // 6. Auditoria automática por supervisor atento
+    this.stepSupervisorMaintenanceAudit(absNow);
   }
 
   private advanceByGameMinutes(minutes: number): void {
@@ -1392,8 +2410,40 @@ export class SimulationEngine {
 
   public maintainAuxMachine(auxId: string): boolean {
     const unit = this.management.installedAuxMachines.find((m) => m.id === auxId);
+    if (!unit) return false;
+    const hasMechanic = this.getActiveMechanicsInShift().length > 0;
+    if (hasMechanic) {
+      const ticket = this.createMaintenanceCall({
+        auxMachineId: auxId,
+        source: 'player',
+        callerName: 'Gerência',
+        priority: unit.faultKind ? 'corrective' : 'preventive',
+        stopMachine: true,
+      });
+      return ticket !== null;
+    }
     const ok = startManagementAuxMaintenance(this.management, auxId, this.clock.elapsedMin);
-    if (ok && unit) {
+    if (ok) {
+      this.management.maintenanceLogs.push({
+        id: `MLOG-${this.management.maintenanceLogs.length + 1}`,
+        ticketId: `EXT-AUX-${unit.code}`,
+        targetCode: unit.code,
+        targetName: unit.name,
+        auxMachineId: unit.id,
+        source: 'player',
+        callerName: 'Gerência',
+        responsibleName: 'Atendimento técnico externo',
+        diagnosisLabel: unit.faultKind ? getFaultDisplayName(unit.faultKind) : 'Revisão preventiva programada',
+        diagnosisAccurate: true,
+        isFalseAlarm: false,
+        workaroundUsed: false,
+        partsUsed: [],
+        startedAtMin: this.getAbsoluteNowMin(),
+        completedAtMin: this.getAbsoluteNowMin() + unit.downtimeRemainingMin,
+        durationMin: Math.round(unit.downtimeRemainingMin),
+        outcome: 'outsourced',
+        reworkTriggered: false,
+      });
       this.emitTimelineEvent({
         timeMin: this.clock.elapsedMin,
         category: 'player_intervention',
@@ -1402,6 +2452,478 @@ export class SimulationEngine {
       });
     }
     return ok;
+  }
+
+  public buySparePart(partId: SparePartId): boolean {
+    const ok = buyManagementSparePart(this.management, partId, this.clock.elapsedMin);
+    if (ok) {
+      const def = getSparePartDefinition(partId);
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        title: `Peça comprada: ${def.shortName} (×${def.packQty})`,
+        description: `Estoque atualizado para ${this.management.spareParts[partId]} unidade(s) no almoxarifado de manutenção.`,
+      });
+      // Retoma chamados aguardando essa peça
+      for (const ticket of this.management.maintenanceTickets) {
+        if (ticket.stage === 'awaiting_parts' && hasRequiredParts(this.management.spareParts, ticket.requiredParts).ok) {
+          ticket.stage = 'fetching_parts';
+          ticket.stageElapsedMin = 0;
+          ticket.stageDurationMin = 1.5;
+          ticket.visibleAction = 'Peça recebida — separando na bancada';
+        }
+      }
+      this.dispatchMechanics();
+    }
+    return ok;
+  }
+
+  public buySpecialTool(toolId: SpecialToolId): boolean {
+    const ok = buyManagementSpecialTool(this.management, toolId, this.clock.elapsedMin);
+    if (ok) {
+      const def = getSpecialToolDefinition(toolId);
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        title: `Ferramenta adquirida: ${def.name}`,
+        description: 'Disponível na bancada da oficina para diagnósticos e reparos avançados.',
+      });
+      for (const ticket of this.management.maintenanceTickets) {
+        if (ticket.stage === 'awaiting_qualification' && ticket.assignedMechanicId) {
+          const mech = this.management.employees.find((e) => e.id === ticket.assignedMechanicId);
+          if (mech && isMechanicCapableForTicket(mech, ticket, this.management.ownedSpecialTools).ok) {
+            ticket.stage = 'fetching_parts';
+            ticket.stageElapsedMin = 0;
+            ticket.stageDurationMin = 1.5;
+            ticket.visibleAction = 'Ferramenta disponível — retomando preparação';
+          }
+        }
+      }
+    }
+    return ok;
+  }
+
+  public createMaintenanceCall(params: {
+    machineId?: MachineId;
+    auxMachineId?: string;
+    source?: MaintenanceCallSource;
+    callerEmployeeId?: string;
+    callerName?: string;
+    priority?: MaintenancePriority;
+    stopMachine?: boolean;
+    forceFalseAlarm?: boolean;
+    faultOverride?: MaintenanceFaultCategory;
+    reworkOfTicketId?: string;
+  }): MaintenanceTicket | null {
+    if (this.clock.isFinished) return null;
+    const source = params.source ?? 'player';
+    const isAux = Boolean(params.auxMachineId);
+    const aux = isAux
+      ? this.management.installedAuxMachines.find((a) => a.id === params.auxMachineId)
+      : undefined;
+    const machine = !isAux && params.machineId ? this.machines[params.machineId] : undefined;
+    if (!aux && !machine) return null;
+
+    const targetKey = aux ? `aux:${aux.id}` : `main:${machine!.id}`;
+    const existing = this.management.maintenanceTickets.find(
+      (t) =>
+        (aux ? t.auxMachineId === aux.id : t.machineId === machine!.id) &&
+        t.stage !== 'released' &&
+        t.stage !== 'aborted_false_alarm'
+    );
+    if (existing) {
+      const reqPrio = params.priority ?? 'corrective';
+      if (priorityWeight(reqPrio) > priorityWeight(existing.priority)) {
+        existing.priority = reqPrio;
+        if (params.stopMachine) {
+          existing.isMachineStopped = true;
+          if (machine) machine.status = 'MAINTENANCE';
+          if (aux) aux.status = 'MAINTENANCE';
+        }
+        this.dispatchMechanics();
+      }
+      return existing;
+    }
+
+    const detectedFault =
+      params.faultOverride ??
+      (machine
+        ? detectMachineRealFault(
+            machine,
+            this.incident.misalignment,
+            this.factoryIssues.assemblyLeak,
+            this.factoryIssues.packagingBearingWear
+          )
+        : detectAuxMachineRealFault(aux!));
+
+    const callerEmp = params.callerEmployeeId
+      ? this.management.employees.find((e) => e.id === params.callerEmployeeId)
+      : machine
+        ? this.getAssignedEmployeeForMachine(machine.id)
+        : null;
+    const callerName = params.callerName ?? callerEmp?.name ?? getCallSourceLabel(source);
+    const alarmEval = evaluateCallFalseAlarm({
+      source,
+      callerEmployee: callerEmp,
+      hasRealIssue: Boolean(detectedFault) && !params.forceFalseAlarm,
+      seed: Math.floor(this.getAbsoluteNowMin() * 7) + this.management.nextTicketSeq * 13,
+    });
+
+    const trueFault: MaintenanceFaultCategory = alarmEval.isFalseAlarm
+      ? 'false_alarm'
+      : detectedFault ?? 'preventive_wear';
+    const reqSpec = resolveFaultRequirements({
+      fault: trueFault === 'false_alarm' ? 'preventive_wear' : trueFault,
+      targetKind: aux ? 'aux' : 'main',
+      modelId: machine?.modelId,
+      modelTier: machine?.modelTier,
+      auxType: aux?.type,
+    });
+
+    const priority: MaintenancePriority =
+      params.priority ??
+      (params.stopMachine || machine?.spontaneousFault || aux?.faultKind
+        ? 'emergency'
+        : trueFault === 'preventive_wear'
+          ? 'preventive'
+          : 'corrective');
+
+    const absNow = this.getAbsoluteNowMin();
+    const ticket: MaintenanceTicket = {
+      id: `CHM-${String(this.management.nextTicketSeq++).padStart(3, '0')}`,
+      targetKind: aux ? 'aux' : 'main',
+      machineId: machine?.id,
+      auxMachineId: aux?.id,
+      targetCode: aux ? aux.code : machine!.code,
+      targetName: aux ? aux.name : machine!.name,
+      source,
+      callerEmployeeId: callerEmp?.id,
+      callerName,
+      priority,
+      isMachineStopped: Boolean(params.stopMachine || priority === 'emergency'),
+      isFalseAlarm: alarmEval.isFalseAlarm,
+      falseAlarmReason: alarmEval.reason,
+      trueFault,
+      wrongDiagnosis: false,
+      isRework: Boolean(params.reworkOfTicketId),
+      reworkOfTicketId: params.reworkOfTicketId,
+      assignedMechanicId: null,
+      stage: 'queued',
+      visibleAction: 'Chamado aberto — aguardando mecânico',
+      stageElapsedMin: 0,
+      stageDurationMin: 0,
+      repairSteps: reqSpec.repairSteps,
+      repairStepIndex: 0,
+      requiredParts: reqSpec.parts,
+      partsConsumed: [],
+      requiredToolId: reqSpec.requiredToolId,
+      requiredCertification: reqSpec.requiredCertification,
+      workaroundAvailable: reqSpec.workaroundAvailable,
+      workaroundApproved: false,
+      isFakingWork: false,
+      fakingMinutesAccum: 0,
+      fakeCompleted: false,
+      supervisorChecked: false,
+      supervisorFlagged: false,
+      createdAtMin: absNow,
+      startedAtMin: null,
+      completedAtMin: null,
+      outsourcedRemainingMin: 0,
+      notes: [
+        `Chamado aberto via ${getCallSourceLabel(source)} (${callerName}) às ${formatShiftTime(this.clock.elapsedMin)}.`,
+      ],
+    };
+
+    if (ticket.isMachineStopped) {
+      if (machine && machine.installRemainingMin <= 0) machine.status = 'MAINTENANCE';
+      if (aux && aux.installRemainingMin <= 0) aux.status = 'MAINTENANCE';
+    }
+
+    this.management.maintenanceTickets.push(ticket);
+    this.lastAutoCallAtByTarget[targetKey] = absNow;
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'management',
+      machineId: machine?.id,
+      title: `Chamado ${ticket.id} · ${ticket.targetCode} (${
+        priority === 'emergency' ? 'Emergência' : priority === 'corrective' ? 'Corretivo' : 'Preventivo'
+      })`,
+      description: `Origem: ${getCallSourceLabel(source)} (${callerName}). Aguardando atendimento técnico.`,
+    });
+
+    this.dispatchMechanics();
+    return ticket;
+  }
+
+  public assignTicketToMechanic(ticketId: string, mechanicId: string | null): boolean {
+    const ticket = this.management.maintenanceTickets.find((t) => t.id === ticketId);
+    if (!ticket || ticket.stage === 'released' || ticket.stage === 'aborted_false_alarm' || ticket.stage === 'outsourced_pending') {
+      return false;
+    }
+
+    // Libera mecânico anterior deste chamado
+    if (ticket.assignedMechanicId && ticket.assignedMechanicId !== mechanicId) {
+      const prev = this.management.employees.find((e) => e.id === ticket.assignedMechanicId);
+      if (prev && prev.activeTicketId === ticket.id) {
+        prev.activeTicketId = null;
+        prev.mechanicActionLabel = null;
+      }
+    }
+
+    if (mechanicId === null) {
+      ticket.assignedMechanicId = null;
+      ticket.stage = 'queued';
+      ticket.visibleAction = 'Chamado recolocado na fila';
+      return true;
+    }
+
+    const mech = this.management.employees.find(
+      (e) => e.id === mechanicId && e.active && e.role === 'mechanic' && !e.onDayOff
+    );
+    if (!mech) return false;
+
+    if (mech.activeTicketId && mech.activeTicketId !== ticket.id) {
+      const prevTicket = this.management.maintenanceTickets.find((t) => t.id === mech.activeTicketId);
+      if (prevTicket && prevTicket.stage !== 'released' && prevTicket.stage !== 'aborted_false_alarm') {
+        prevTicket.assignedMechanicId = null;
+        prevTicket.stage = 'queued';
+        prevTicket.visibleAction = 'Reenfileirado após redirecionamento';
+      }
+    }
+
+    this.assignTicketNow(mech, ticket);
+    return true;
+  }
+
+  public reprioritizeTicket(ticketId: string, priority: MaintenancePriority): boolean {
+    const ticket = this.management.maintenanceTickets.find((t) => t.id === ticketId);
+    if (!ticket || ticket.stage === 'released' || ticket.stage === 'aborted_false_alarm') return false;
+    ticket.priority = priority;
+    if (priority === 'emergency') {
+      ticket.isMachineStopped = true;
+      if (ticket.machineId) this.machines[ticket.machineId].status = 'MAINTENANCE';
+      if (ticket.auxMachineId) {
+        const aux = this.management.installedAuxMachines.find((a) => a.id === ticket.auxMachineId);
+        if (aux) aux.status = 'MAINTENANCE';
+      }
+    }
+    this.dispatchMechanics();
+    return true;
+  }
+
+  public approveTemporaryWorkaround(ticketId: string): boolean {
+    const ticket = this.management.maintenanceTickets.find((t) => t.id === ticketId);
+    if (!ticket || ticket.stage !== 'awaiting_parts' || !ticket.workaroundAvailable) return false;
+    ticket.workaroundApproved = true;
+    ticket.stage = 'repairing';
+    ticket.stageElapsedMin = 0;
+    ticket.stageDurationMin = 7;
+    ticket.repairSteps = [
+      'Aplicando medida alternativa provisória',
+      'Reforçando fixação e regulagem temporária',
+    ];
+    ticket.repairStepIndex = 0;
+    ticket.visibleAction = ticket.repairSteps[0];
+    ticket.notes.push('Gerência autorizou solução provisória por falta de peça no estoque.');
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'player_intervention',
+      machineId: ticket.machineId,
+      title: `Medida alternativa autorizada · ${ticket.targetCode}`,
+      description: 'O mecânico executará um reparo provisório até a reposição da peça correta.',
+    });
+    return true;
+  }
+
+  public dispatchOutsourcedMaintenance(ticketId: string): boolean {
+    const ticket = this.management.maintenanceTickets.find((t) => t.id === ticketId);
+    if (!ticket || ticket.stage === 'released' || ticket.stage === 'aborted_false_alarm' || ticket.stage === 'outsourced_pending') {
+      return false;
+    }
+    const isComplex = Boolean(ticket.requiredToolId || ticket.requiredCertification || ticket.targetKind === 'aux');
+    const cost = isComplex ? 1150 : 650;
+    if (this.management.cash < cost) return false;
+
+    postAccounting(
+      this.management,
+      'maintenance',
+      `Assistência técnica terceirizada · ${ticket.targetCode}`,
+      -cost,
+      this.clock.elapsedMin
+    );
+
+    if (ticket.assignedMechanicId) {
+      const mech = this.management.employees.find((e) => e.id === ticket.assignedMechanicId);
+      if (mech && mech.activeTicketId === ticket.id) {
+        mech.activeTicketId = null;
+        mech.mechanicActionLabel = null;
+      }
+      ticket.assignedMechanicId = null;
+    }
+
+    ticket.stage = 'outsourced_pending';
+    ticket.isMachineStopped = true;
+    ticket.isFakingWork = false;
+    ticket.wrongDiagnosis = false;
+    ticket.outsourcedRemainingMin = 16;
+    ticket.visibleAction = 'Equipe terceirizada atuando no equipamento';
+    if (ticket.machineId) this.machines[ticket.machineId].status = 'MAINTENANCE';
+    if (ticket.auxMachineId) {
+      const aux = this.management.installedAuxMachines.find((a) => a.id === ticket.auxMachineId);
+      if (aux) aux.status = 'MAINTENANCE';
+    }
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'player_intervention',
+      machineId: ticket.machineId,
+      title: `Terceirizada acionada · ${ticket.targetCode}`,
+      description: `Custo de R$ ${cost.toLocaleString('pt-BR')}. Serviço especializado concluirá o reparo sem exigir ferramenta interna.`,
+    });
+    return true;
+  }
+
+  public verifyMechanicService(mechanicOrTicketId: string): {
+    verified: boolean;
+    caughtFaking: boolean;
+    message: string;
+  } {
+    const absNow = this.getAbsoluteNowMin();
+    const mechanic = this.management.employees.find(
+      (e) => e.id === mechanicOrTicketId && e.active && e.role === 'mechanic'
+    );
+    const ticket = mechanic?.activeTicketId
+      ? this.management.maintenanceTickets.find((t) => t.id === mechanic.activeTicketId)
+      : this.management.maintenanceTickets.find(
+          (t) =>
+            t.id === mechanicOrTicketId ||
+            (t.assignedMechanicId === mechanicOrTicketId && t.fakeCompleted && !t.supervisorChecked)
+        );
+    const recentFakeLog = !ticket && mechanic
+      ? [...this.management.maintenanceLogs]
+          .reverse()
+          .find((l) => l.responsibleEmployeeId === mechanic.id && l.outcome === 'fake_completed' && absNow - l.completedAtMin <= 65)
+      : undefined;
+    const targetMech =
+      mechanic ??
+      (ticket?.assignedMechanicId
+        ? this.management.employees.find((e) => e.id === ticket.assignedMechanicId)
+        : undefined);
+
+    if (!targetMech && !ticket) {
+      return { verified: false, caughtFaking: false, message: 'Nenhum serviço ativo encontrado para verificação.' };
+    }
+
+    const supervisors = this.management.employees.filter(
+      (e) =>
+        e.active &&
+        e.shift === this.management.activeShift &&
+        e.role === 'supervisor' &&
+        !e.onDayOff &&
+        (e.breakBehavior ?? 'working') === 'working'
+    );
+    const inspectorName = supervisors[0]?.name ? `Supervisor ${supervisors[0].name}` : 'Gerência';
+    if (!supervisors.length) {
+      this.advanceByGameMinutes(2);
+    }
+
+    if (ticket && (ticket.isFakingWork || ticket.fakeCompleted)) {
+      ticket.supervisorChecked = true;
+      ticket.supervisorFlagged = true;
+      ticket.isFakingWork = false;
+      ticket.fakeCompleted = false;
+      ticket.fakingMinutesAccum = 0;
+      if (targetMech) {
+        warnManagementEmployee(
+          this.management,
+          targetMech.id,
+          this.clock.elapsedMin,
+          `Simulação de serviço detectada na ${ticket.targetCode}`
+        );
+        targetMech.lastDialogue = '"Foi mal, chefe... vou abrir o conjunto direito e fazer a troca completa agora."';
+        targetMech.activeBubble = {
+          text: 'Vou refazer o reparo direito!',
+          kind: 'alert',
+          unreliable: false,
+          createdAtMin: absNow,
+          expiresAtMin: absNow + 10,
+        };
+      }
+      if (ticket.stage === 'released') {
+        const rework = this.createMaintenanceCall({
+          machineId: ticket.machineId,
+          auxMachineId: ticket.auxMachineId,
+          source: 'supervisor',
+          callerName: inspectorName,
+          priority: 'emergency',
+          stopMachine: true,
+          faultOverride: ticket.trueFault,
+          reworkOfTicketId: ticket.id,
+        });
+        if (rework) rework.supervisorFlagged = true;
+      } else {
+        ticket.stage = 'fetching_parts';
+        ticket.stageElapsedMin = 0;
+        ticket.stageDurationMin = 1.5;
+        ticket.visibleAction = 'Retomando reparo real sob verificação';
+        ticket.notes.push(`${inspectorName} flagrou demora sem troca de peça e cobrou execução real.`);
+      }
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        machineId: ticket.machineId,
+        title: `${inspectorName} flagrou enrolação · ${ticket.targetCode}`,
+        description: `${targetMech?.name ?? 'Mecânico'} estava simulando serviço sem peça aplicada. Advertência registrada e reparo real exigido.`,
+      });
+      return {
+        verified: true,
+        caughtFaking: true,
+        message: `${inspectorName} constatou que não houve troca real na ${ticket.targetCode} e determinou refazer o serviço.`,
+      };
+    }
+
+    if (recentFakeLog && targetMech) {
+      recentFakeLog.reworkTriggered = true;
+      recentFakeLog.supervisorNote = `${inspectorName} auditou serviço concluído e encontrou defeito pendente.`;
+      warnManagementEmployee(
+        this.management,
+        targetMech.id,
+        this.clock.elapsedMin,
+        `Liberação sem reparo efetivo em ${recentFakeLog.targetCode}`
+      );
+      this.createMaintenanceCall({
+        machineId: recentFakeLog.machineId,
+        auxMachineId: recentFakeLog.auxMachineId,
+        source: 'supervisor',
+        callerName: inspectorName,
+        priority: 'emergency',
+        stopMachine: true,
+        reworkOfTicketId: recentFakeLog.ticketId,
+      });
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        machineId: recentFakeLog.machineId,
+        title: `Auditoria reprovou entrega · ${recentFakeLog.targetCode}`,
+        description: `${inspectorName} verificou o equipamento após liberação de ${targetMech.name} e reabriu o chamado.`,
+      });
+      return {
+        verified: true,
+        caughtFaking: true,
+        message: `Auditoria apontou entrega sem correção real em ${recentFakeLog.targetCode}. Retrabalho aberto.`,
+      };
+    }
+
+    if (ticket) {
+      ticket.supervisorChecked = true;
+      ticket.notes.push(`${inspectorName} conferiu o serviço em andamento (${ticket.visibleAction}).`);
+    }
+    return {
+      verified: true,
+      caughtFaking: false,
+      message: ticket
+        ? `${inspectorName} confirmou procedimento compatível em ${ticket.targetCode}: ${ticket.visibleAction}.`
+        : `${inspectorName} acompanhou ${targetMech?.name ?? 'o mecânico'} na bancada sem irregularidades.`,
+    };
   }
 
   public startProductResearch(projectId: ProductResearchId): boolean {
@@ -1501,6 +3023,31 @@ export class SimulationEngine {
     }
     if (type === 'replace_tape' && (machineId !== 'packaging' || issues.spareTapeRolls <= 0 || issues.tapeRemaining > 14)) return;
     if (type === 'replace_tape') this.tapeChangeRemainingMin = 0;
+
+    if (type === 'maintenance' && this.getActiveMechanicsInShift().length > 0) {
+      machine.status = 'MAINTENANCE';
+      machine.pendingIntervention = 'maintenance';
+      machine.activeCommissioningItemId = null;
+      this.lastInterventionTimeByMachine[machineId] = this.clock.elapsedMin;
+      const ticket = this.createMaintenanceCall({
+        machineId,
+        source: 'player',
+        callerName: 'Gerência',
+        priority: 'emergency',
+        stopMachine: true,
+      });
+      this.interventions.push({
+        timeMin: this.clock.elapsedMin,
+        machineId,
+        machineLabel: machine.name,
+        type,
+        completedAtMin: null,
+        outcomeNote: ticket
+          ? `Chamado ${ticket.id} aberto para atendimento completo pelo mecânico.`
+          : 'Intervenção de manutenção solicitada.',
+      });
+      return;
+    }
 
     const duration = type === 'maintenance'
       ? machineId === 'press' ? 35 : 30
@@ -1774,6 +3321,7 @@ export class SimulationEngine {
       }
     }
 
+    this.stepMaintenanceSystem(dt);
     this.updateNonLinkedEmployeePositions(dt, absNow);
     this.updateEmployeeBubbles(absNow);
     this.checkSupervisorAlerts();
@@ -1807,7 +3355,12 @@ export class SimulationEngine {
       return base;
     }
     switch (emp.role) {
-      case 'mechanic': return { x: 5.05 + (index % 2) * 0.35, y: 3.1 };
+      case 'mechanic': {
+        if (emp.mechanicTargetX !== undefined && emp.mechanicTargetY !== undefined) {
+          return { x: emp.mechanicTargetX, y: emp.mechanicTargetY };
+        }
+        return { x: PARTS_BENCH_COORDS.x + (index % 2) * 0.4, y: PARTS_BENCH_COORDS.y + (index % 2) * 0.22 };
+      }
       case 'supervisor': return { x: 5.2 + (index % 2) * 0.4, y: 5.35 };
       case 'cleaner': return { x: 4.35 + (index % 2) * 0.5, y: 6.45 };
       case 'quality': return { x: 9.75, y: 7.65 };
@@ -1838,8 +3391,9 @@ export class SimulationEngine {
       const dx = target.x - emp.worldX;
       const dy = target.y - emp.worldY;
       const dist = Math.hypot(dx, dy);
+      const moveSpeed = emp.role === 'mechanic' ? 1.95 : 1.55;
       if (dist > 0.04) {
-        const step = Math.min(dist, 1.55 * dt);
+        const step = Math.min(dist, moveSpeed * dt);
         emp.worldX += (dx / dist) * step;
         emp.worldY += (dy / dist) * step;
         emp.facingAngle = Math.atan2(dy, dx);
@@ -2134,6 +3688,26 @@ export class SimulationEngine {
               note: 'Manutenção concluída: guia alinhada, folga da coluna B eliminada.',
               kind: 'intervention',
             });
+            this.management.maintenanceLogs.push({
+              id: `MLOG-${this.management.maintenanceLogs.length + 1}`,
+              ticketId: `INT-P01-${this.management.maintenanceLogs.length + 1}`,
+              targetCode: press.code,
+              targetName: press.name,
+              machineId: 'press',
+              source: 'player',
+              callerName: 'Gerência',
+              responsibleName: this.getStationEmployeeName('press'),
+              diagnosisLabel: 'Desalinhamento da guia e calço da prensa',
+              diagnosisAccurate: true,
+              isFalseAlarm: false,
+              workaroundUsed: false,
+              partsUsed: [],
+              startedAtMin: this.getAbsoluteNowMin() - 35,
+              completedAtMin: this.getAbsoluteNowMin(),
+              durationMin: 35,
+              outcome: 'repaired',
+              reworkTriggered: false,
+            });
             this.markInterventionCompleted('press', 'maintenance');
           } else if (kind === 'quick_adjust') {
             this.incident.quickAdjustCount += 1;
@@ -2164,6 +3738,11 @@ export class SimulationEngine {
         press.status = press.activeCommissioningItemId || press.pendingIntervention === 'quick_adjust' ? 'ADJUSTING' : 'MAINTENANCE';
         return;
       }
+    }
+
+    if (this.hasActiveMaintenanceStop('press')) {
+      press.status = 'MAINTENANCE';
+      return;
     }
 
     if (this.management.productionSetupRemainingMin > 0) { press.status = 'ADJUSTING'; return; }
@@ -2359,6 +3938,26 @@ export class SimulationEngine {
             asm.spontaneousFault = null;
             asm.temperature = 41;
             asm.vibration = 1.4;
+            this.management.maintenanceLogs.push({
+              id: `MLOG-${this.management.maintenanceLogs.length + 1}`,
+              ticketId: `INT-M02-${this.management.maintenanceLogs.length + 1}`,
+              targetCode: asm.code,
+              targetName: asm.name,
+              machineId: 'assembly',
+              source: 'player',
+              callerName: 'Gerência',
+              responsibleName: this.getStationEmployeeName('assembly'),
+              diagnosisLabel: 'Vazamento na vedação pneumática da pinça',
+              diagnosisAccurate: true,
+              isFalseAlarm: false,
+              workaroundUsed: false,
+              partsUsed: [],
+              startedAtMin: this.getAbsoluteNowMin() - 30,
+              completedAtMin: this.getAbsoluteNowMin(),
+              durationMin: 30,
+              outcome: 'repaired',
+              reworkTriggered: false,
+            });
           } else if (kind === 'quick_adjust') {
             this.factoryIssues.assemblyLeak *= 0.42;
             this.factoryIssues.assemblyLeakHoldMin = 70;
@@ -2374,6 +3973,11 @@ export class SimulationEngine {
         asm.status = asm.activeCommissioningItemId || asm.pendingIntervention === 'quick_adjust' ? 'ADJUSTING' : 'MAINTENANCE';
         return;
       }
+    }
+
+    if (this.hasActiveMaintenanceStop('assembly')) {
+      asm.status = 'MAINTENANCE';
+      return;
     }
 
     if (this.belt2.length + this.packagingInputBuffer.length >= 12) {
@@ -2613,6 +4217,26 @@ export class SimulationEngine {
               note: 'Rolamento do eixo de selagem substituído; vibração normalizada.',
               kind: 'intervention',
             });
+            this.management.maintenanceLogs.push({
+              id: `MLOG-${this.management.maintenanceLogs.length + 1}`,
+              ticketId: `INT-E03-${this.management.maintenanceLogs.length + 1}`,
+              targetCode: pack.code,
+              targetName: pack.name,
+              machineId: 'packaging',
+              source: 'player',
+              callerName: 'Gerência',
+              responsibleName: 'Mecânico de Turno',
+              diagnosisLabel: 'Desgaste do rolamento do eixo de selagem',
+              diagnosisAccurate: true,
+              isFalseAlarm: false,
+              workaroundUsed: false,
+              partsUsed: [],
+              startedAtMin: this.getAbsoluteNowMin() - 30,
+              completedAtMin: this.getAbsoluteNowMin(),
+              durationMin: 30,
+              outcome: 'repaired',
+              reworkTriggered: false,
+            });
           } else if (kind === 'quick_adjust') {
             this.factoryIssues.packagingBearingWear *= 0.42;
             this.factoryIssues.packagingBearingHoldMin = 70;
@@ -2641,6 +4265,11 @@ export class SimulationEngine {
         pack.status = pack.activeCommissioningItemId || pack.pendingIntervention === 'quick_adjust' ? 'ADJUSTING' : 'MAINTENANCE';
         return;
       }
+    }
+
+    if (this.hasActiveMaintenanceStop('packaging')) {
+      pack.status = 'MAINTENANCE';
+      return;
     }
 
     if (this.factoryIssues.tapeRemaining <= 0) {
@@ -2859,6 +4488,11 @@ export class SimulationEngine {
             description: `${unit.name} retomou a produção paralela.`,
           });
         }
+        continue;
+      }
+
+      if (this.hasActiveAuxMaintenanceStop(unit.id)) {
+        unit.status = 'MAINTENANCE';
         continue;
       }
 

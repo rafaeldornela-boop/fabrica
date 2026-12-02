@@ -23,12 +23,15 @@ import {
   MachineModelId,
   MachineUpgradeId,
   MaintenanceFallback,
+  MaintenancePriority,
   MaintenanceProvider,
   ProductId,
   ProductResearchId,
   ResearchProjectId,
   ShiftReport,
   SimulationSnapshot,
+  SparePartId,
+  SpecialToolId,
   SpeedMultiplier,
   TrainingCourseId,
   WorkerId,
@@ -624,6 +627,88 @@ export default function App() {
     [engine]
   );
 
+  const handleBuySparePart = useCallback(
+    (partId: SparePartId) => {
+      industrialAudio.playSelect();
+      engine.buySparePart(partId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleBuySpecialTool = useCallback(
+    (toolId: SpecialToolId) => {
+      industrialAudio.playIntervention();
+      engine.buySpecialTool(toolId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleCreateMaintenanceCall = useCallback(
+    (params: {
+      machineId?: MachineId;
+      auxMachineId?: string;
+      priority?: MaintenancePriority;
+      stopMachine?: boolean;
+    }) => {
+      industrialAudio.playSelect();
+      engine.createMaintenanceCall({
+        ...params,
+        source: 'player',
+        callerName: 'Gerência',
+      });
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleAssignTicket = useCallback(
+    (ticketId: string, mechanicId: string | null) => {
+      industrialAudio.playSelect();
+      engine.assignTicketToMechanic(ticketId, mechanicId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleReprioritizeTicket = useCallback(
+    (ticketId: string, priority: MaintenancePriority) => {
+      industrialAudio.playSelect();
+      engine.reprioritizeTicket(ticketId, priority);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleApproveWorkaround = useCallback(
+    (ticketId: string) => {
+      industrialAudio.playIntervention();
+      engine.approveTemporaryWorkaround(ticketId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleOutsourceTicket = useCallback(
+    (ticketId: string) => {
+      industrialAudio.playIntervention();
+      engine.dispatchOutsourcedMaintenance(ticketId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleVerifyMechanicService = useCallback(
+    (mechanicOrTicketId: string) => {
+      industrialAudio.playSelect();
+      const res = engine.verifyMechanicService(mechanicOrTicketId);
+      setSnapshot(engine.getSnapshot());
+      return res;
+    },
+    [engine]
+  );
+
   // Atalhos de teclado: Enter/Espaço inicia turno, 1/3 altera velocidade, M silencia, Esc fecha painel
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -665,8 +750,15 @@ export default function App() {
       (f) => Boolean(f.issue) && f.repairRemainingMin <= 0
     ).length;
     const missingOps = Math.max(0, 3 - snapshot.management.operatorsOnDuty);
-    return facilityIssues + missingOps;
-  }, [snapshot.management.facilities, snapshot.management.operatorsOnDuty]);
+    const blockedMaint = snapshot.management.maintenanceTickets.filter(
+      (t) => t.stage === 'awaiting_parts' || t.stage === 'awaiting_qualification'
+    ).length;
+    return facilityIssues + missingOps + blockedMaint;
+  }, [
+    snapshot.management.facilities,
+    snapshot.management.operatorsOnDuty,
+    snapshot.management.maintenanceTickets,
+  ]);
 
   const showFloatingBgInvestigation =
     snapshot.activeInvestigation !== null &&
@@ -816,6 +908,14 @@ export default function App() {
               onResolveFacilityIssue={handleResolveFacilityIssue}
               onBuyAuxMachine={handleBuyAuxMachine}
               onMaintainAuxMachine={handleMaintainAuxMachine}
+              onBuySparePart={handleBuySparePart}
+              onBuySpecialTool={handleBuySpecialTool}
+              onCreateMaintenanceCall={handleCreateMaintenanceCall}
+              onAssignTicket={handleAssignTicket}
+              onReprioritizeTicket={handleReprioritizeTicket}
+              onApproveWorkaround={handleApproveWorkaround}
+              onOutsourceTicket={handleOutsourceTicket}
+              onVerifyMechanicService={handleVerifyMechanicService}
               onSelectEntity={handleSelectEntity}
               onOpenManagement={handleOpenManagement}
               onClose={() => setSelectedEntity(null)}
@@ -868,6 +968,14 @@ export default function App() {
               onUpgradeMachine={handleUpgradeMachine}
               onBuyAuxMachine={handleBuyAuxMachine}
               onMaintainAuxMachine={handleMaintainAuxMachine}
+              onBuySparePart={handleBuySparePart}
+              onBuySpecialTool={handleBuySpecialTool}
+              onCreateMaintenanceCall={handleCreateMaintenanceCall}
+              onAssignTicket={handleAssignTicket}
+              onReprioritizeTicket={handleReprioritizeTicket}
+              onApproveWorkaround={handleApproveWorkaround}
+              onOutsourceTicket={handleOutsourceTicket}
+              onVerifyMechanicService={handleVerifyMechanicService}
             />
           )}
         </>

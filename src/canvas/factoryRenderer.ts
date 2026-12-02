@@ -185,7 +185,7 @@ export function renderFactoryDiorama(
   // Bancada fixa da Oficina de Manutenção (área separada no canto nordeste da planta inicial)
   drawables.push({
     depth: 11.1,
-    draw: () => drawMaintenanceWorkshopProps(ctx, cam),
+    draw: () => drawMaintenanceWorkshopProps(ctx, cam, engine),
   });
 
   drawables.push({
@@ -378,7 +378,8 @@ export function renderFactoryDiorama(
           posX,
           posY,
           absNow,
-          uiState
+          uiState,
+          engine
         );
         pickTargets.push({ kind: 'employee', employeeId: employee.id, bounds });
       },
@@ -934,7 +935,8 @@ function drawSectorFloorMarkings(
 
 function drawMaintenanceWorkshopProps(
   ctx: CanvasRenderingContext2D,
-  cam: IsoCamera
+  cam: IsoCamera,
+  engine: SimulationEngine
 ): void {
   // Bancada de ferramentas + armário técnico na parede norte da Oficina de Manutenção
   drawIsoBox(ctx, cam, 10.02, 0.55, 0, 1.55, 0.52, 0.58, {
@@ -954,6 +956,27 @@ function drawMaintenanceWorkshopProps(
     right: '#4a5568',
     left: '#2d3748',
   });
+  // Estante/bancada lateral de peças (ponto de retirada em { x: 9.45, y: 3.85 })
+  drawIsoBox(ctx, cam, 9.28, 3.25, 0, 0.58, 0.44, 0.48, {
+    top: '#526377',
+    right: '#3b4a5c',
+    left: '#283444',
+  });
+  const totalParts = Object.values(engine.management.spareParts).reduce((s, n) => s + n, 0);
+  if (totalParts > 0) {
+    drawIsoBox(ctx, cam, 9.35, 3.31, 0.48, 0.24, 0.22, 0.16, {
+      top: '#d97706',
+      right: '#b45309',
+      left: '#92400e',
+    });
+    if (totalParts >= 6) {
+      drawIsoBox(ctx, cam, 9.58, 3.32, 0.48, 0.22, 0.2, 0.14, {
+        top: '#38bdf8',
+        right: '#0284c7',
+        left: '#0369a1',
+      });
+    }
+  }
   // Balizadores de separação entre Montagem e Manutenção
   [1.2, 2.6, 4.1].forEach((by) => {
     drawIsoCylinder(ctx, cam, 9.88, by, 0, 0.06, 0.46, '#eba030', '#a16207');
@@ -2259,7 +2282,8 @@ function drawManagementEmployee(
   x: number,
   y: number,
   absNow: number,
-  uiState: RenderContextState
+  uiState: RenderContextState,
+  engine: SimulationEngine
 ): { minX: number; minY: number; maxX: number; maxY: number } {
   const timeSec = uiState.realTimeSec;
   const isSelected =
@@ -2271,9 +2295,25 @@ function drawManagementEmployee(
   const isCoffee = beh === 'coffee_break' || beh === 'resting';
   const isRefusing = beh === 'refusing' || employee.refusingUntilMin > absNow;
   const isTraining = beh === 'training';
+  const activeTicket =
+    employee.role === 'mechanic' && employee.activeTicketId
+      ? engine.management.maintenanceTickets.find((t) => t.id === employee.activeTicketId)
+      : undefined;
+  const isMechanicWalking =
+    employee.role === 'mechanic' &&
+    employee.mechanicTargetX !== undefined &&
+    employee.mechanicTargetY !== undefined &&
+    Math.hypot(employee.mechanicTargetX - x, employee.mechanicTargetY - y) > 0.25;
+  const isMechanicFakingPhone =
+    Boolean(activeTicket?.isFakingWork && activeTicket.fakingMinutesAccum >= 3.2 && activeTicket.fakingMinutesAccum < 7.2);
   const walkCycle = employee.walkCycle ?? timeSec * 3.1 + x * 2;
-  const bob = isNapping ? 0 : Math.abs(Math.sin(walkCycle)) * 0.04;
-  const armSweep = beh === 'working' && !isRefusing ? Math.sin(timeSec * 3.6 + x) * 0.035 : 0;
+  const bob = isNapping ? 0 : Math.abs(Math.sin(walkCycle)) * (isMechanicWalking ? 0.055 : 0.04);
+  const armSweep =
+    beh === 'working' && !isRefusing
+      ? activeTicket?.stage === 'repairing' && !activeTicket.isFakingWork
+        ? Math.sin(timeSec * 6.5 + x) * 0.06
+        : Math.sin(timeSec * 3.6 + x) * 0.035
+      : 0;
   const napNod = isNapping ? Math.sin(timeSec * 1.4) * 0.025 : 0;
   const appearance = getEmployeeAppearance(employee.id);
   const palette: Record<string, { top: string; side: string; left: string; prop: string }> = {
@@ -2332,7 +2372,7 @@ function drawManagementEmployee(
 
   if (isCoffee) {
     drawCoffeeCupProp(ctx, cam, x + 0.14, y + 0.04, 0.46 + bob, timeSec);
-  } else if (isSlacking) {
+  } else if (isSlacking || isMechanicFakingPhone) {
     drawIsoBox(ctx, cam, x + 0.13, y + 0.05, 0.5 + bob, 0.07, 0.1, 0.03, {
       top: '#7dd3fc',
       right: '#0284c7',
@@ -2353,11 +2393,29 @@ function drawManagementEmployee(
     });
     drawIsoCylinder(ctx, cam, x + 0.18 + broomShift, y + 0.1, 0.08, 0.02, 0.48, '#cbd5e1', '#94a3b8');
   } else if (employee.role === 'mechanic' && beh === 'working') {
-    drawIsoBox(ctx, cam, x + 0.12, y - 0.04, 0.46 + bob + armSweep, 0.18, 0.05, 0.05, {
-      top: '#cbd5e1',
-      right: '#94a3b8',
-      left: '#64748b',
-    });
+    const carryingParts =
+      activeTicket &&
+      (activeTicket.stage === 'fetching_parts' ||
+        (activeTicket.stage === 'repairing' && isMechanicWalking && activeTicket.partsConsumed.length > 0));
+    if (carryingParts) {
+      drawIsoBox(ctx, cam, x + 0.11, y - 0.02, 0.36 + bob, 0.16, 0.14, 0.12, {
+        top: '#f59e0b',
+        right: '#d97706',
+        left: '#92400e',
+      });
+    } else if (activeTicket?.stage === 'inspecting' || activeTicket?.stage === 'testing') {
+      drawIsoBox(ctx, cam, x + 0.12, y + 0.02, 0.46 + bob, 0.13, 0.11, 0.03, {
+        top: '#e2e8f0',
+        right: '#94a3b8',
+        left: '#64748b',
+      });
+    } else {
+      drawIsoBox(ctx, cam, x + 0.12, y - 0.04, 0.46 + bob + armSweep, 0.18, 0.05, 0.05, {
+        top: '#cbd5e1',
+        right: '#94a3b8',
+        left: '#64748b',
+      });
+    }
   } else if (!['mechanic', 'quality', 'researcher', 'engineer', 'operator'].includes(employee.role)) {
     drawIsoBox(ctx, cam, x + 0.08, y + 0.02, 0.44 + bob, 0.11, 0.08, 0.11, {
       top: color.prop,
@@ -2384,18 +2442,39 @@ function drawManagementEmployee(
                   : beh === 'complaining'
                     ? '!'
                     : '';
-  if (breakLabel) {
+  const mechLabel =
+    !breakLabel && employee.role === 'mechanic' && activeTicket && !uiState.isTitleScreen
+      ? activeTicket.stage === 'dispatching'
+        ? '➔'
+        : activeTicket.stage === 'inspecting'
+          ? '🔍'
+          : activeTicket.stage === 'fetching_parts'
+            ? '📦'
+            : activeTicket.stage === 'awaiting_parts' || activeTicket.stage === 'awaiting_qualification'
+              ? '⏳'
+              : activeTicket.stage === 'repairing'
+                ? '🔧'
+                : activeTicket.stage === 'testing'
+                  ? '✓'
+                  : ''
+      : '';
+  const overheadLabel = breakLabel || mechLabel;
+  if (overheadLabel) {
     const marker = worldToScreen(cam, x, y, 1.08 + bob);
     ctx.save();
     ctx.fillStyle = 'rgba(12,18,27,.94)';
     ctx.strokeStyle =
       beh === 'complaining' || isRefusing
         ? '#ef4444'
-        : isTraining
+        : isTraining || activeTicket?.stage === 'testing'
           ? '#42ba84'
           : isNapping || beh === 'slacking'
             ? '#a855f7'
-            : '#e7b45e';
+            : activeTicket?.stage === 'awaiting_parts' || activeTicket?.stage === 'awaiting_qualification'
+              ? '#ef4444'
+              : activeTicket
+                ? '#38bdf8'
+                : '#e7b45e';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.arc(marker.x, marker.y, Math.max(8, 10 * cam.zoom), 0, Math.PI * 2);
@@ -2404,18 +2483,18 @@ function drawManagementEmployee(
     ctx.fillStyle =
       beh === 'complaining' || isRefusing
         ? '#fca5a5'
-        : isTraining
+        : isTraining || activeTicket?.stage === 'testing'
           ? '#a7f3d0'
           : '#fff0c8';
     ctx.font = `700 ${Math.max(8, Math.round(9 * cam.zoom))}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(breakLabel, marker.x, marker.y + 0.5);
+    ctx.fillText(overheadLabel, marker.x, marker.y + 0.5);
     ctx.restore();
   }
 
   if (!uiState.isTitleScreen && employee.activeBubble && absNow < employee.activeBubble.expiresAtMin) {
-    drawSpeechBubble(ctx, cam, x, y, (breakLabel ? 1.38 : 1.15) + bob, employee.activeBubble, absNow);
+    drawSpeechBubble(ctx, cam, x, y, (overheadLabel ? 1.38 : 1.15) + bob, employee.activeBubble, absNow);
   }
 
   return computeWorldBounds(cam, x - 0.3, y - 0.3, x + 0.32, y + 0.32, 1.15);

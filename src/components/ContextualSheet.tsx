@@ -36,6 +36,15 @@ import {
   INVESTIGATION_DURATIONS_MIN,
 } from '../engine/investigationSystem';
 import {
+  formatCallerCredibilityNote,
+  getCallSourceLabel,
+  getFaultDisplayName,
+  getMaintenanceStageLabel,
+  getSparePartDefinition,
+  getSpecialToolDefinition,
+  sortTicketsByPriority,
+} from '../engine/maintenanceSystem';
+import {
   AuxMachineType,
   EmployeeBehavior,
   EmployeeRole,
@@ -43,7 +52,10 @@ import {
   InvestigationTool,
   MachineId,
   MachineUpgradeId,
+  MaintenancePriority,
   SimulationSnapshot,
+  SparePartId,
+  SpecialToolId,
   TrainingCourseId,
   WorkerBehavior,
   WorkerId,
@@ -118,6 +130,23 @@ interface ContextualSheetProps {
     placement?: { hallId: string; gridX: number; gridY: number }
   ) => void;
   onMaintainAuxMachine: (auxId: string) => void;
+  onBuySparePart: (partId: SparePartId) => void;
+  onBuySpecialTool: (toolId: SpecialToolId) => void;
+  onCreateMaintenanceCall: (params: {
+    machineId?: MachineId;
+    auxMachineId?: string;
+    priority?: MaintenancePriority;
+    stopMachine?: boolean;
+  }) => void;
+  onAssignTicket: (ticketId: string, mechanicId: string | null) => void;
+  onReprioritizeTicket: (ticketId: string, priority: MaintenancePriority) => void;
+  onApproveWorkaround: (ticketId: string) => void;
+  onOutsourceTicket: (ticketId: string) => void;
+  onVerifyMechanicService: (mechanicOrTicketId: string) => {
+    verified: boolean;
+    caughtFaking: boolean;
+    message: string;
+  };
   onSelectEntity: (entity: SelectedEntity | null) => void;
   onOpenManagement: (tab: ManagementTabId) => void;
   onClose: () => void;
@@ -226,6 +255,14 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onResolveFacilityIssue,
   onBuyAuxMachine,
   onMaintainAuxMachine,
+  onBuySparePart,
+  onBuySpecialTool,
+  onCreateMaintenanceCall,
+  onAssignTicket,
+  onReprioritizeTicket,
+  onApproveWorkaround,
+  onOutsourceTicket,
+  onVerifyMechanicService,
   onSelectEntity,
   onOpenManagement,
   onClose,
@@ -309,9 +346,16 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           onGuideCommissioning={onGuideCommissioning}
           onFollowUpCommissioning={onFollowUpCommissioning}
           onBuyMachineUpgrade={onBuyMachineUpgrade}
+          onBuySparePart={onBuySparePart}
+          onBuySpecialTool={onBuySpecialTool}
+          onCreateMaintenanceCall={onCreateMaintenanceCall}
+          onApproveWorkaround={onApproveWorkaround}
+          onOutsourceTicket={onOutsourceTicket}
+          onVerifyMechanicService={onVerifyMechanicService}
           onInspectEmployee={(empId) => onSelectEntity({ kind: 'employee', employeeId: empId })}
           onOpenPeople={() => onOpenManagement('people')}
           onOpenEquipment={() => onOpenManagement('production')}
+          onOpenMaintenancePanel={() => onOpenManagement('maintenance')}
           onClose={onClose}
         />
       )}
@@ -321,7 +365,12 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           auxMachineId={entity.auxMachineId}
           snapshot={snapshot}
           onMaintainAuxMachine={onMaintainAuxMachine}
+          onBuySparePart={onBuySparePart}
+          onBuySpecialTool={onBuySpecialTool}
+          onApproveWorkaround={onApproveWorkaround}
+          onOutsourceTicket={onOutsourceTicket}
           onOpenEquipment={() => onOpenManagement('production')}
+          onOpenMaintenancePanel={() => onOpenManagement('maintenance')}
           onClose={onClose}
         />
       )}
@@ -349,8 +398,12 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
             if (emp?.linkedWorkerId) onTalkToWorker(emp.linkedWorkerId);
             else onTalkToEmployee(empId);
           }}
+          onAssignTicket={onAssignTicket}
+          onReprioritizeTicket={onReprioritizeTicket}
+          onVerifyMechanicService={onVerifyMechanicService}
           onInspectMachine={(mId) => onSelectEntity({ kind: 'machine', machineId: mId })}
           onOpenHR={() => onOpenManagement('people')}
+          onOpenMaintenancePanel={() => onOpenManagement('maintenance')}
           onClose={onClose}
         />
       )}
@@ -476,9 +529,24 @@ const MachineSheetBody: React.FC<{
   onGuideCommissioning: (machineId: MachineId) => void;
   onFollowUpCommissioning: (machineId: MachineId) => void;
   onBuyMachineUpgrade: (machineId: MachineId, upgradeId: MachineUpgradeId) => void;
+  onBuySparePart: (partId: SparePartId) => void;
+  onBuySpecialTool: (toolId: SpecialToolId) => void;
+  onCreateMaintenanceCall: (params: {
+    machineId?: MachineId;
+    priority?: MaintenancePriority;
+    stopMachine?: boolean;
+  }) => void;
+  onApproveWorkaround: (ticketId: string) => void;
+  onOutsourceTicket: (ticketId: string) => void;
+  onVerifyMechanicService: (mechanicOrTicketId: string) => {
+    verified: boolean;
+    caughtFaking: boolean;
+    message: string;
+  };
   onInspectEmployee: (employeeId: string) => void;
   onOpenPeople: () => void;
   onOpenEquipment: () => void;
+  onOpenMaintenancePanel: () => void;
   onClose: () => void;
 }> = ({
   machineId,
@@ -496,12 +564,33 @@ const MachineSheetBody: React.FC<{
   onGuideCommissioning,
   onFollowUpCommissioning,
   onBuyMachineUpgrade,
+  onBuySparePart,
+  onBuySpecialTool,
+  onCreateMaintenanceCall,
+  onApproveWorkaround,
+  onOutsourceTicket,
+  onVerifyMechanicService,
   onInspectEmployee,
   onOpenPeople,
   onOpenEquipment,
+  onOpenMaintenancePanel,
   onClose,
 }) => {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
+
+  const activeTicket = snapshot.management.maintenanceTickets.find(
+    (t) =>
+      t.machineId === machineId &&
+      t.stage !== 'released' &&
+      t.stage !== 'aborted_false_alarm'
+  );
+  const activeMechanic = activeTicket?.assignedMechanicId
+    ? snapshot.management.employees.find((e) => e.id === activeTicket.assignedMechanicId)
+    : undefined;
+  const machineServiceLogs = [...snapshot.management.maintenanceLogs]
+    .filter((l) => l.machineId === machineId)
+    .reverse();
 
   const machine = snapshot.machines[machineId];
   const modelDef = getMachineModel(machine.modelId);
@@ -988,40 +1077,227 @@ const MachineSheetBody: React.FC<{
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  data-testid="action-full-maintenance"
-                  onClick={() => onApplyIntervention(machineId, 'maintenance')}
-                  className="min-h-[54px] p-2.5 rounded-lg bg-[#1a2434] hover:bg-[#233146] border border-[#eba030]/40 text-left flex flex-col justify-between cursor-pointer"
-                >
-                  <div className="flex items-center justify-between w-full">
-                    <WrenchIcon className="w-4 h-4 text-[#eba030]" />
-                    <span className="font-mono tabular-nums text-xs font-bold text-[#eba030]">
-                      {maintenanceDuration}m
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="action-full-maintenance"
+                    onClick={() => onApplyIntervention(machineId, 'maintenance')}
+                    className="min-h-[54px] p-2.5 rounded-lg bg-[#1a2434] hover:bg-[#233146] border border-[#eba030]/40 text-left flex flex-col justify-between cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <WrenchIcon className="w-4 h-4 text-[#eba030]" />
+                      <span className="font-mono tabular-nums text-xs font-bold text-[#eba030]">
+                        {maintenanceDuration}m
+                      </span>
+                    </div>
+                    <span className="text-xs font-semibold text-[#f3f6fa] mt-1">
+                      Manutenção completa
                     </span>
-                  </div>
-                  <span className="text-xs font-semibold text-[#f3f6fa] mt-1">
-                    Manutenção completa
-                  </span>
-                </button>
+                  </button>
 
-                <button
-                  type="button"
-                  data-testid="action-quick-adjust"
-                  onClick={() => onApplyIntervention(machineId, 'quick_adjust')}
-                  className="min-h-[54px] p-2.5 rounded-lg bg-[#1a2434] hover:bg-[#233146] border border-[#4ab2d4]/40 text-left flex flex-col justify-between cursor-pointer"
-                >
-                  <div className="flex items-center justify-between w-full">
-                    <GaugeIcon className="w-4 h-4 text-[#4ab2d4]" />
-                    <span className="font-mono tabular-nums text-xs font-bold text-[#4ab2d4]">
-                      12m
+                  <button
+                    type="button"
+                    data-testid="action-quick-adjust"
+                    onClick={() => onApplyIntervention(machineId, 'quick_adjust')}
+                    className="min-h-[54px] p-2.5 rounded-lg bg-[#1a2434] hover:bg-[#233146] border border-[#4ab2d4]/40 text-left flex flex-col justify-between cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <GaugeIcon className="w-4 h-4 text-[#4ab2d4]" />
+                      <span className="font-mono tabular-nums text-xs font-bold text-[#4ab2d4]">
+                        12m
+                      </span>
+                    </div>
+                    <span className="text-xs font-semibold text-[#f3f6fa] mt-1">
+                      Ajuste rápido
                     </span>
+                  </button>
+                </div>
+
+                {!activeTicket && snapshot.management.mechanicsOnDuty > 0 && (
+                  <button
+                    type="button"
+                    data-testid="machine-open-call-btn"
+                    onClick={() =>
+                      onCreateMaintenanceCall({
+                        machineId,
+                        priority: 'corrective',
+                        stopMachine: false,
+                      })
+                    }
+                    className="w-full min-h-[44px] px-3 rounded-lg bg-[#162738] hover:bg-[#1e344b] border border-[#4ab2d4]/35 flex items-center justify-between text-xs font-semibold text-[#bde8f5] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <WrenchIcon className="w-4 h-4 text-[#4ab2d4]" />
+                      Chamar mecânico para inspecionar (sem parar linha)
+                    </span>
+                    <span className="font-mono text-[11px] text-[#4ab2d4]">Chamado</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeTicket && (
+              <div
+                data-testid="machine-active-ticket"
+                className="rounded-lg bg-[#152030] border border-[#4ab2d4]/35 p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#0f1722] text-[#4ab2d4]">
+                        {activeTicket.id}
+                      </span>
+                      <span className="text-xs font-bold text-[#f3f6fa] truncate">
+                        {getMaintenanceStageLabel(activeTicket.stage)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#9aa8bb] mt-0.5">
+                      {activeTicket.visibleAction}
+                    </div>
                   </div>
-                  <span className="text-xs font-semibold text-[#f3f6fa] mt-1">
-                    Ajuste rápido
+                  <span
+                    className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                      activeTicket.priority === 'emergency'
+                        ? 'bg-[#ef4444]/20 text-[#fca5a5]'
+                        : activeTicket.priority === 'corrective'
+                          ? 'bg-[#eba030]/20 text-[#fde68a]'
+                          : 'bg-[#4ab2d4]/20 text-[#bde8f5]'
+                    }`}
+                  >
+                    {activeTicket.priority === 'emergency'
+                      ? 'Emergência'
+                      : activeTicket.priority === 'corrective'
+                        ? 'Corretiva'
+                        : 'Preventiva'}
                   </span>
-                </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#aebed0]">
+                  <span>
+                    Origem: {getCallSourceLabel(activeTicket.source)} ({activeTicket.callerName})
+                  </span>
+                  {activeMechanic ? (
+                    <button
+                      type="button"
+                      onClick={() => onInspectEmployee(activeMechanic.id)}
+                      className="text-[#4ab2d4] underline cursor-pointer"
+                    >
+                      Mecânico: {activeMechanic.name}
+                    </button>
+                  ) : (
+                    <span className="text-[#eba030]">Aguardando mecânico</span>
+                  )}
+                </div>
+
+                {activeTicket.requiredParts.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 text-[10px]">
+                    {activeTicket.requiredParts.map((req) => {
+                      const def = getSparePartDefinition(req.partId);
+                      const stockQty = snapshot.management.spareParts[req.partId] ?? 0;
+                      const lacks = stockQty < req.qty;
+                      return (
+                        <span
+                          key={req.partId}
+                          className={`px-1.5 py-0.5 rounded border font-mono ${
+                            lacks
+                              ? 'bg-[#381d1d] border-[#ef4444]/40 text-[#fca5a5]'
+                              : 'bg-[#121d2b] border-[#94a3b8]/20 text-[#cbd5e1]'
+                          }`}
+                        >
+                          {def.shortName} ×{req.qty} (estq: {stockQty})
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {activeTicket.stage === 'awaiting_parts' && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {activeTicket.requiredParts
+                      .filter((r) => (snapshot.management.spareParts[r.partId] ?? 0) < r.qty)
+                      .map((r) => {
+                        const def = getSparePartDefinition(r.partId);
+                        return (
+                          <button
+                            key={r.partId}
+                            type="button"
+                            disabled={snapshot.management.cash < def.unitCost}
+                            onClick={() => onBuySparePart(r.partId)}
+                            className="min-h-[40px] px-2.5 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer"
+                          >
+                            Comprar {def.shortName} ({money(def.unitCost)})
+                          </button>
+                        );
+                      })}
+                    {activeTicket.workaroundAvailable && (
+                      <button
+                        type="button"
+                        data-testid="machine-workaround-btn"
+                        onClick={() => onApproveWorkaround(activeTicket.id)}
+                        className="min-h-[40px] px-2.5 rounded-lg bg-[#233247] hover:bg-[#2d405b] text-[#fde68a] text-xs font-semibold cursor-pointer"
+                      >
+                        Medida provisória
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {activeTicket.stage === 'awaiting_qualification' && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {activeTicket.requiredToolId &&
+                      !snapshot.management.ownedSpecialTools.includes(activeTicket.requiredToolId) && (() => {
+                        const tool = getSpecialToolDefinition(activeTicket.requiredToolId);
+                        return (
+                          <button
+                            type="button"
+                            disabled={snapshot.management.cash < tool.cost}
+                            onClick={() => onBuySpecialTool(tool.id)}
+                            className="min-h-[40px] px-2.5 rounded-lg bg-[#4ab2d4] hover:bg-[#66c2e0] disabled:opacity-35 text-[#0c151c] text-xs font-bold cursor-pointer"
+                          >
+                            Comprar {tool.name} ({money(tool.cost)})
+                          </button>
+                        );
+                      })()}
+                    <button
+                      type="button"
+                      data-testid="machine-outsource-btn"
+                      onClick={() => onOutsourceTicket(activeTicket.id)}
+                      className="min-h-[40px] px-2.5 rounded-lg bg-[#3b2f1d] hover:bg-[#4e3e26] border border-[#eba030]/40 text-[#fde68a] text-xs font-bold cursor-pointer"
+                    >
+                      Acionar terceirizada
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {activeMechanic && (
+                    <button
+                      type="button"
+                      data-testid="machine-verify-mechanic-btn"
+                      onClick={() => {
+                        const res = onVerifyMechanicService(activeMechanic.id);
+                        setVerifyFeedback(res.message);
+                      }}
+                      className="min-h-[38px] px-2.5 rounded-lg bg-[#1d2d3d] hover:bg-[#273d52] border border-[#94a3b8]/20 text-xs font-semibold text-[#dbe4ee] cursor-pointer"
+                    >
+                      Conferir execução
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onOpenMaintenancePanel}
+                    className="min-h-[38px] px-2.5 rounded-lg bg-[#121924] hover:bg-[#1a2434] border border-[#94a3b8]/18 text-xs text-[#9aa8bb] cursor-pointer"
+                  >
+                    Central de manutenção
+                  </button>
+                </div>
+
+                {verifyFeedback && (
+                  <p className="rounded bg-[#111722] px-2.5 py-1.5 text-[11px] text-[#fde68a]">
+                    {verifyFeedback}
+                  </p>
+                )}
               </div>
             )}
 
@@ -1151,7 +1427,9 @@ const MachineSheetBody: React.FC<{
                   onClick={() => setHistoryOpen((v) => !v)}
                   className="shrink-0 min-h-[36px] px-2.5 rounded-md bg-[#202c3d] hover:bg-[#2a394e] text-xs font-semibold text-[#cbd5e1] flex items-center gap-1 cursor-pointer"
                 >
-                  <span>Histórico ({machine.maintenanceHistory.length})</span>
+                  <span>
+                    Histórico ({machine.maintenanceHistory.length + machineServiceLogs.length})
+                  </span>
                   {historyOpen ? (
                     <ChevronUpIcon className="w-3.5 h-3.5" />
                   ) : (
@@ -1165,6 +1443,26 @@ const MachineSheetBody: React.FC<{
                   className="space-y-1.5 pt-1 max-h-48 overflow-y-auto industrial-scroll"
                   data-testid="maintenance-history-list"
                 >
+                  {machineServiceLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="rounded-md bg-[#111722] border border-[#4ab2d4]/20 p-2 text-[11px] space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[#4ab2d4]">
+                        <span>
+                          {log.ticketId} · {log.durationMin}m
+                        </span>
+                        <span className="text-[#9aa8bb] truncate">{log.responsibleName}</span>
+                      </div>
+                      <div className="font-semibold text-[#f3f6fa]">{log.diagnosisLabel}</div>
+                      <div className="text-[#9aa8bb]">
+                        Chamado: {log.callerName} ·{' '}
+                        {log.partsUsed.length > 0
+                          ? `Peças: ${log.partsUsed.map((p) => `${p.qty}x ${getSparePartDefinition(p.partId).shortName}`).join(', ')}`
+                          : 'Sem troca de peça'}
+                      </div>
+                    </div>
+                  ))}
                   {historyNewestFirst.map((entry, idx) => (
                     <div
                       key={`${entry.timestampLabel}-${idx}`}
@@ -1342,13 +1640,23 @@ const AuxMachineSheetBody: React.FC<{
   auxMachineId: string;
   snapshot: SimulationSnapshot;
   onMaintainAuxMachine: (auxId: string) => void;
+  onBuySparePart: (partId: SparePartId) => void;
+  onBuySpecialTool: (toolId: SpecialToolId) => void;
+  onApproveWorkaround: (ticketId: string) => void;
+  onOutsourceTicket: (ticketId: string) => void;
   onOpenEquipment: () => void;
+  onOpenMaintenancePanel: () => void;
   onClose: () => void;
 }> = ({
   auxMachineId,
   snapshot,
   onMaintainAuxMachine,
+  onBuySparePart,
+  onBuySpecialTool,
+  onApproveWorkaround,
+  onOutsourceTicket,
   onOpenEquipment,
+  onOpenMaintenancePanel,
   onClose,
 }) => {
   const aux = snapshot.management.installedAuxMachines.find(
@@ -1356,17 +1664,25 @@ const AuxMachineSheetBody: React.FC<{
   );
   if (!aux) return null;
   const def = getAuxMachineDefinition(aux.type);
+  const activeTicket = snapshot.management.maintenanceTickets.find(
+    (t) =>
+      t.auxMachineId === aux.id &&
+      t.stage !== 'released' &&
+      t.stage !== 'aborted_false_alarm'
+  );
   const isInstalling = aux.installRemainingMin > 0;
-  const isMaintaining = aux.downtimeRemainingMin > 0;
+  const isMaintaining = aux.downtimeRemainingMin > 0 || Boolean(activeTicket?.isMachineStopped);
   const statusText = isInstalling
     ? `Instalando · ${Math.max(1, Math.ceil(aux.installRemainingMin))}m`
-    : isMaintaining
-      ? `Manutenção · ${Math.max(1, Math.ceil(aux.downtimeRemainingMin))}m`
-      : aux.status === 'NO_MATERIAL'
-        ? 'Sem matéria-prima'
-        : aux.status === 'BLOCKED'
-          ? 'Sem operação na ala'
-          : `Em operação · ${def.cycleDurationMin.toFixed(1)}m/un.`;
+    : activeTicket
+      ? `${getMaintenanceStageLabel(activeTicket.stage)}`
+      : isMaintaining
+        ? `Manutenção · ${Math.max(1, Math.ceil(aux.downtimeRemainingMin))}m`
+        : aux.status === 'NO_MATERIAL'
+          ? 'Sem matéria-prima'
+          : aux.status === 'BLOCKED'
+            ? 'Sem operação na ala'
+            : `Em operação · ${def.cycleDurationMin.toFixed(1)}m/un.`;
   const statusColor = isInstalling || isMaintaining
     ? 'text-[#eba030]'
     : aux.status === 'RUNNING'
@@ -1375,6 +1691,7 @@ const AuxMachineSheetBody: React.FC<{
   const canMaintain =
     !isInstalling &&
     !isMaintaining &&
+    !activeTicket &&
     snapshot.management.cash >= def.maintenanceCost;
 
   const locationLabel = `Ala ${aux.wingIndex + 1} · ${formatGridCoord(aux.gridX, aux.gridY)} · ${aux.footprintW}×${aux.footprintH}`;
@@ -1409,6 +1726,67 @@ const AuxMachineSheetBody: React.FC<{
           />
         </div>
 
+        {activeTicket && (
+          <div className="rounded-lg bg-[#152030] border border-[#4ab2d4]/35 p-2.5 space-y-2">
+            <div className="text-xs font-bold text-[#f3f6fa]">
+              {activeTicket.id} · {getMaintenanceStageLabel(activeTicket.stage)}
+            </div>
+            <div className="text-[11px] text-[#9aa8bb]">{activeTicket.visibleAction}</div>
+            {activeTicket.stage === 'awaiting_parts' && (
+              <div className="flex flex-wrap gap-1.5">
+                {activeTicket.requiredParts
+                  .filter((r) => (snapshot.management.spareParts[r.partId] ?? 0) < r.qty)
+                  .map((r) => {
+                    const p = getSparePartDefinition(r.partId);
+                    return (
+                      <button
+                        key={r.partId}
+                        type="button"
+                        onClick={() => onBuySparePart(r.partId)}
+                        className="min-h-[40px] px-2.5 rounded-lg bg-[#eba030] text-[#111722] text-xs font-bold cursor-pointer"
+                      >
+                        Comprar {p.shortName} ({money(p.unitCost)})
+                      </button>
+                    );
+                  })}
+                {activeTicket.workaroundAvailable && (
+                  <button
+                    type="button"
+                    onClick={() => onApproveWorkaround(activeTicket.id)}
+                    className="min-h-[40px] px-2.5 rounded-lg bg-[#233247] text-[#fde68a] text-xs font-semibold cursor-pointer"
+                  >
+                    Medida provisória
+                  </button>
+                )}
+              </div>
+            )}
+            {activeTicket.stage === 'awaiting_qualification' && (
+              <div className="flex flex-wrap gap-1.5">
+                {activeTicket.requiredToolId &&
+                  !snapshot.management.ownedSpecialTools.includes(activeTicket.requiredToolId) && (() => {
+                    const tool = getSpecialToolDefinition(activeTicket.requiredToolId);
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => onBuySpecialTool(tool.id)}
+                        className="min-h-[40px] px-2.5 rounded-lg bg-[#4ab2d4] text-[#0c151c] text-xs font-bold cursor-pointer"
+                      >
+                        Comprar {tool.name} ({money(tool.cost)})
+                      </button>
+                    );
+                  })()}
+                <button
+                  type="button"
+                  onClick={() => onOutsourceTicket(activeTicket.id)}
+                  className="min-h-[40px] px-2.5 rounded-lg bg-[#3b2f1d] text-[#fde68a] text-xs font-bold cursor-pointer"
+                >
+                  Acionar terceirizada
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex gap-2">
           <button
             type="button"
@@ -1423,10 +1801,10 @@ const AuxMachineSheetBody: React.FC<{
           </button>
           <button
             type="button"
-            onClick={onOpenEquipment}
+            onClick={activeTicket ? onOpenMaintenancePanel : onOpenEquipment}
             className="min-h-[48px] px-3.5 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold cursor-pointer"
           >
-            Catálogo
+            {activeTicket ? 'Central' : 'Catálogo'}
           </button>
         </div>
       </div>
@@ -1456,8 +1834,16 @@ const EmployeeSheetBody: React.FC<{
   onDismissEmployee: (employeeId: string, cause: 'without_cause' | 'just_cause') => void;
   onStartTraining: (employeeId: string, courseId: TrainingCourseId) => void;
   onTalkToEmployee: (employeeId: string) => void;
+  onAssignTicket: (ticketId: string, mechanicId: string | null) => void;
+  onReprioritizeTicket: (ticketId: string, priority: MaintenancePriority) => void;
+  onVerifyMechanicService: (mechanicOrTicketId: string) => {
+    verified: boolean;
+    caughtFaking: boolean;
+    message: string;
+  };
   onInspectMachine: (machineId: MachineId) => void;
   onOpenHR: () => void;
+  onOpenMaintenancePanel: () => void;
   onClose: () => void;
 }> = ({
   employeeId,
@@ -1474,12 +1860,17 @@ const EmployeeSheetBody: React.FC<{
   onDismissEmployee,
   onStartTraining,
   onTalkToEmployee,
+  onAssignTicket,
+  onReprioritizeTicket,
+  onVerifyMechanicService,
   onInspectMachine,
   onOpenHR,
+  onOpenMaintenancePanel,
   onClose,
 }) => {
   const [selectedCourse, setSelectedCourse] = useState<TrainingCourseId>('machine_operation');
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
 
   const emp = snapshot.management.employees.find((e) => e.id === employeeId);
   if (!emp) return null;
@@ -1503,6 +1894,28 @@ const EmployeeSheetBody: React.FC<{
   );
   const recentWarnings = (emp.warnings ?? []).filter((t) => absNow - t <= 10080).length;
   const severance = estimateSeverance(emp);
+
+  const mechanicTicket =
+    emp.role === 'mechanic' && emp.activeTicketId
+      ? snapshot.management.maintenanceTickets.find((t) => t.id === emp.activeTicketId)
+      : undefined;
+  const openMaintenanceQueue =
+    emp.role === 'mechanic'
+      ? sortTicketsByPriority(
+          snapshot.management.maintenanceTickets.filter(
+            (t) =>
+              t.stage !== 'released' &&
+              t.stage !== 'aborted_false_alarm' &&
+              t.id !== mechanicTicket?.id
+          )
+        )
+      : [];
+  const mechanicServiceLogs =
+    emp.role === 'mechanic'
+      ? [...snapshot.management.maintenanceLogs]
+          .filter((l) => l.responsibleEmployeeId === emp.id)
+          .reverse()
+      : [];
 
   const dialogue =
     emp.lastDialogue ||
@@ -1643,6 +2056,182 @@ const EmployeeSheetBody: React.FC<{
               >
                 Conceder reajuste
               </button>
+            )}
+          </div>
+        )}
+
+        {/* 2B. OPERAÇÃO DEDICADA DO MECÂNICO (CHAMADO ATIVO, FILA, FERRAMENTAS E HISTÓRICO) */}
+        {emp.role === 'mechanic' && (
+          <div
+            data-testid="mechanic-operations-panel"
+            className="rounded-lg bg-[#152030] border border-[#4ab2d4]/30 p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#f3f6fa] flex items-center gap-1.5">
+                <WrenchIcon className="w-4 h-4 text-[#eba030]" />
+                Atuação Técnica
+              </span>
+              <span className="font-mono text-[11px] text-[#4ab2d4]">
+                {emp.maintenanceTasksCompleted ?? 0} serviço(s) concluído(s)
+              </span>
+            </div>
+
+            <div className="rounded-md bg-[#101722] px-2.5 py-2 text-xs space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-[#8d9cb0]">
+                Atividade observada
+              </div>
+              <div className="font-semibold text-[#eef3f8]">
+                {emp.mechanicActionLabel ?? 'Na oficina / bancada de peças'}
+              </div>
+            </div>
+
+            {mechanicTicket ? (
+              <div
+                data-testid="mechanic-active-ticket"
+                className="rounded-md bg-[#111926] border border-[#eba030]/35 p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[#f3f6fa]">
+                    {mechanicTicket.id} · {mechanicTicket.targetCode} ({mechanicTicket.targetName})
+                  </div>
+                  <select
+                    value={mechanicTicket.priority}
+                    onChange={(e) =>
+                      onReprioritizeTicket(
+                        mechanicTicket.id,
+                        e.target.value as MaintenancePriority
+                      )
+                    }
+                    className="min-h-[32px] rounded bg-[#0c131d] border border-[#94a3b8]/25 px-2 text-[11px] text-[#fde68a]"
+                  >
+                    <option value="emergency">Emergência</option>
+                    <option value="corrective">Corretiva</option>
+                    <option value="preventive">Preventiva</option>
+                  </select>
+                </div>
+                <div className="text-[11px] text-[#4ab2d4]">
+                  {getMaintenanceStageLabel(mechanicTicket.stage)} · {mechanicTicket.visibleAction}
+                </div>
+                <div className="text-[11px] text-[#9aa8bb]">
+                  Origem: {getCallSourceLabel(mechanicTicket.source)} ({mechanicTicket.callerName})
+                  {(() => {
+                    const cKey =
+                      mechanicTicket.callerEmployeeId ??
+                      `${mechanicTicket.source}:${mechanicTicket.callerName}`;
+                    const cred = formatCallerCredibilityNote(
+                      snapshot.management.callerCredibility[cKey]
+                    );
+                    return cred ? ` · ${cred}` : '';
+                  })()}
+                </div>
+                {mechanicTicket.partsConsumed.length > 0 && (
+                  <div className="text-[10px] font-mono text-[#70d4a6]">
+                    Peças aplicadas:{' '}
+                    {mechanicTicket.partsConsumed
+                      .map((p) => `${p.qty}x ${getSparePartDefinition(p.partId).shortName}`)
+                      .join(', ')}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="text-[11px] text-[#8d9cb0]">
+                Sem chamado atribuído no momento. Fazendo rondas e apoiando a oficina.
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                data-testid="verify-mechanic-service-btn"
+                onClick={() => {
+                  const res = onVerifyMechanicService(emp.id);
+                  setVerifyMsg(res.message);
+                }}
+                className="min-h-[42px] px-3 rounded-lg bg-[#233548] hover:bg-[#2c435b] border border-[#4ab2d4]/30 text-xs font-bold text-[#e6edf5] cursor-pointer"
+              >
+                Verificar serviço (Supervisor)
+              </button>
+              <button
+                type="button"
+                onClick={onOpenMaintenancePanel}
+                className="min-h-[42px] px-3 rounded-lg bg-[#161f2d] hover:bg-[#1e2a3d] border border-[#94a3b8]/20 text-xs font-semibold text-[#cbd5e1] cursor-pointer"
+              >
+                Almoxarifado & Fila
+              </button>
+            </div>
+
+            {verifyMsg && (
+              <div
+                data-testid="verify-mechanic-feedback"
+                className="rounded-md bg-[#1d1912] border border-[#eba030]/40 px-2.5 py-1.5 text-[11px] text-[#fde68a]"
+              >
+                {verifyMsg}
+              </div>
+            )}
+
+            {openMaintenanceQueue.length > 0 && (
+              <div className="space-y-1.5 pt-1 border-t border-[#94a3b8]/12">
+                <div className="text-[11px] font-semibold text-[#9aa8bb]">
+                  Fila aberta ({openMaintenanceQueue.length})
+                </div>
+                {openMaintenanceQueue.slice(0, 4).map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded bg-[#101722] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono text-[#4ab2d4]">{t.id}</span> ·{' '}
+                      <span className="font-semibold text-[#e6edf5]">{t.targetCode}</span>{' '}
+                      <span className="text-[#9aa8bb]">
+                        ({t.priority === 'emergency' ? 'Emerg.' : t.priority === 'corrective' ? 'Corret.' : 'Prev.'})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onAssignTicket(t.id, emp.id)}
+                      className="shrink-0 min-h-[34px] px-2.5 rounded bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] font-bold cursor-pointer"
+                    >
+                      Atender
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {mechanicServiceLogs.length > 0 && (
+              <div className="space-y-1 pt-1 border-t border-[#94a3b8]/12">
+                <div className="text-[11px] font-semibold text-[#9aa8bb]">
+                  Serviços recentes ({mechanicServiceLogs.length})
+                </div>
+                <div className="max-h-36 overflow-y-auto industrial-scroll space-y-1">
+                  {mechanicServiceLogs.slice(0, 6).map((log) => (
+                    <div
+                      key={log.id}
+                      className="rounded bg-[#0f1621] px-2.5 py-1.5 text-[10px] space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between text-[#4ab2d4] font-mono">
+                        <span>
+                          {log.ticketId} · {log.targetCode}
+                        </span>
+                        <span>{log.durationMin}m</span>
+                      </div>
+                      <div className="text-[#e6edf5] font-semibold">{log.diagnosisLabel}</div>
+                      <div className="text-[#9aa8bb]">
+                        {log.outcome === 'false_alarm'
+                          ? 'Alarme falso confirmado'
+                          : log.outcome === 'fake_completed'
+                            ? 'Liberado sem consumo de peça'
+                            : log.outcome === 'workaround'
+                              ? 'Medida provisória aplicada'
+                              : log.outcome === 'wrong_diagnosis'
+                                ? 'Falha persistiu após entrega'
+                                : 'Reparo concluído'}
+                        {log.reworkTriggered ? ' · Retrabalho aberto' : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         )}

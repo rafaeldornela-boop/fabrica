@@ -532,6 +532,151 @@ export interface LogisticsTripState {
 }
 
 
+export type SparePartId =
+  | 'belt'
+  | 'bearing'
+  | 'sensor'
+  | 'fuse'
+  | 'gear'
+  | 'hose'
+  | 'lubricant'
+  | 'servo_kit'
+  | 'cnc_pneumatic_kit'
+  | 'seal_pro_kit';
+
+export type SpecialToolId =
+  | 'torque_wrench'
+  | 'vibration_analyzer'
+  | 'cnc_diagnostic_scanner'
+  | 'thermal_camera';
+
+export type MaintenanceCallSource =
+  | 'operator'
+  | 'supervisor'
+  | 'preventive'
+  | 'mechanic_round'
+  | 'player';
+
+export type MaintenancePriority = 'emergency' | 'corrective' | 'preventive';
+
+export type MaintenanceStage =
+  | 'queued'
+  | 'dispatching'
+  | 'inspecting'
+  | 'fetching_parts'
+  | 'awaiting_parts'
+  | 'awaiting_qualification'
+  | 'repairing'
+  | 'testing'
+  | 'released'
+  | 'aborted_false_alarm'
+  | 'outsourced_pending';
+
+export type MaintenanceFaultCategory =
+  | 'press_misalignment'
+  | 'assembly_air_leak'
+  | 'packaging_bearing'
+  | 'bearing_knock'
+  | 'pressure_surge'
+  | 'sensor_drift'
+  | 'belt_slip'
+  | 'electrical_fuse'
+  | 'preventive_wear'
+  | 'false_alarm';
+
+export type FalseAlarmReason =
+  | 'normal_noise'
+  | 'worker_exaggeration'
+  | 'sensor_glitch'
+  | 'transient_load'
+  | 'worker_excuse';
+
+export interface MaintenanceTicket {
+  id: string;
+  targetKind: 'main' | 'aux';
+  machineId?: MachineId;
+  auxMachineId?: string;
+  targetCode: string;
+  targetName: string;
+  source: MaintenanceCallSource;
+  callerEmployeeId?: string;
+  callerName: string;
+  priority: MaintenancePriority;
+  isMachineStopped: boolean;
+  isFalseAlarm: boolean;
+  falseAlarmReason?: FalseAlarmReason;
+  trueFault: MaintenanceFaultCategory;
+  diagnosedFault?: MaintenanceFaultCategory;
+  wrongDiagnosis: boolean;
+  isRework: boolean;
+  reworkOfTicketId?: string;
+  assignedMechanicId: string | null;
+  stage: MaintenanceStage;
+  visibleAction: string;
+  stageElapsedMin: number;
+  stageDurationMin: number;
+  repairSteps: string[];
+  repairStepIndex: number;
+  requiredParts: Array<{ partId: SparePartId; qty: number }>;
+  partsConsumed: Array<{ partId: SparePartId; qty: number }>;
+  requiredToolId?: SpecialToolId;
+  requiredCertification?: string;
+  workaroundAvailable: boolean;
+  workaroundApproved: boolean;
+  isFakingWork: boolean;
+  fakingMinutesAccum: number;
+  fakeCompleted: boolean;
+  supervisorChecked: boolean;
+  supervisorFlagged: boolean;
+  createdAtMin: number;
+  startedAtMin: number | null;
+  completedAtMin: number | null;
+  outsourcedRemainingMin: number;
+  notes: string[];
+}
+
+export interface CallerCredibilityRecord {
+  callerKey: string;
+  callerName: string;
+  totalCalls: number;
+  confirmedCalls: number;
+  falseAlarms: number;
+  lastCallAtMin: number;
+  lastOutcome: 'confirmed' | 'false_alarm';
+}
+
+export interface MaintenanceServiceLog {
+  id: string;
+  ticketId: string;
+  targetCode: string;
+  targetName: string;
+  machineId?: MachineId;
+  auxMachineId?: string;
+  source: MaintenanceCallSource;
+  callerName: string;
+  responsibleEmployeeId?: string;
+  responsibleName: string;
+  diagnosisLabel: string;
+  diagnosisAccurate: boolean;
+  isFalseAlarm: boolean;
+  falseAlarmReason?: FalseAlarmReason;
+  workaroundUsed: boolean;
+  partsUsed: Array<{ partId: SparePartId; qty: number }>;
+  toolUsed?: SpecialToolId;
+  startedAtMin: number;
+  completedAtMin: number;
+  durationMin: number;
+  outcome:
+    | 'repaired'
+    | 'false_alarm'
+    | 'wrong_diagnosis'
+    | 'workaround'
+    | 'fake_completed'
+    | 'outsourced';
+  reworkTriggered: boolean;
+  supervisorNote?: string;
+}
+
 export type EmployeeBehavior =
   | 'working'
   | 'coffee_break'
@@ -592,6 +737,12 @@ export interface EmployeeState {
   worldY?: number;
   walkCycle?: number;
   facingAngle?: number;
+  mechanicActionLabel?: string | null;
+  mechanicTargetX?: number;
+  mechanicTargetY?: number;
+  activeTicketId?: string | null;
+  lastRoundAtMin?: number;
+  maintenanceTasksCompleted?: number;
 }
 
 export interface AccountingEntry {
@@ -686,6 +837,12 @@ export interface ManagementState {
   techResearchProgress: number;
   completedTechResearch: EquipmentTechId[];
   paintCoatedUnitsToday: number;
+  spareParts: Record<SparePartId, number>;
+  ownedSpecialTools: SpecialToolId[];
+  maintenanceTickets: MaintenanceTicket[];
+  maintenanceLogs: MaintenanceServiceLog[];
+  callerCredibility: Record<string, CallerCredibilityRecord>;
+  nextTicketSeq: number;
 }
 
 export interface SimulationSnapshot {
