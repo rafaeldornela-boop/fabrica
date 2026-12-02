@@ -236,6 +236,27 @@ export default function App() {
     [engine]
   );
 
+  const handleResolveSupervisorAdvisory = useCallback(
+    (advisoryId: string, decision: 'delegate' | 'handle_personally' | 'dismiss') => {
+      industrialAudio.playSelect();
+      engine.resolveSupervisorAdvisory(advisoryId, decision);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleResolveQAInspection = useCallback(
+    (
+      recordId: string,
+      action: 'rework' | 'scrap' | 'resample' | 'call_supervisor' | 'release'
+    ) => {
+      industrialAudio.playSelect();
+      engine.resolveQAInspection(recordId, action);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
   const handleGrantWorkerBreak = useCallback(
     (workerId: WorkerId) => {
       industrialAudio.playSelect();
@@ -849,6 +870,64 @@ export default function App() {
                     </span>
                   </button>
                 )}
+
+                {(() => {
+                  const openSupAdv = (snapshot.management.supervisorAdvisories ?? []).filter(
+                    (a) => a.status === 'open'
+                  );
+                  const latestAdv = openSupAdv[openSupAdv.length - 1];
+                  if (!latestAdv) return null;
+                  return (
+                    <button
+                      type="button"
+                      data-testid="supervisor-advisory-shortcut"
+                      onClick={() =>
+                        handleSelectEntity({
+                          kind: 'employee',
+                          employeeId: latestAdv.supervisorId,
+                        })
+                      }
+                      aria-label={`Abrir aviso do supervisor ${latestAdv.supervisorName}`}
+                      className="min-h-[48px] max-w-[230px] px-3 rounded-xl bg-[#132030]/95 border border-[#4ab2d4]/60 text-[#dbeafe] flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                    >
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#4ab2d4] text-[#0c151c] font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {openSupAdv.length}
+                      </span>
+                      <span className="text-xs font-semibold truncate">
+                        {latestAdv.supervisorName}
+                      </span>
+                    </button>
+                  );
+                })()}
+
+                {(() => {
+                  const openQA = (snapshot.management.qaInspections ?? []).filter(
+                    (rec) => rec.status === 'open' || rec.status === 'awaiting_supervisor'
+                  );
+                  const latestQA = openQA[openQA.length - 1];
+                  if (!latestQA) return null;
+                  return (
+                    <button
+                      type="button"
+                      data-testid="qa-alert-shortcut"
+                      onClick={() =>
+                        handleSelectEntity({
+                          kind: 'employee',
+                          employeeId: latestQA.inspectorId,
+                        })
+                      }
+                      aria-label={`Abrir ocorrência de qualidade registrada por ${latestQA.inspectorName}`}
+                      className="min-h-[48px] max-w-[230px] px-3 rounded-xl bg-[#112328]/95 border border-[#34d399]/60 text-[#d1fae5] flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                    >
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#34d399] text-[#0c151c] font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {openQA.length}
+                      </span>
+                      <span className="text-xs font-semibold truncate">
+                        QA · {latestQA.areaLabel}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
 
               <button
@@ -916,6 +995,8 @@ export default function App() {
               onApproveWorkaround={handleApproveWorkaround}
               onOutsourceTicket={handleOutsourceTicket}
               onVerifyMechanicService={handleVerifyMechanicService}
+              onResolveSupervisorAdvisory={handleResolveSupervisorAdvisory}
+              onResolveQAInspection={handleResolveQAInspection}
               onSelectEntity={handleSelectEntity}
               onOpenManagement={handleOpenManagement}
               onClose={() => setSelectedEntity(null)}

@@ -247,14 +247,23 @@ export function renderFactoryDiorama(
     },
   });
 
-  // Empilhadeira animada circulando no corredor logístico da fábrica
+  // Empilhadeira real conduzida por tarefas físicas de logística
   const forkliftPos = computeForkliftPose(uiState.realTimeSec, expansionLevel, engine);
   drawables.push({
     depth:
       forkliftPos.x >= 11.6
         ? 85 + forkliftPos.x * 0.1
         : forkliftPos.x + forkliftPos.y + 0.15,
-    draw: () => drawAnimatedForklift(ctx, cam, forkliftPos, engine),
+    draw: () => {
+      const fkBounds = drawAnimatedForklift(ctx, cam, forkliftPos, engine);
+      if (engine.management.forklift.operatorEmployeeId) {
+        pickTargets.push({
+          kind: 'employee',
+          employeeId: engine.management.forklift.operatorEmployeeId,
+          bounds: fkBounds,
+        });
+      }
+    },
   });
 
   // Veículo de entrega animado na via frontal (sempre à frente na rua)
@@ -349,12 +358,14 @@ export function renderFactoryDiorama(
   }
 
   // Equipe administrativa, técnica e operadores extras circulando nos setores reais
+  const forkliftDriverId = engine.management.forklift.operatorEmployeeId;
   const additionalStaff = engine.management.employees.filter(
     (employee) =>
       employee.active &&
       !employee.onDayOff &&
       employee.shift === engine.management.activeShift &&
-      !employee.linkedWorkerId
+      !employee.linkedWorkerId &&
+      employee.id !== forkliftDriverId
   );
   additionalStaff.forEach((employee, staffIndex) => {
     const fallbackPlacement = getStaffPlacement(
@@ -395,7 +406,7 @@ export function renderFactoryDiorama(
         employee.shift === engine.management.activeShift &&
         employee.linkedWorkerId === wid
     );
-    if (!assignedEmployee) return;
+    if (!assignedEmployee || assignedEmployee.id === forkliftDriverId) return;
     const w = engine.workers[wid];
     const displayWorker: WorkerState = {
       ...w,
@@ -409,6 +420,14 @@ export function renderFactoryDiorama(
       depth: w.x + w.y,
       draw: () => {
         const box = drawWorker(ctx, cam, displayWorker, assignedEmployee, absNow, engine, uiState);
+        if (assignedEmployee.carryingMaterial) {
+          const isRaw = assignedEmployee.carryingMaterial === 'raw_material';
+          drawIsoBox(ctx, cam, w.x + 0.14, w.y - 0.05, 0.38, 0.2, 0.18, 0.14, {
+            top: isRaw ? '#a4b2c4' : '#d8a667',
+            right: isRaw ? '#6d7f94' : '#b28247',
+            left: isRaw ? '#4c5b6e' : '#855d2f',
+          });
+        }
         pickTargets.push({
           kind: 'employee',
           employeeId: assignedEmployee.id,
@@ -2028,70 +2047,36 @@ interface ForkliftPose {
   dirY: number;
   forkZ: number;
   carryingBox: boolean;
+  carryingMaterial: 'raw_material' | 'finished_goods' | 'intermediate_parts' | null;
+  hasDriver: boolean;
+  moving: boolean;
 }
 
 function computeForkliftPose(
   realTimeSec: number,
-  expansionLevel: number,
+  _expansionLevel: number,
   engine: SimulationEngine
 ): ForkliftPose {
-  const maxX = Math.max(10.6, getCampusWidth(expansionLevel) - 1.6);
-  const midX = Math.min(maxX - 2, 5.4 + expansionLevel * 3.2);
-  const waypoints = [
-    { x: 1.3, y: 5.46, pause: 1.8, carry: false },
-    { x: midX, y: 5.46, pause: 0.2, carry: true },
-    { x: maxX, y: 5.46, pause: 1.5, carry: true },
-    { x: midX, y: 5.46, pause: 0.2, carry: false },
-  ];
-  const speed = 1.95;
-  let totalTime = 0;
-  const segs: Array<{
-    from: (typeof waypoints)[number];
-    to: (typeof waypoints)[number];
-    moveT: number;
-    pauseT: number;
-  }> = [];
-  for (let i = 0; i < waypoints.length; i++) {
-    const from = waypoints[i];
-    const to = waypoints[(i + 1) % waypoints.length];
-    const dist = Math.hypot(to.x - from.x, to.y - from.y);
-    const moveT = Math.max(0.4, dist / speed);
-    segs.push({ from, to, moveT, pauseT: from.pause });
-    totalTime += from.pause + moveT;
-  }
-
-  let t = (realTimeSec * 0.9) % totalTime;
-  for (const s of segs) {
-    if (t < s.pauseT) {
-      const liftPhase = Math.sin((t / s.pauseT) * Math.PI);
-      return {
-        x: s.from.x,
-        y: s.from.y,
-        dirX: s.to.x >= s.from.x ? 1 : -1,
-        dirY: 0,
-        forkZ: 0.08 + liftPhase * 0.24,
-        carryingBox:
-          s.from.carry &&
-          (engine.management.rawMaterial > 0 || engine.management.finishedGoods > 0),
-      };
-    }
-    t -= s.pauseT;
-    if (t < s.moveT) {
-      const p = t / s.moveT;
-      return {
-        x: s.from.x + (s.to.x - s.from.x) * p,
-        y: s.from.y + (s.to.y - s.from.y) * p,
-        dirX: s.to.x >= s.from.x ? 1 : -1,
-        dirY: 0,
-        forkZ: 0.14,
-        carryingBox:
-          s.to.carry &&
-          (engine.management.rawMaterial > 0 || engine.management.finishedGoods > 0),
-      };
-    }
-    t -= s.moveT;
-  }
-  return { x: 1.3, y: 5.46, dirX: 1, dirY: 0, forkZ: 0.12, carryingBox: false };
+  const fk = engine.management.forklift;
+  const moving =
+    fk.phase === 'to_origin' ||
+    fk.phase === 'to_destination' ||
+    fk.phase === 'returning_park';
+  const loadPulse =
+    fk.phase === 'loading' || fk.phase === 'unloading'
+      ? Math.sin(realTimeSec * 4.2) * 0.04
+      : 0;
+  return {
+    x: fk.x,
+    y: fk.y,
+    dirX: fk.dirX >= 0 ? 1 : -1,
+    dirY: fk.dirY,
+    forkZ: Math.max(0.06, fk.forkZ + loadPulse),
+    carryingBox: fk.carryingMaterial !== null && fk.carryingQuantity > 0,
+    carryingMaterial: fk.carryingMaterial,
+    hasDriver: Boolean(fk.operatorEmployeeId),
+    moving,
+  };
 }
 
 function drawAnimatedForklift(
@@ -2099,8 +2084,8 @@ function drawAnimatedForklift(
   cam: IsoCamera,
   pose: ForkliftPose,
   engine: SimulationEngine
-): void {
-  const { x, y, dirX, forkZ, carryingBox } = pose;
+): { minX: number; minY: number; maxX: number; maxY: number } {
+  const { x, y, dirX, forkZ, carryingBox, carryingMaterial, hasDriver } = pose;
   drawShadowEllipse(ctx, cam, x, y, 0.92, 0.56, 0.28);
 
   drawIsoBox(ctx, cam, x - 0.3, y - 0.22, 0, 0.16, 0.44, 0.14, {
@@ -2124,6 +2109,18 @@ function drawAnimatedForklift(
     right: '#1e293b',
     left: '#0f172a',
   });
+
+  // Operador sentado na cabine quando a empilhadeira está em operação real
+  if (hasDriver) {
+    drawIsoBox(ctx, cam, x - 0.12, y - 0.08, 0.44, 0.2, 0.18, 0.22, {
+      top: '#3b82f6',
+      right: '#2563eb',
+      left: '#1d4ed8',
+    });
+    drawIsoCylinder(ctx, cam, x - 0.02, y + 0.01, 0.66, 0.085, 0.12, '#f1c29b', '#d9a47a');
+    drawIsoCylinder(ctx, cam, x - 0.02, y + 0.01, 0.75, 0.095, 0.05, '#facc15', '#ca8a04');
+  }
+
   const mastX = dirX > 0 ? x + 0.34 : x - 0.42;
   drawIsoBox(ctx, cam, mastX, y - 0.18, 0.08, 0.08, 0.36, 0.72, {
     top: '#64748b',
@@ -2137,13 +2134,36 @@ function drawAnimatedForklift(
     left: '#475569',
   });
   if (carryingBox) {
-    const prod = getProductPalette(engine.management.currentProduct, false);
-    drawIsoBox(ctx, cam, forkX + 0.02, y - 0.14, forkZ + 0.04, 0.28, 0.28, 0.24, {
-      top: prod.boxTop,
-      right: prod.right,
-      left: prod.left,
+    // Palete de madeira sob a carga
+    drawIsoBox(ctx, cam, forkX + 0.01, y - 0.15, forkZ + 0.04, 0.3, 0.3, 0.04, {
+      top: '#a57948',
+      right: '#7f5930',
+      left: '#614222',
     });
+    if (carryingMaterial === 'raw_material') {
+      // Pilha de chapas metálicas acompanhando a empilhadeira
+      for (let layer = 0; layer < 3; layer++) {
+        drawIsoBox(ctx, cam, forkX + 0.03, y - 0.13, forkZ + 0.08 + layer * 0.055, 0.26, 0.26, 0.046, {
+          top: '#a4b2c4',
+          right: '#6d7f94',
+          left: '#4c5b6e',
+        });
+      }
+    } else {
+      // Caixas de produto acabado / lote intermediário
+      const prod = getProductPalette(
+        engine.management.forklift.carryingProductId ?? engine.management.currentProduct,
+        false
+      );
+      drawIsoBox(ctx, cam, forkX + 0.02, y - 0.14, forkZ + 0.08, 0.28, 0.28, 0.24, {
+        top: prod.boxTop,
+        right: prod.right,
+        left: prod.left,
+      });
+    }
   }
+
+  return computeWorldBounds(cam, x - 0.65, y - 0.32, x + 0.72, y + 0.32, 0.95);
 }
 
 function getStaffPlacement(
@@ -2207,7 +2227,6 @@ function getStaffPlacement(
     hr: 'hr_office',
     sales: 'sales_office',
     researcher: 'research_office',
-    quality: 'quality_lab',
     marketer: 'marketing_office',
     engineer: 'rd_lab',
     trainer: 'training_center',
@@ -2416,6 +2435,13 @@ function drawManagementEmployee(
         left: '#64748b',
       });
     }
+  } else if (employee.carryingMaterial) {
+    const isRaw = employee.carryingMaterial === 'raw_material';
+    drawIsoBox(ctx, cam, x + 0.12, y - 0.04, 0.36 + bob, 0.2, 0.18, 0.14, {
+      top: isRaw ? '#a4b2c4' : '#d8a667',
+      right: isRaw ? '#6d7f94' : '#b28247',
+      left: isRaw ? '#4c5b6e' : '#855d2f',
+    });
   } else if (!['mechanic', 'quality', 'researcher', 'engineer', 'operator'].includes(employee.role)) {
     drawIsoBox(ctx, cam, x + 0.08, y + 0.02, 0.44 + bob, 0.11, 0.08, 0.11, {
       top: color.prop,
@@ -2458,7 +2484,39 @@ function drawManagementEmployee(
                   ? '✓'
                   : ''
       : '';
-  const overheadLabel = breakLabel || mechLabel;
+  const supPhase = employee.role === 'supervisor' ? employee.supervisorState?.phase : undefined;
+  const supLabel =
+    !breakLabel && employee.role === 'supervisor' && !uiState.isTitleScreen
+      ? supPhase === 'investigating'
+        ? '🔍'
+        : supPhase === 'conversing'
+          ? '💬'
+          : supPhase === 'moving'
+            ? '📋'
+            : ''
+      : '';
+  const qaPhase = employee.role === 'quality' ? employee.qaState?.phase : undefined;
+  const qaLabel =
+    !breakLabel && employee.role === 'quality' && !uiState.isTitleScreen
+      ? qaPhase === 'collecting_sample'
+        ? '📦'
+        : qaPhase === 'inspecting'
+          ? '🔎'
+          : qaPhase === 'conversing'
+            ? '💬'
+            : qaPhase === 'recording'
+              ? '📝'
+              : qaPhase === 'waiting'
+                ? '⏳'
+                : qaPhase === 'walking' || qaPhase === 'returning'
+                  ? '📋'
+                  : '📋'
+      : '';
+  const logisticsLabel =
+    !breakLabel && !mechLabel && !supLabel && !qaLabel && employee.carryingMaterial && !uiState.isTitleScreen
+      ? '📦'
+      : '';
+  const overheadLabel = breakLabel || mechLabel || supLabel || qaLabel || logisticsLabel;
   if (overheadLabel) {
     const marker = worldToScreen(cam, x, y, 1.08 + bob);
     ctx.save();
@@ -2472,9 +2530,13 @@ function drawManagementEmployee(
             ? '#a855f7'
             : activeTicket?.stage === 'awaiting_parts' || activeTicket?.stage === 'awaiting_qualification'
               ? '#ef4444'
-              : activeTicket
-                ? '#38bdf8'
-                : '#e7b45e';
+              : qaPhase === 'waiting'
+                ? '#eba030'
+                : qaPhase === 'inspecting' || qaPhase === 'collecting_sample' || qaPhase === 'recording'
+                  ? '#34d399'
+                  : activeTicket || supPhase === 'investigating' || qaPhase === 'conversing'
+                    ? '#38bdf8'
+                    : '#e7b45e';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.arc(marker.x, marker.y, Math.max(8, 10 * cam.zoom), 0, Math.PI * 2);
@@ -2483,7 +2545,7 @@ function drawManagementEmployee(
     ctx.fillStyle =
       beh === 'complaining' || isRefusing
         ? '#fca5a5'
-        : isTraining || activeTicket?.stage === 'testing'
+        : isTraining || activeTicket?.stage === 'testing' || qaPhase === 'inspecting' || qaPhase === 'recording'
           ? '#a7f3d0'
           : '#fff0c8';
     ctx.font = `700 ${Math.max(8, Math.round(9 * cam.zoom))}px sans-serif`;
@@ -3291,6 +3353,24 @@ function drawDeliveryVehicle(
     );
   }
 
+  // Estoque recém-chegado na doca de recebimento aguardando empilhadeira
+  const dockRaw = engine.management.logisticsZones?.receivingDockRaw ?? 0;
+  if (dockRaw >= 1) {
+    const dockLayers = Math.max(1, Math.min(4, Math.ceil(dockRaw / 24)));
+    drawIsoBox(ctx, cam, 9.0, 9.1, 0, 0.72, 0.72, 0.1, {
+      top: '#a57948',
+      right: '#7f5930',
+      left: '#614222',
+    });
+    for (let i = 0; i < dockLayers; i++) {
+      drawIsoBox(ctx, cam, 9.06, 9.16, 0.1 + i * 0.075, 0.6, 0.6, 0.06, {
+        top: '#a4b2c4',
+        right: '#6d7f94',
+        left: '#4c5b6e',
+      });
+    }
+  }
+
   // Caminhão se desloca suavemente na pista frontal ao sair/retornar de rota
   let drawTruck = true;
   let vx = 9.55;
@@ -3298,7 +3378,11 @@ function drawDeliveryVehicle(
   let rolling = false;
 
   if (trip.active) {
-    if (trip.phase === 'return' && trip.remainingMin <= 8) {
+    if (trip.phase === 'loading') {
+      // Estacionado na doca recebendo carga física pela empilhadeira/operador
+      drawTruck = true;
+      rolling = false;
+    } else if (trip.phase === 'return' && trip.remainingMin <= 8) {
       // Retornando suavemente pela pista
       const p = Math.max(0, Math.min(1, trip.remainingMin / 8));
       vx = 9.55 - p * 8.5;
@@ -3382,18 +3466,34 @@ function drawDeliveryVehicle(
 
   if (trip.active) {
     const pulse = Math.sin(uiState.realTimeSec * 3.5) * 0.04;
-    drawIsoText(ctx, cam, 10.5, 10.62, 'EM ROTA', '#eba030', 8);
-    if (!uiState.isTitleScreen) {
-      drawCompactCanvasBadge(
-        ctx,
-        cam,
-        10.5,
-        10.52,
-        0.55 + pulse,
-        `${Math.max(1, Math.ceil(trip.remainingMin))}m`,
-        '#eba030',
-        '#111722'
-      );
+    if (trip.phase === 'loading') {
+      drawIsoText(ctx, cam, 10.5, 10.62, 'CARREGANDO', '#38bdf8', 8);
+      if (!uiState.isTitleScreen) {
+        drawCompactCanvasBadge(
+          ctx,
+          cam,
+          10.5,
+          10.52,
+          1.12 + pulse,
+          `${trip.loadedBoxes ?? 0}/${trip.plannedLoadBoxes ?? 0}`,
+          '#38bdf8',
+          '#0c151c'
+        );
+      }
+    } else {
+      drawIsoText(ctx, cam, 10.5, 10.62, 'EM ROTA', '#eba030', 8);
+      if (!uiState.isTitleScreen) {
+        drawCompactCanvasBadge(
+          ctx,
+          cam,
+          10.5,
+          10.52,
+          0.55 + pulse,
+          `${Math.max(1, Math.ceil(trip.remainingMin))}m`,
+          '#eba030',
+          '#111722'
+        );
+      }
     }
   }
 

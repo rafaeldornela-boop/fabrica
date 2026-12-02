@@ -33,6 +33,10 @@ import {
   getSparePartDefinition,
   getSpecialToolDefinition,
 } from './maintenanceSystem';
+import {
+  applyDeliveryQualityImpact,
+  createInitialQAMetrics,
+} from './qualitySystem';
 import { formatShiftTime } from './formatters';
 import {
   getAuxMachineDefinition,
@@ -60,6 +64,13 @@ import {
   resolveEmployeeCapability,
   syncLegacySkillFields,
 } from './employeeEngine';
+import {
+  createInitialForkliftState,
+  createInitialLogisticsZones,
+  releaseEmployeeFromLogistics,
+  syncLogisticsZonesWithTotals,
+} from './logisticsSystem';
+import { computeEmergentClimateDriftPerMin } from './supervisorSystem';
 import {
   canPlaceMachineInHall,
   findFreePlacementInHalls,
@@ -193,6 +204,7 @@ export const TRAINING_COURSES: Array<{ id: TrainingCourseId; name: string; descr
   { id: 'leadership', name: 'Liderança de equipe', description: 'Comunicação operacional, passagem de turno e coordenação de setor.', durationMin: 105, cost: 330, skillGain: 8, knowledgeGain: 12, certification: 'Liderança operacional' },
   { id: 'process_improvement', name: 'Melhoria de processos', description: 'Análise de fluxo, apontamento de paradas e organização de posto.', durationMin: 150, cost: 520, skillGain: 12, knowledgeGain: 18, certification: 'Melhoria contínua' },
   { id: 'painting_finishing', name: 'Pintura e acabamento eletrostático', description: 'Habilitação técnica para cabines eletrostáticas e robôs de pintura.', durationMin: 95, cost: 340, skillGain: 10, knowledgeGain: 14, certification: 'Pintura industrial' },
+  { id: 'forklift_operation', name: 'Operação de empilhadeira', description: 'Capacitação prática em movimentação de paletes, empilhadeira e segurança logística.', durationMin: 80, cost: 290, skillGain: 10, knowledgeGain: 10, certification: 'Operação de empilhadeira' },
 ];
 
 const interviewTopics: Record<InterviewTopic, { label: string; reveal: (candidate: CandidateState) => string }> = {
@@ -458,7 +470,7 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
   if (!definition) return null;
   const departmentByRole: Partial<Record<EmployeeRole, FacilityType>> = {
     manager: 'admin_office', hr: 'hr_office', sales: 'sales_office', researcher: 'research_office',
-    quality: 'quality_lab', marketer: 'marketing_office', engineer: 'rd_lab', trainer: 'training_center',
+    marketer: 'marketing_office', engineer: 'rd_lab', trainer: 'training_center',
   };
   const requiredDepartment = departmentByRole[role];
   if (requiredDepartment && !state.facilities.some((facility) => facility.type === requiredDepartment && facility.constructionRemainingMin <= 0 && facility.repairRemainingMin <= 0 && !facility.issue)) return null;
@@ -602,6 +614,15 @@ export function dismissEmployee(state: ManagementState, employeeId: string, elap
     }
     employee.activeTicketId = null;
     employee.mechanicActionLabel = null;
+  }
+  if (employee.activeLogisticsTaskId) {
+    const logTask = state.logisticsTasks.find((t) => t.id === employee.activeLogisticsTaskId);
+    if (logTask && logTask.status !== 'completed' && logTask.status !== 'cancelled') {
+      logTask.assignedEmployeeId = null;
+      logTask.assignedEmployeeName = undefined;
+      logTask.status = 'queued';
+    }
+    releaseEmployeeFromLogistics(state, employee);
   }
   state.departuresToday += 1;
   if (fgtsFine > 0) postAccounting(state, 'severance', `Multa rescisória de FGTS (40%): ${employee.name}`, -fgtsFine, elapsedMin);
@@ -801,6 +822,18 @@ export function createInitialManagementState(): ManagementState {
     nextTicketSeq: 1,
     safetyIncidents: [],
     situationInterpretations: [],
+    logisticsZones: createInitialLogisticsZones(118),
+    logisticsTasks: [],
+    nextLogisticsTaskSeq: 1,
+    forklift: createInitialForkliftState(),
+    supervisorLogs: [],
+    supervisorAdvisories: [],
+    nextSupervisorLogSeq: 1,
+    qaInspections: [],
+    qaPendingCalls: [],
+    qaEscalations: [],
+    qaMetrics: createInitialQAMetrics(),
+    nextQASeq: 1,
   };
   for (const emp of state.employees) {
     syncLegacySkillFields(emp);
@@ -954,14 +987,41 @@ export function dispatchVehicle(state: ManagementState): boolean {
   if (state.cash < estimate.operatingCost) return false;
   const first = LOGISTICS_STOPS.find((stop) => stop.id === state.route[0]);
   if (!first) return false;
+
+  syncLogisticsZonesWithTotals(state);
+
+  // Calcula quantas caixas acabadas precisam ser carregadas fisicamente para entregas nesta rota
+  let plannedLoadBoxes = 0;
+  for (const stopId of state.route) {
+    const stop = LOGISTICS_STOPS.find((s) => s.id === stopId);
+    if (!stop || stop.role !== 'customer') continue;
+    for (const contract of state.contracts) {
+      if (contract.status !== 'active' || contract.kind !== 'sale' || contract.routeStop !== stopId) continue;
+      const remaining = Math.max(0, contract.units - contract.deliveredUnits);
+      const stock = state.finishedGoodsByProduct[contract.productId] ?? 0;
+      plannedLoadBoxes += Math.min(remaining, stock);
+    }
+  }
+  const availableToLoad = Math.floor(
+    state.logisticsZones.expeditionBoxes +
+      state.logisticsZones.packagingOutputBoxes +
+      state.logisticsZones.warehouseFinishedBoxes
+  );
+  plannedLoadBoxes = Math.min(plannedLoadBoxes, availableToLoad);
+
+  const needsPhysicalLoading = plannedLoadBoxes > 0;
   state.trip = {
     active: true,
     stopIndex: 0,
-    remainingMin: travelMinutesBetween(null, first.id, state),
-    phase: 'travel',
+    remainingMin: needsPhysicalLoading ? 18 : travelMinutesBetween(null, first.id, state),
+    phase: needsPhysicalLoading ? 'loading' : 'travel',
     currentStop: null,
     deliveredAtStops: 0,
     operatingCost: estimate.operatingCost,
+    plannedLoadBoxes,
+    loadedBoxes: 0,
+    loadedByProduct: {},
+    collectedRawMaterial: 0,
   };
   postAccounting(state, 'logistics', 'Custo de despacho e operação do veículo', -estimate.operatingCost);
   state.vehicleAvailable = false;
@@ -991,12 +1051,15 @@ function processLogisticsStop(state: ManagementState, stopId: LogisticsStopId, e
       const capacity = warehouse ? 320 : 210;
       const received = Math.max(0, Math.min(quantity, capacity - state.rawMaterial));
       state.rawMaterial += received;
+      // Deposita fisicamente na doca de recebimento para a empilhadeira levar ao almoxarifado geral
+      state.logisticsZones.receivingDockRaw += received;
+      state.trip.collectedRawMaterial = (state.trip.collectedRawMaterial ?? 0) + received;
       if (received > 0) { state.rawMaterialLowEmitted = false; state.rawMaterialEmptyEmitted = false; }
       contract.deliveredUnits += received;
       moved += received;
       if (contract.deliveredUnits >= contract.units) contract.status = 'completed';
     }
-    emitManagementEvent(emit, elapsedMin, 'logistics', moved > 0 ? `Coleta recebida em ${stop.name}` : `Veículo passou por ${stop.name}`, moved > 0 ? `${moved} unidades de matéria-prima entraram no estoque.` : 'Não havia compra ativa para retirada neste fornecedor.');
+    emitManagementEvent(emit, elapsedMin, 'logistics', moved > 0 ? `Coleta recebida em ${stop.name}` : `Veículo passou por ${stop.name}`, moved > 0 ? `${moved} unidades de matéria-prima coletadas; aguardam transporte físico da doca ao almoxarifado.` : 'Não havia compra ativa para retirada neste fornecedor.');
   } else {
     for (const contract of state.contracts) {
       if (contract.status !== 'active' || contract.kind !== 'sale' || contract.routeStop !== stopId) continue;
@@ -1006,17 +1069,38 @@ function processLogisticsStop(state: ManagementState, stopId: LogisticsStopId, e
       if (shipped <= 0) continue;
       state.finishedGoods -= shipped;
       state.finishedGoodsByProduct[contract.productId] = Math.max(0, productStock - shipped);
+      // Desconta da carga embarcada no caminhão (ou expedição como reserva)
+      const fromTruck = Math.min(state.logisticsZones.truckCargoBoxes, shipped);
+      state.logisticsZones.truckCargoBoxes -= fromTruck;
+      const remAfterTruck = shipped - fromTruck;
+      if (remAfterTruck > 0) {
+        const fromExp = Math.min(state.logisticsZones.expeditionBoxes, remAfterTruck);
+        state.logisticsZones.expeditionBoxes -= fromExp;
+      }
       contract.deliveredUnits += shipped;
       const late = state.totalElapsedMin + elapsedMin > contract.deadlineMin;
       const gross = shipped * contract.unitPrice;
       const penalty = late ? shipped * contract.penaltyPerUnit : 0;
-      const payment = Math.max(0, gross - penalty);
+      const qaImpact = applyDeliveryQualityImpact(state, shipped, contract.unitPrice, contract.partner);
+      const payment = Math.max(0, gross - penalty - qaImpact.claimDeduction);
       if (payment > 0) postAccounting(state, 'revenue', `Recebimento de contrato: ${contract.partner}`, payment, elapsedMin);
+      if (qaImpact.claimDeduction > 0) {
+        postAccounting(state, 'penalty', `Abatimento por defeito de qualidade: ${contract.partner}`, -qaImpact.claimDeduction, elapsedMin);
+        emitManagementEvent(
+          emit,
+          elapsedMin,
+          'logistics',
+          `Reclamação de qualidade em ${contract.partner}`,
+          qaImpact.note ?? `${qaImpact.defectiveDelivered} caixa(s) contestadas por defeito.`
+        );
+      }
       contract.paymentTotal += payment;
       moved += shipped;
       if (contract.deliveredUnits >= contract.units) {
         contract.status = 'completed';
-        state.reputation = Math.min(100, state.reputation + (late ? 1 : 4));
+        if (qaImpact.defectiveDelivered === 0) {
+          state.reputation = Math.min(100, state.reputation + (late ? 1 : 4));
+        }
       }
     }
     emitManagementEvent(emit, elapsedMin, 'logistics', moved > 0 ? `Entrega realizada em ${stop.name}` : `Parada em ${stop.name} sem carga`, moved > 0 ? `${moved} caixas entregues. O pagamento foi creditado, descontadas eventuais penalidades.` : 'Não havia produto acabado disponível ou contrato ativo para este cliente.');
@@ -1027,6 +1111,44 @@ function processLogisticsStop(state: ManagementState, stopId: LogisticsStopId, e
 function advanceTrip(state: ManagementState, dt: number, elapsedMin: number, emit: (event: Omit<TimelineEvent, 'id'>) => void): void {
   const trip = state.trip;
   if (!trip.active) return;
+
+  if (trip.phase === 'loading') {
+    const planned = trip.plannedLoadBoxes ?? 0;
+    const loaded = trip.loadedBoxes ?? 0;
+    const activeTruckTask = state.logisticsTasks.some(
+      (t) =>
+        t.destination === 'truck' &&
+        t.status !== 'completed' &&
+        t.status !== 'cancelled'
+    );
+    const loadableRemaining =
+      state.logisticsZones.expeditionBoxes +
+      state.logisticsZones.packagingOutputBoxes +
+      state.logisticsZones.warehouseFinishedBoxes;
+
+    trip.remainingMin = Math.max(0, trip.remainingMin - dt);
+    const loadingComplete =
+      loaded >= planned ||
+      (loadableRemaining < 1 && !activeTruckTask) ||
+      trip.remainingMin <= 0;
+
+    if (loadingComplete) {
+      const firstId = state.route[0] ?? null;
+      trip.phase = 'travel';
+      trip.remainingMin = travelMinutesBetween(null, firstId, state);
+      emitManagementEvent(
+        emit,
+        elapsedMin,
+        'logistics',
+        'Caminhão carregado e liberado na doca',
+        loaded > 0
+          ? `${loaded} caixas foram embarcada(s) fisicamente antes da saída do veículo.`
+          : 'O veículo iniciou a rota configurada.'
+      );
+    }
+    return;
+  }
+
   let remaining = dt;
   let safety = 0;
   while (remaining > 0.0001 && trip.active && safety++ < 8) {
@@ -1334,11 +1456,6 @@ export function updateManagement(
   const marketersOnDuty = marketerDutyList.length;
   const engineersOnDuty = engineerDutyList.length;
   const trainersOnDuty = trainerDutyList.length;
-  const qualityCapSum = qualityDutyList.reduce(
-    (sum, emp) => sum + resolveEmployeeCapability(emp, { activity: 'quality' }).speedMultiplier,
-    0
-  );
-  state.qualityInspections += qualityCapSum * dt * 0.08;
   const operatorCoverage = Math.min(1, state.operatorsOnDuty / 3);
   state.staffingMultiplier = 0.32 + operatorCoverage * 0.68;
 
@@ -1372,13 +1489,14 @@ export function updateManagement(
     + (has('vending') ? 0.004 : 0)
     + (has('recreation_area') ? 0.014 : 0);
   state.workerFatigue = Math.max(0, Math.min(100, state.workerFatigue + dt * (0.034 - recovery - state.cleanersOnDuty * 0.002)));
+  const emergentClimateDrift = computeEmergentClimateDriftPerMin(state, absoluteTimeMin);
   const moraleChange =
     (has('cafeteria') ? 0.012 : 0) +
     (has('rest_area') ? 0.008 : 0) +
     (has('locker_room') ? 0.003 : 0) +
     (has('vending') ? 0.002 : 0) +
     (has('recreation_area') ? 0.016 : 0) +
-    supervision.moraleDriftPerMin +
+    emergentClimateDrift +
     state.cleanersOnDuty * 0.002 -
     (state.workerFatigue > 60 ? 0.014 : 0.002);
   state.workerMorale = Math.max(15, Math.min(100, state.workerMorale + dt * moraleChange));
@@ -2040,7 +2158,10 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
     offers: state.offers.map((item) => ({ ...item })),
     contracts: state.contracts.map((item) => ({ ...item })),
     route: [...state.route],
-    trip: { ...state.trip },
+    trip: {
+      ...state.trip,
+      loadedByProduct: state.trip.loadedByProduct ? { ...state.trip.loadedByProduct } : undefined,
+    },
     employees: state.employees.map((item) => ({
       ...item,
       competencies: item.competencies ? { ...item.competencies } : createCompetenciesForRole(item.role, 1, item.skill),
@@ -2052,6 +2173,15 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
       condition: { ...item.condition },
       history: [...(item.history ?? [])],
       activeBubble: item.activeBubble ? { ...item.activeBubble } : null,
+      supervisorState: item.supervisorState ? { ...item.supervisorState } : null,
+      qaState: item.qaState
+        ? {
+            ...item.qaState,
+            pendingHypotheses: item.qaState.pendingHypotheses
+              ? item.qaState.pendingHypotheses.map((h) => ({ ...h }))
+              : undefined,
+          }
+        : null,
     })),
     candidates: state.candidates.map((item) => ({
       ...item,
@@ -2095,6 +2225,19 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
       ...interp,
       possibleAlternativeCauses: [...interp.possibleAlternativeCauses],
     })),
+    logisticsZones: { ...state.logisticsZones },
+    logisticsTasks: (state.logisticsTasks ?? []).map((task) => ({ ...task })),
+    forklift: { ...state.forklift },
+    supervisorLogs: (state.supervisorLogs ?? []).map((log) => ({ ...log })),
+    supervisorAdvisories: (state.supervisorAdvisories ?? []).map((adv) => ({ ...adv })),
+    qaInspections: (state.qaInspections ?? []).map((r) => ({
+      ...r,
+      evidenceNotes: r.evidenceNotes ? [...r.evidenceNotes] : [],
+      hypotheses: r.hypotheses.map((h) => ({ ...h })),
+    })),
+    qaPendingCalls: (state.qaPendingCalls ?? []).map((c) => ({ ...c })),
+    qaEscalations: (state.qaEscalations ?? []).map((e) => ({ ...e })),
+    qaMetrics: { ...(state.qaMetrics ?? createInitialQAMetrics()) },
     ledger: state.ledger.map((item) => ({ ...item })),
   };
 }

@@ -45,6 +45,10 @@ import {
   sortTicketsByPriority,
 } from '../engine/maintenanceSystem';
 import {
+  QA_CAUSE_LABELS,
+  QA_OUTCOME_LABELS,
+} from '../engine/qualitySystem';
+import {
   AuxMachineType,
   EmployeeBehavior,
   EmployeeRole,
@@ -147,6 +151,14 @@ interface ContextualSheetProps {
     caughtFaking: boolean;
     message: string;
   };
+  onResolveSupervisorAdvisory: (
+    advisoryId: string,
+    decision: 'delegate' | 'handle_personally' | 'dismiss'
+  ) => void;
+  onResolveQAInspection: (
+    recordId: string,
+    action: 'rework' | 'scrap' | 'resample' | 'call_supervisor' | 'release'
+  ) => void;
   onSelectEntity: (entity: SelectedEntity | null) => void;
   onOpenManagement: (tab: ManagementTabId) => void;
   onClose: () => void;
@@ -263,6 +275,8 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onApproveWorkaround,
   onOutsourceTicket,
   onVerifyMechanicService,
+  onResolveSupervisorAdvisory,
+  onResolveQAInspection,
   onSelectEntity,
   onOpenManagement,
   onClose,
@@ -401,6 +415,8 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           onAssignTicket={onAssignTicket}
           onReprioritizeTicket={onReprioritizeTicket}
           onVerifyMechanicService={onVerifyMechanicService}
+          onResolveSupervisorAdvisory={onResolveSupervisorAdvisory}
+          onResolveQAInspection={onResolveQAInspection}
           onInspectMachine={(mId) => onSelectEntity({ kind: 'machine', machineId: mId })}
           onOpenHR={() => onOpenManagement('people')}
           onOpenMaintenancePanel={() => onOpenManagement('maintenance')}
@@ -1841,6 +1857,14 @@ const EmployeeSheetBody: React.FC<{
     caughtFaking: boolean;
     message: string;
   };
+  onResolveSupervisorAdvisory: (
+    advisoryId: string,
+    decision: 'delegate' | 'handle_personally' | 'dismiss'
+  ) => void;
+  onResolveQAInspection: (
+    recordId: string,
+    action: 'rework' | 'scrap' | 'resample' | 'call_supervisor' | 'release'
+  ) => void;
   onInspectMachine: (machineId: MachineId) => void;
   onOpenHR: () => void;
   onOpenMaintenancePanel: () => void;
@@ -1863,6 +1887,8 @@ const EmployeeSheetBody: React.FC<{
   onAssignTicket,
   onReprioritizeTicket,
   onVerifyMechanicService,
+  onResolveSupervisorAdvisory,
+  onResolveQAInspection,
   onInspectMachine,
   onOpenHR,
   onOpenMaintenancePanel,
@@ -2233,6 +2259,443 @@ const EmployeeSheetBody: React.FC<{
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* 2C. TRANSPORTE LOGÍSTICO ATIVO (EMPILHADEIRA OU CARGA MANUAL) */}
+        {(emp.activeLogisticsTaskId || emp.logisticsActionLabel) && (
+          <div
+            data-testid="employee-logistics-panel"
+            className="rounded-lg bg-[#162230] border border-[#eba030]/30 p-3 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#f3f6fa] flex items-center gap-1.5">
+                <PackageIcon className="w-3.5 h-3.5 text-[#eba030]" />
+                Movimentação interna
+              </span>
+              <span className="text-[11px] font-mono text-[#eba030]">
+                {snapshot.management.forklift.operatorEmployeeId === emp.id
+                  ? 'Empilhadeira'
+                  : 'Transporte manual'}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#dbe4ee]">
+              {emp.logisticsActionLabel ?? 'Em deslocamento de carga pela fábrica.'}
+            </p>
+            {(emp.carryingQuantity ?? 0) > 0 && (
+              <div className="text-[10px] font-mono text-[#4ab2d4]">
+                Carga atual: {emp.carryingQuantity} un.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 2D. ROTINA, AVISOS E HISTÓRICO DO SUPERVISOR (SEM TRAÇOS OCULTOS NEM %) */}
+        {emp.role === 'supervisor' && (
+          <div
+            data-testid="supervisor-operations-panel"
+            className="rounded-lg bg-[#152131] border border-[#4ab2d4]/30 p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#f3f6fa] flex items-center gap-1.5">
+                <ClipboardIcon className="w-3.5 h-3.5 text-[#4ab2d4]" />
+                Supervisão no chão de fábrica
+              </span>
+              <span className="text-[11px] font-mono text-[#4ab2d4]">
+                {emp.supervisorState?.phase === 'investigating'
+                  ? 'Investigando'
+                  : emp.supervisorState?.phase === 'conversing'
+                    ? 'Conversando'
+                    : 'Em ronda'}
+              </span>
+            </div>
+
+            <div className="rounded-md bg-[#101722] border border-[#94a3b8]/16 px-2.5 py-2 space-y-1">
+              <div className="text-[11px] font-semibold text-[#eef3f8]">
+                {emp.supervisorState?.visibleAction ?? 'Patrulhando os setores do turno'}
+              </div>
+              {emp.supervisorState?.targetLabel && (
+                <div className="text-[10px] text-[#9aa8bb]">
+                  Setor acompanhado: <span className="text-[#dbe4ee]">{emp.supervisorState.targetLabel}</span>
+                </div>
+              )}
+            </div>
+
+            {(() => {
+              const openAdvisories = (snapshot.management.supervisorAdvisories ?? []).filter(
+                (adv) => adv.supervisorId === emp.id && adv.status === 'open'
+              );
+              const supLogs = [...(snapshot.management.supervisorLogs ?? [])]
+                .filter((log) => log.supervisorId === emp.id)
+                .reverse();
+              return (
+                <>
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-[#e7b45e]">
+                      Avisos e recomendações ({openAdvisories.length})
+                    </div>
+                    {openAdvisories.length === 0 ? (
+                      <div className="text-[11px] text-[#8d9cb0]">
+                        Nenhum aviso pendente deste supervisor no momento.
+                      </div>
+                    ) : (
+                      openAdvisories.slice(0, 4).map((adv) => (
+                        <div
+                          key={adv.id}
+                          data-testid={`supervisor-advisory-${adv.id}`}
+                          className="rounded-md bg-[#1a2230] border border-[#eba030]/35 p-2.5 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                            <span className="text-[#e7b45e]">{adv.timeLabel}</span>
+                            <span className="text-[#9aa8bb]">
+                              {adv.severity === 'urgent'
+                                ? 'Urgente'
+                                : adv.severity === 'attention'
+                                  ? 'Atenção'
+                                  : 'Registro'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#eef3f8] leading-snug">{adv.message}</p>
+                          <p className="text-[10px] text-[#a7b6c8]">
+                            Recomendação: {adv.recommendedAction}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {adv.canDelegateToSupervisor && (
+                              <button
+                                type="button"
+                                data-testid={`advisory-delegate-${adv.id}`}
+                                onClick={() => onResolveSupervisorAdvisory(adv.id, 'delegate')}
+                                className="min-h-[36px] px-2.5 rounded bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-[11px] font-bold cursor-pointer"
+                              >
+                                Autorizar supervisor
+                              </button>
+                            )}
+                            {adv.canDelegateToSupervisor && (
+                              <button
+                                type="button"
+                                data-testid={`advisory-personal-${adv.id}`}
+                                onClick={() => onResolveSupervisorAdvisory(adv.id, 'handle_personally')}
+                                className="min-h-[36px] px-2.5 rounded bg-[#27364c] hover:bg-[#324663] text-[#e6edf5] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Tratar pessoalmente
+                              </button>
+                            )}
+                            {adv.targetMachineId && (
+                              <button
+                                type="button"
+                                onClick={() => onInspectMachine(adv.targetMachineId!)}
+                                className="min-h-[36px] px-2.5 rounded bg-[#1d2b3e] hover:bg-[#283c56] text-[#7dd3fc] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Ver máquina
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onResolveSupervisorAdvisory(adv.id, 'dismiss')}
+                              className="min-h-[36px] px-2.5 rounded bg-[#121924] border border-[#94a3b8]/22 text-[#9aa8bb] hover:text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Ciente
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="space-y-1 pt-1 border-t border-[#94a3b8]/12">
+                    <div className="text-[11px] font-semibold text-[#9aa8bb]">
+                      Histórico de investigações e ações ({supLogs.length})
+                    </div>
+                    {supLogs.length === 0 ? (
+                      <div className="text-[11px] text-[#8d9cb0]">
+                        Aguardando conclusão da primeira ronda de investigação.
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="supervisor-history-list"
+                        className="max-h-40 overflow-y-auto industrial-scroll space-y-1"
+                      >
+                        {supLogs.slice(0, 12).map((log) => (
+                          <div
+                            key={log.id}
+                            className="rounded bg-[#0f1621] px-2.5 py-1.5 text-[10px] space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between text-[#4ab2d4] font-mono">
+                              <span>{log.targetLabel}</span>
+                              <span>{log.timeLabel}</span>
+                            </div>
+                            <div className="text-[#e6edf5] font-medium">{log.finding}</div>
+                            <div className="text-[#9aa8bb]">{log.actionTaken}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* 2E. ROTINA FÍSICA, INSPEÇÕES, HIPÓTESES E HISTÓRICO DO QA (SEM % NEM VARIÁVEIS OCULTAS) */}
+        {emp.role === 'quality' && (
+          <div
+            data-testid="qa-operations-panel"
+            className="rounded-lg bg-[#122229] border border-[#34d399]/35 p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#f3f6fa] flex items-center gap-1.5">
+                <QualityCheckIcon className="w-3.5 h-3.5 text-[#34d399]" />
+                Qualidade no chão de fábrica
+              </span>
+              <span
+                data-testid="qa-live-phase"
+                className="text-[11px] font-mono text-[#34d399]"
+              >
+                {emp.qaState?.stage === 'follow_up'
+                  ? 'Acompanhando'
+                  : emp.qaState?.phase === 'collecting_sample'
+                    ? 'Coletando amostra'
+                    : emp.qaState?.phase === 'inspecting'
+                      ? 'Inspecionando'
+                      : emp.qaState?.phase === 'conversing'
+                        ? 'Conversando'
+                        : emp.qaState?.phase === 'recording'
+                          ? 'Registrando'
+                          : emp.qaState?.phase === 'waiting'
+                            ? 'Aguardando retorno'
+                            : emp.qaState?.phase === 'returning'
+                              ? 'Retornando'
+                              : 'Andando'}
+              </span>
+            </div>
+
+            <div className="rounded-md bg-[#0e1920] border border-[#94a3b8]/16 px-2.5 py-2 space-y-1">
+              <div className="text-[11px] font-semibold text-[#eef3f8]">
+                {emp.qaState?.visibleAction ?? 'Em ronda de amostragem pelas áreas produtivas'}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#9aa8bb]">
+                {emp.qaState?.targetLabel && (
+                  <span>
+                    Área: <span className="text-[#dbe4ee]">{emp.qaState.targetLabel}</span>
+                  </span>
+                )}
+                {emp.qaState?.sampleLotCode && (
+                  <span className="font-mono text-[#70d4a6]">
+                    {emp.qaState.sampleLotCode}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5 font-mono tabular-nums text-[10px]">
+              <div className="rounded bg-[#0e1721] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Retidos</div>
+                <div className="text-[#70d4a6] font-bold">{snapshot.management.defectsCaught}</div>
+              </div>
+              <div className="rounded bg-[#0e1721] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Quarent.</div>
+                <div className="text-[#eba030] font-bold">
+                  {snapshot.management.qaMetrics?.quarantinedBoxes ?? 0}
+                </div>
+              </div>
+              <div className="rounded bg-[#0e1721] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Retrab.</div>
+                <div className="text-[#7dd3fc] font-bold">
+                  {snapshot.management.qaMetrics?.reworkedBoxes ?? 0}
+                </div>
+              </div>
+              <div className="rounded bg-[#0e1721] px-2 py-1 border border-[#94a3b8]/12">
+                <div className="text-[#8d9cb0]">Reclam.</div>
+                <div className="text-[#f87171] font-bold">
+                  {snapshot.management.qaMetrics?.customerComplaints ?? 0}
+                </div>
+              </div>
+            </div>
+
+            {(() => {
+              const allInspections = [...(snapshot.management.qaInspections ?? [])].reverse();
+              const openFindings = allInspections.filter(
+                (rec) => rec.status === 'open' || rec.status === 'awaiting_supervisor'
+              );
+              const hasSupervisor = snapshot.management.employees.some(
+                (e) =>
+                  e.active &&
+                  e.role === 'supervisor' &&
+                  e.shift === snapshot.management.activeShift &&
+                  !e.onDayOff
+              );
+              return (
+                <>
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-[#e7b45e]">
+                      Ocorrências abertas ({openFindings.length})
+                    </div>
+                    {openFindings.length === 0 ? (
+                      <div className="text-[11px] text-[#8d9cb0]">
+                        Nenhuma ocorrência pendente de decisão no momento.
+                      </div>
+                    ) : (
+                      openFindings.slice(0, 4).map((rec) => (
+                        <div
+                          key={rec.id}
+                          data-testid={`qa-record-${rec.id}`}
+                          className="rounded-md bg-[#16212c] border border-[#eba030]/35 p-2.5 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                            <span className="text-[#70d4a6]">
+                              {rec.lotCode} · {rec.areaLabel}
+                            </span>
+                            <span className="text-[#9aa8bb]">{rec.dateLabel}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-[#eef3f8]">
+                              {QA_OUTCOME_LABELS[rec.outcome]}
+                            </span>
+                            <span className="text-[10px] text-[#9aa8bb]">{rec.productName}</span>
+                          </div>
+                          <p className="text-[11px] text-[#dbe4ee] leading-snug">
+                            {rec.problemSummary}
+                          </p>
+                          {rec.evidenceNotes && rec.evidenceNotes.length > 0 && (
+                            <ul className="space-y-0.5 pl-3 list-disc text-[10px] text-[#c7d4e2]">
+                              {rec.evidenceNotes.map((ev, idx) => (
+                                <li key={`${rec.id}-ev-${idx}`}>{ev}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {rec.involvedEmployeeName && (
+                            <div className="text-[10px] text-[#9aa8bb]">
+                              Envolvido: <span className="text-[#e6edf5]">{rec.involvedEmployeeName}</span>
+                              {rec.operatorStatement ? ` — "${rec.operatorStatement}"` : ''}
+                            </div>
+                          )}
+                          {rec.hypotheses.length > 0 && (
+                            <div className="rounded bg-[#0f1720] px-2 py-1.5 space-y-1">
+                              <div className="text-[10px] font-semibold text-[#7dd3fc]">
+                                Hipóteses de investigação
+                              </div>
+                              {rec.hypotheses.map((hyp, idx) => (
+                                <div key={`${rec.id}-h-${idx}`} className="text-[10px] text-[#b9c6d6]">
+                                  <span className="text-[#e6edf5] font-semibold">
+                                    {QA_CAUSE_LABELS[hyp.kind]}:
+                                  </span>{' '}
+                                  {hyp.evidenceNote}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              data-testid={`qa-action-rework-${rec.id}`}
+                              onClick={() => onResolveQAInspection(rec.id, 'rework')}
+                              className="min-h-[34px] px-2.5 rounded bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-[11px] font-bold cursor-pointer"
+                            >
+                              Retrabalhar
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`qa-action-scrap-${rec.id}`}
+                              onClick={() => onResolveQAInspection(rec.id, 'scrap')}
+                              className="min-h-[34px] px-2.5 rounded bg-[#3b2025] hover:bg-[#4e2930] border border-[#f87171]/35 text-[#fca5a5] text-[11px] font-semibold cursor-pointer"
+                            >
+                              Descartar
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`qa-action-resample-${rec.id}`}
+                              onClick={() => onResolveQAInspection(rec.id, 'resample')}
+                              className="min-h-[34px] px-2.5 rounded bg-[#1d2b3e] hover:bg-[#283c56] text-[#7dd3fc] text-[11px] font-semibold cursor-pointer"
+                            >
+                              Nova amostra
+                            </button>
+                            {hasSupervisor && rec.status !== 'awaiting_supervisor' && (
+                              <button
+                                type="button"
+                                data-testid={`qa-action-supervisor-${rec.id}`}
+                                onClick={() => onResolveQAInspection(rec.id, 'call_supervisor')}
+                                className="min-h-[34px] px-2.5 rounded bg-[#2a3346] hover:bg-[#38445c] text-[#f0c77f] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Chamar supervisor
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              data-testid={`qa-action-release-${rec.id}`}
+                              onClick={() => onResolveQAInspection(rec.id, 'release')}
+                              className="min-h-[34px] px-2.5 rounded bg-[#121924] border border-[#94a3b8]/22 text-[#9aa8bb] hover:text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Liberar lote
+                            </button>
+                            {rec.machineId && (
+                              <button
+                                type="button"
+                                onClick={() => onInspectMachine(rec.machineId!)}
+                                className="min-h-[34px] px-2.5 rounded bg-[#162333] text-[#7dd3fc] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Ver máquina
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="space-y-1 pt-1 border-t border-[#94a3b8]/12">
+                    <div className="text-[11px] font-semibold text-[#9aa8bb]">
+                      Histórico de inspeções ({allInspections.length})
+                    </div>
+                    {allInspections.length === 0 ? (
+                      <div className="text-[11px] text-[#8d9cb0]">
+                        Aguardando conclusão da primeira coleta e inspeção em campo.
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="qa-history-list"
+                        className="max-h-48 overflow-y-auto industrial-scroll space-y-1.5"
+                      >
+                        {allInspections.slice(0, 16).map((rec) => (
+                          <div
+                            key={`hist-${rec.id}`}
+                            className="rounded bg-[#0e1721] px-2.5 py-1.5 text-[10px] space-y-0.5 border border-[#94a3b8]/10"
+                          >
+                            <div className="flex items-center justify-between gap-2 font-mono">
+                              <span className="text-[#70d4a6]">
+                                {rec.lotCode} · {rec.areaLabel}
+                              </span>
+                              <span className="text-[#8d9cb0]">{rec.dateLabel}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[#eef3f8] font-medium">
+                              <span>{QA_OUTCOME_LABELS[rec.outcome]}</span>
+                              <span className="text-[#9aa8bb] font-normal">{rec.productName}</span>
+                            </div>
+                            <div className="text-[#b9c6d6]">{rec.problemSummary}</div>
+                            {rec.evidenceNotes && rec.evidenceNotes.length > 0 && (
+                              <ul className="space-y-0.5 pl-3 list-disc text-[#a9b8ca]">
+                                {rec.evidenceNotes.slice(0, 3).map((ev, idx) => (
+                                  <li key={`hist-${rec.id}-ev-${idx}`}>{ev}</li>
+                                ))}
+                              </ul>
+                            )}
+                            {rec.involvedEmployeeName && (
+                              <div className="text-[#8d9cb0]">
+                                Envolvido: {rec.involvedEmployeeName} · Inspetor: {rec.inspectorName}
+                              </div>
+                            )}
+                            <div className="text-[#9aa8bb]">Ação: {rec.actionTaken}</div>
+                            {rec.followUpOutcome && (
+                              <div className="text-[#7dd3fc]">Retorno: {rec.followUpOutcome}</div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </div>
         )}
 

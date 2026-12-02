@@ -34,7 +34,7 @@ export type MaintenanceFallback = 'stop' | 'manual' | 'backup';
 export interface NightMaintenanceJob { machineId: MachineId; provider: MaintenanceProvider; fallback: MaintenanceFallback; durationMin: number; cost: number; scheduledAtMin: number; }
 
 export type InterviewTopic = 'experience' | 'problem_solving' | 'teamwork' | 'pressure';
-export type TrainingCourseId = 'machine_operation' | 'quality_basics' | 'maintenance_safety' | 'leadership' | 'process_improvement' | 'painting_finishing';
+export type TrainingCourseId = 'machine_operation' | 'quality_basics' | 'maintenance_safety' | 'leadership' | 'process_improvement' | 'painting_finishing' | 'forklift_operation';
 export type ResearchProjectId = 'cycle_optimization' | 'defect_prevention' | 'preventive_maintenance' | 'material_efficiency';
 export type ProductResearchId = 'prod_automotive_module' | 'prod_smart_enclosure';
 export type EquipmentTechId = 'tech_electrostatic_painting' | 'tech_robotic_finishing';
@@ -663,10 +663,342 @@ export interface LogisticsTripState {
   active: boolean;
   stopIndex: number;
   remainingMin: number;
-  phase: 'travel' | 'service' | 'return';
+  phase: 'loading' | 'travel' | 'service' | 'return';
   currentStop: LogisticsStopId | null;
   deliveredAtStops: number;
   operatingCost: number;
+  plannedLoadBoxes?: number;
+  loadedBoxes?: number;
+  loadedByProduct?: Partial<Record<ProductId, number>>;
+  collectedRawMaterial?: number;
+}
+
+export type LogisticsZoneId =
+  | 'receiving_dock'
+  | 'general_warehouse'
+  | 'production_line'
+  | 'intermediate_buffer'
+  | 'production_output'
+  | 'expedition'
+  | 'truck';
+
+export type LogisticsMaterialKind =
+  | 'raw_material'
+  | 'finished_goods'
+  | 'intermediate_parts';
+
+export type LogisticsTaskStatus =
+  | 'queued'
+  | 'moving_to_origin'
+  | 'loading'
+  | 'transporting'
+  | 'unloading'
+  | 'completed'
+  | 'cancelled';
+
+export type LogisticsTaskPriority = 'urgent' | 'high' | 'normal';
+
+export type LogisticsTransportMode = 'forklift' | 'manual';
+
+export interface LogisticsTask {
+  id: string;
+  origin: LogisticsZoneId;
+  destination: LogisticsZoneId;
+  material: LogisticsMaterialKind;
+  productId?: ProductId;
+  quantity: number;
+  loadedQuantity: number;
+  priority: LogisticsTaskPriority;
+  status: LogisticsTaskStatus;
+  mode: LogisticsTransportMode;
+  assignedEmployeeId: string | null;
+  assignedEmployeeName?: string;
+  createdAtMin: number;
+  startedAtMin: number | null;
+  completedAtMin: number | null;
+  stageElapsedMin: number;
+  stageDurationMin: number;
+  prioritizedBySupervisor?: boolean;
+  supervisorNote?: string;
+}
+
+export interface LogisticsZonesState {
+  receivingDockRaw: number;
+  warehouseRaw: number;
+  lineInputRaw: number;
+  intermediateOverflow: number;
+  packagingOutputBoxes: number;
+  expeditionBoxes: number;
+  truckCargoBoxes: number;
+  warehouseFinishedBoxes: number;
+}
+
+export interface ForkliftState {
+  available: boolean;
+  operatorEmployeeId: string | null;
+  operatorName: string | null;
+  activeTaskId: string | null;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  dirX: number;
+  dirY: number;
+  forkZ: number;
+  carryingMaterial: LogisticsMaterialKind | null;
+  carryingQuantity: number;
+  carryingProductId?: ProductId;
+  phase: 'idle' | 'to_origin' | 'loading' | 'to_destination' | 'unloading' | 'returning_park';
+  parkX: number;
+  parkY: number;
+}
+
+export type SupervisorActivityPhase =
+  | 'patrolling'
+  | 'moving'
+  | 'investigating'
+  | 'conversing'
+  | 'resolving'
+  | 'reporting';
+
+export type SupervisorTargetKind =
+  | 'machine'
+  | 'employee'
+  | 'warehouse'
+  | 'expedition'
+  | 'dock'
+  | 'maintenance'
+  | 'corridor'
+  | 'quality_escalation';
+
+export interface SupervisorRoutineState {
+  phase: SupervisorActivityPhase;
+  targetKind: SupervisorTargetKind;
+  targetId: string | null;
+  targetLabel: string;
+  targetX: number;
+  targetY: number;
+  phaseElapsedMin: number;
+  phaseDurationMin: number;
+  patrolIndex: number;
+  visibleAction: string;
+  lastObservationAtMin: number;
+  interactingEmployeeId?: string | null;
+  pendingFinding?: string | null;
+}
+
+export type SupervisorLogKind =
+  | 'investigation'
+  | 'intervention'
+  | 'conversation'
+  | 'reorganization'
+  | 'logistics'
+  | 'advisory';
+
+export interface SupervisorLogEntry {
+  id: string;
+  supervisorId: string;
+  supervisorName: string;
+  timeMin: number;
+  timeLabel: string;
+  kind: SupervisorLogKind;
+  targetLabel: string;
+  finding: string;
+  actionTaken: string;
+  recommendedAction?: string;
+}
+
+export interface SupervisorAdvisory {
+  id: string;
+  supervisorId: string;
+  supervisorName: string;
+  timeMin: number;
+  timeLabel: string;
+  category: 'machine' | 'people' | 'logistics' | 'maintenance' | 'quality';
+  severity: 'info' | 'attention' | 'urgent';
+  message: string;
+  recommendedAction: string;
+  targetEmployeeId?: string;
+  targetMachineId?: MachineId;
+  canDelegateToSupervisor: boolean;
+  status: 'open' | 'delegated' | 'handled_by_player' | 'dismissed';
+  playerOutcomeNote?: string;
+}
+
+export type QAVisualPhase =
+  | 'walking'
+  | 'collecting_sample'
+  | 'inspecting'
+  | 'conversing'
+  | 'recording'
+  | 'waiting'
+  | 'returning';
+
+export type QAInspectionStage =
+  | 'observe'
+  | 'collect_sample'
+  | 'inspect'
+  | 'interpret'
+  | 'decide'
+  | 'record'
+  | 'follow_up';
+
+export type QAAreaId =
+  | 'press'
+  | 'assembly'
+  | 'packaging'
+  | 'expedition'
+  | 'general_warehouse';
+
+export type QAInspectionOutcome =
+  | 'conforming'
+  | 'evident_defect'
+  | 'subtle_defect'
+  | 'quality_variation'
+  | 'recurring_issue'
+  | 'possible_machine_issue'
+  | 'possible_operational_issue';
+
+export type QACauseHypothesisKind =
+  | 'operator'
+  | 'machine'
+  | 'raw_material'
+  | 'process'
+  | 'configuration'
+  | 'maintenance'
+  | 'logistics'
+  | 'training';
+
+export interface QACauseHypothesis {
+  kind: QACauseHypothesisKind;
+  evidenceNote: string;
+}
+
+export type QAActionDecision =
+  | 'released'
+  | 'quarantined_rework'
+  | 'scrapped'
+  | 'requested_resample'
+  | 'called_supervisor'
+  | 'requested_machine_check'
+  | 'coached_operator'
+  | 'paused_for_verification';
+
+export type QAOperatorStatementQuality =
+  | 'accurate'
+  | 'incomplete'
+  | 'exaggerated'
+  | 'mistaken';
+
+export interface QAInspectionRecord {
+  id: string;
+  dateLabel: string;
+  timeMin: number;
+  productId: ProductId;
+  productName: string;
+  lotCode: string;
+  sampleSize: number;
+  area: QAAreaId;
+  areaLabel: string;
+  machineId?: MachineId;
+  inspectorId: string;
+  inspectorName: string;
+  involvedEmployeeId?: string | null;
+  involvedEmployeeName?: string | null;
+  operatorStatement?: string | null;
+  outcome: QAInspectionOutcome;
+  problemSummary: string;
+  evidenceNotes?: string[];
+  hypotheses: QACauseHypothesis[];
+  decision: QAActionDecision;
+  actionTaken: string;
+  followUpOutcome: string | null;
+  followUpForRecordId?: string | null;
+  status: 'open' | 'awaiting_supervisor' | 'resolved' | 'false_alarm_closed';
+  reworkCount: number;
+  scrapCount: number;
+  quarantinedCount: number;
+  /** Internal simulation fields — never expose raw boolean/probabilities as meta labels in UI */
+  trueDefectPresent: boolean;
+  misinterpreted: boolean;
+  escalatedToSupervisorId?: string | null;
+  unnecessaryStopMin?: number;
+}
+
+export interface QAPendingCall {
+  id: string;
+  timeMin: number;
+  area: QAAreaId;
+  machineId?: MachineId;
+  callerEmployeeId: string;
+  callerName: string;
+  message: string;
+  urgent: boolean;
+  handled: boolean;
+  isFollowUp?: boolean;
+  followUpForRecordId?: string | null;
+}
+
+export interface QASupervisorEscalation {
+  id: string;
+  recordId: string;
+  qaEmployeeId: string;
+  qaEmployeeName: string;
+  area: QAAreaId;
+  machineId?: MachineId;
+  createdAtMin: number;
+  status:
+    | 'pending'
+    | 'supervisor_checking'
+    | 'confirmed_action'
+    | 'false_alarm_discovered'
+    | 'dismissed';
+  summary: string;
+  trustedWithoutCheck?: boolean;
+  stoppedMachineId?: MachineId;
+  resolutionNote?: string;
+}
+
+export interface QARoutineState {
+  phase: QAVisualPhase;
+  stage: QAInspectionStage;
+  targetArea: QAAreaId;
+  targetLabel: string;
+  targetX: number;
+  targetY: number;
+  phaseElapsedMin: number;
+  phaseDurationMin: number;
+  patrolIndex: number;
+  visibleAction: string;
+  sampleLotCode?: string | null;
+  sampleSize?: number;
+  sampleProductId?: ProductId;
+  interactingEmployeeId?: string | null;
+  pendingOperatorStatement?: string | null;
+  pendingOperatorStatementQuality?: QAOperatorStatementQuality | null;
+  pendingOutcome?: QAInspectionOutcome | null;
+  pendingTrueDefect?: boolean;
+  pendingMisinterpreted?: boolean;
+  pendingDefectCount?: number;
+  pendingProblemSummary?: string | null;
+  pendingEvidenceNotes?: string[];
+  pendingHypotheses?: QACauseHypothesis[];
+  waitingForEscalationId?: string | null;
+  waitingForFollowUpRecordId?: string | null;
+  activeCallId?: string | null;
+  inspectionsCompletedToday: number;
+}
+
+export interface QualityControlMetrics {
+  quarantinedBoxes: number;
+  reworkedBoxes: number;
+  scrappedByQA: number;
+  escapedDefectiveBoxes: number;
+  customerComplaints: number;
+  customerReturnsBoxes: number;
+  reworkCostTotal: number;
+  unnecessaryStopsCount: number;
+  customerSatisfaction: number;
 }
 
 
@@ -889,6 +1221,15 @@ export interface EmployeeState {
   activeTicketId?: string | null;
   lastRoundAtMin?: number;
   maintenanceTasksCompleted?: number;
+  supervisorState?: SupervisorRoutineState | null;
+  activeLogisticsTaskId?: string | null;
+  logisticsActionLabel?: string | null;
+  carryingMaterial?: LogisticsMaterialKind | null;
+  carryingQuantity?: number;
+  logisticsTargetX?: number;
+  logisticsTargetY?: number;
+  logisticsTransportCompleted?: number;
+  qaState?: QARoutineState | null;
 }
 
 export interface AccountingEntry {
@@ -991,6 +1332,18 @@ export interface ManagementState {
   nextTicketSeq: number;
   safetyIncidents: WorkplaceIncident[];
   situationInterpretations: SituationInterpretation[];
+  logisticsZones: LogisticsZonesState;
+  logisticsTasks: LogisticsTask[];
+  nextLogisticsTaskSeq: number;
+  forklift: ForkliftState;
+  supervisorLogs: SupervisorLogEntry[];
+  supervisorAdvisories: SupervisorAdvisory[];
+  nextSupervisorLogSeq: number;
+  qaInspections: QAInspectionRecord[];
+  qaPendingCalls: QAPendingCall[];
+  qaEscalations: QASupervisorEscalation[];
+  qaMetrics: QualityControlMetrics;
+  nextQASeq: number;
 }
 
 export interface SimulationSnapshot {

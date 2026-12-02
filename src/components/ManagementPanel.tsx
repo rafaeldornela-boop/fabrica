@@ -28,6 +28,7 @@ import {
   TRAINING_COURSES,
 } from '../engine/factoryManagement';
 import { canPromoteEmployee } from '../engine/employeeEngine';
+import { getMaterialLabel, getZoneLabel } from '../engine/logisticsSystem';
 import {
   formatCallerCredibilityNote,
   getCallSourceLabel,
@@ -261,7 +262,6 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
     hr: 'hr_office',
     sales: 'sales_office',
     researcher: 'research_office',
-    quality: 'quality_lab',
     marketer: 'marketing_office',
     engineer: 'rd_lab',
     trainer: 'training_center',
@@ -1092,6 +1092,44 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                       tone="text-[#70d4a6]"
                     />
                   ))}
+                </section>
+
+                {/* Resumo factual de Qualidade e Lotes (sem % nem painel mágico) */}
+                <section
+                  data-testid="management-qa-summary"
+                  className="rounded-lg border border-[#34d399]/25 bg-[#13202a] p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#70d4a6]">
+                      Qualidade e lotes (registros observados)
+                    </h3>
+                    <span className="font-mono text-[10px] text-[#9aa8bb]">
+                      {management.qaInspections?.length ?? 0} inspeção(ões)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
+                    <MiniTag label="Defeitos retidos" value={`${management.defectsCaught}`} />
+                    <MiniTag
+                      label="Quarentena"
+                      value={`${management.qaMetrics?.quarantinedBoxes ?? 0} cx`}
+                    />
+                    <MiniTag
+                      label="Retrabalho"
+                      value={`${management.qaMetrics?.reworkedBoxes ?? 0} cx`}
+                    />
+                    <MiniTag
+                      label="Descarte QA"
+                      value={`${management.qaMetrics?.scrappedByQA ?? 0} cx`}
+                    />
+                    <MiniTag
+                      label="Reclamações"
+                      value={`${management.qaMetrics?.customerComplaints ?? 0}`}
+                    />
+                    <MiniTag
+                      label="Devoluções"
+                      value={`${management.qaMetrics?.customerReturnsBoxes ?? 0} cx`}
+                    />
+                  </div>
                 </section>
 
                 {/* Catálogo de Substituição / Melhoria da Linha Principal */}
@@ -2688,11 +2726,17 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   <TruckIcon className="w-5 h-5 text-[#4ab2d4] shrink-0" />
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-[#eef3f8]">
-                      {management.trip.active ? 'Veículo em rota' : 'Veículo no pátio'}
+                      {management.trip.active
+                        ? management.trip.phase === 'loading'
+                          ? `Carregando na doca (${management.trip.loadedBoxes ?? 0}/${management.trip.plannedLoadBoxes ?? 0} caixas)`
+                          : 'Veículo em rota'
+                        : 'Veículo no pátio'}
                     </div>
                     {management.trip.active && (
                       <div className="text-xs font-mono text-[#e7b45e]">
-                        {Math.max(1, Math.ceil(management.trip.remainingMin))}m restantes
+                        {management.trip.phase === 'loading'
+                          ? 'Aguardando embarque físico'
+                          : `${Math.max(1, Math.ceil(management.trip.remainingMin))}m restantes`}
                       </div>
                     )}
                   </div>
@@ -2701,6 +2745,95 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   <div className="text-[#e6edf5] font-bold">{routeEstimate.durationMin}m</div>
                   <div className="text-[#e7b45e]">{money(routeEstimate.operatingCost)}</div>
                 </div>
+              </section>
+
+              <section
+                data-testid="physical-logistics-overview"
+                className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#eef3f8]">Empilhadeira e estoque físico</span>
+                  <span className="text-[11px] font-mono text-[#4ab2d4]">
+                    {management.forklift?.operatorName
+                      ? `Conduzida por ${management.forklift.operatorName}`
+                      : 'Disponível no corredor'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                  <div className="rounded bg-[#101722] px-2 py-1.5">
+                    <div className="text-[#8d9cb0]">Doca MP</div>
+                    <div className="font-mono font-bold text-[#e6edf5]">
+                      {Math.round(management.logisticsZones?.receivingDockRaw ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#101722] px-2 py-1.5">
+                    <div className="text-[#8d9cb0]">Almoxarifado</div>
+                    <div className="font-mono font-bold text-[#e6edf5]">
+                      {Math.round(management.logisticsZones?.warehouseRaw ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#101722] px-2 py-1.5">
+                    <div className="text-[#8d9cb0]">Linha P-01</div>
+                    <div className="font-mono font-bold text-[#e6edf5]">
+                      {Math.round(management.logisticsZones?.lineInputRaw ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#101722] px-2 py-1.5">
+                    <div className="text-[#8d9cb0]">Saída E-03</div>
+                    <div className="font-mono font-bold text-[#e6edf5]">
+                      {Math.round(management.logisticsZones?.packagingOutputBoxes ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#101722] px-2 py-1.5">
+                    <div className="text-[#8d9cb0]">Expedição</div>
+                    <div className="font-mono font-bold text-[#42ba84]">
+                      {Math.round(management.logisticsZones?.expeditionBoxes ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#101722] px-2 py-1.5">
+                    <div className="text-[#8d9cb0]">Caminhão</div>
+                    <div className="font-mono font-bold text-[#38bdf8]">
+                      {Math.round(management.logisticsZones?.truckCargoBoxes ?? 0)}
+                    </div>
+                  </div>
+                </div>
+                {(() => {
+                  const openTasks = (management.logisticsTasks ?? []).filter(
+                    (t) => t.status !== 'completed' && t.status !== 'cancelled'
+                  );
+                  if (openTasks.length === 0) {
+                    return (
+                      <div className="text-[11px] text-[#8d9cb0]">
+                        Nenhuma movimentação interna na fila no momento.
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-1">
+                      {openTasks.slice(0, 4).map((task) => (
+                        <div
+                          key={task.id}
+                          className="rounded bg-[#101722] px-2.5 py-1.5 text-[10px] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[#e6edf5] font-semibold truncate">
+                              {getZoneLabel(task.origin)} → {getZoneLabel(task.destination)}
+                            </div>
+                            <div className="text-[#9aa8bb] truncate">
+                              {task.quantity} un. de {getMaterialLabel(task.material)} ·{' '}
+                              {task.assignedEmployeeName
+                                ? `${task.assignedEmployeeName} (${task.mode === 'forklift' ? 'empilhadeira' : 'manual'})`
+                                : 'Aguardando operador'}
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-mono text-[#e7b45e]">
+                            {task.priority === 'urgent' ? 'Urgente' : task.priority === 'high' ? 'Alta' : 'Normal'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </section>
 
               <section className="grid grid-cols-1 sm:grid-cols-2 gap-2">

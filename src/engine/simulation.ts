@@ -104,6 +104,24 @@ import {
 } from './equipmentCatalog';
 import { formatGridCoord } from './factoryLayout';
 import {
+  createLogisticsTask,
+  stepPhysicalLogistics,
+  syncLogisticsZonesWithTotals,
+} from './logisticsSystem';
+import {
+  SupervisorStepContext,
+  resolveSupervisorAdvisoryAction,
+  stepSupervisors,
+} from './supervisorSystem';
+import {
+  QA_BENCH_COORDS,
+  QAStepContext,
+  reportQualityAnomalyToQA,
+  resolveQAInspectionByPlayer,
+  scheduleQAFollowUpAfterCorrection,
+  stepQualityInspectors,
+} from './qualitySystem';
+import {
   ActiveInvestigation,
   AuxMachineType,
   BeltItem,
@@ -126,7 +144,11 @@ import {
   MaintenanceServiceLog,
   MaintenanceTicket,
   FacilityType,
+  LogisticsMaterialKind,
   LogisticsStopId,
+  LogisticsTask,
+  LogisticsTaskPriority,
+  LogisticsZoneId,
   ManagementState,
   IncidentState,
   InterventionRecord,
@@ -138,6 +160,7 @@ import {
   MachineState,
   MachineUpgradeId,
   OrderState,
+  QAAreaId,
   ShiftReport,
   SimulationSnapshot,
   SparePartId,
@@ -1037,6 +1060,249 @@ export class SimulationEngine {
     });
     employee.lastDialogue = quote;
     return quote;
+  }
+
+  private pauseMachineForVerification(
+    machineId: MachineId,
+    durationMin: number,
+    note: string
+  ): void {
+    const machine = this.machines[machineId];
+    if (!machine) return;
+    if (machine.status !== 'MAINTENANCE') {
+      machine.status = 'ADJUSTING';
+    }
+    machine.downtimeRemainingMin = Math.max(machine.downtimeRemainingMin, durationMin);
+    machine.maintenanceHistory.push({
+      timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+      note,
+      kind: 'shift_auto',
+    });
+    if (machine.maintenanceHistory.length > 24) {
+      machine.maintenanceHistory = machine.maintenanceHistory.slice(-24);
+    }
+  }
+
+  private notifyQAAfterMaintenanceRelease(
+    machineId: MachineId | undefined,
+    actorName: string,
+    absNow: number
+  ): void {
+    if (!machineId) return;
+    const hasQAOnDuty = this.management.employees.some(
+      (e) =>
+        e.active &&
+        e.role === 'quality' &&
+        e.shift === this.management.activeShift &&
+        !e.onDayOff
+    );
+    if (!hasQAOnDuty) return;
+    scheduleQAFollowUpAfterCorrection(this.management, {
+      area: machineId,
+      machineId,
+      sourceLabel: `Manutenção (${actorName})`,
+      absNow,
+    });
+  }
+
+  private buildSupervisorContext(dt: number, absNow: number): SupervisorStepContext {
+    return {
+      management: this.management,
+      machines: this.machines,
+      incident: this.incident,
+      factoryIssues: this.factoryIssues,
+      dt,
+      elapsedMin: this.clock.elapsedMin,
+      absNow,
+      emit: (ev) => this.emitTimelineEvent(ev),
+      getEmployeeCoords: (emp) => {
+        if (emp.linkedWorkerId && this.workers[emp.linkedWorkerId]) {
+          const w = this.workers[emp.linkedWorkerId];
+          return { x: w.x, y: w.y };
+        }
+        return { x: emp.worldX ?? 5.4, y: emp.worldY ?? 5.5 };
+      },
+      openMaintenanceCall: (params) => {
+        this.createMaintenanceCall({
+          machineId: params.machineId,
+          source: params.source,
+          callerEmployeeId: params.callerEmployeeId,
+          callerName: params.callerName,
+          priority: params.priority,
+          stopMachine: params.stopMachine,
+        });
+      },
+      pauseMachineForVerification: (machineId, durationMin, note) =>
+        this.pauseMachineForVerification(machineId, durationMin, note),
+      guideCommissioningStall: (machineId) => this.guideCommissioning(machineId),
+      reassignEmployeeToMachine: (employeeId, machineId) =>
+        this.assignEmployeeToMachine(employeeId, machineId),
+      recallEmployeeToPost: (employeeId, supervisor, harsh) => {
+        const target = this.management.employees.find((e) => e.id === employeeId && e.active);
+        if (!target) return;
+        target.breakBehavior = 'working';
+        target.colleagueTargetId = null;
+        if (target.linkedWorkerId && this.workers[target.linkedWorkerId]) {
+          this.workers[target.linkedWorkerId].behavior = 'working';
+        }
+        if (harsh) {
+          warnManagementEmployee(
+            this.management,
+            target.id,
+            this.clock.elapsedMin,
+            `Retorno ao posto cobrado por ${supervisor.name}`
+          );
+        }
+        recordEmployeeHistory(
+          this.management,
+          target,
+          harsh
+            ? `Cobrado a retornar ao posto por ${supervisor.name}`
+            : `Orientado a retornar ao posto por ${supervisor.name}`,
+          this.clock.elapsedMin
+        );
+      },
+      syncWorkerFromEmployee: (employee) => {
+        if (employee.linkedWorkerId && this.workers[employee.linkedWorkerId]) {
+          const w = this.workers[employee.linkedWorkerId];
+          w.condition = { ...employee.condition };
+          w.pressuredUntilMin = employee.pressuredUntilMin;
+          w.lastDialogue = employee.lastDialogue;
+          w.activeBubble = employee.activeBubble ? { ...employee.activeBubble } : null;
+          if (employee.breakBehavior === 'complaining' || employee.breakBehavior === 'refusing') {
+            w.behavior = employee.breakBehavior;
+          }
+        }
+      },
+    };
+  }
+
+  private buildQAContext(dt: number, absNow: number): QAStepContext {
+    return {
+      management: this.management,
+      machines: this.machines,
+      incident: this.incident,
+      factoryIssues: this.factoryIssues,
+      dt,
+      elapsedMin: this.clock.elapsedMin,
+      absNow,
+      emit: (ev) => this.emitTimelineEvent(ev),
+      getEmployeeCoords: (emp) => {
+        if (emp.linkedWorkerId && this.workers[emp.linkedWorkerId]) {
+          const w = this.workers[emp.linkedWorkerId];
+          return { x: w.x, y: w.y };
+        }
+        return { x: emp.worldX ?? QA_BENCH_COORDS.x, y: emp.worldY ?? QA_BENCH_COORDS.y };
+      },
+      openMaintenanceCall: (params) => {
+        this.createMaintenanceCall({
+          machineId: params.machineId,
+          source: params.source,
+          callerEmployeeId: params.callerEmployeeId,
+          callerName: params.callerName,
+          priority: params.priority,
+          stopMachine: params.stopMachine,
+        });
+      },
+      pauseMachineForVerification: (machineId, durationMin, note) =>
+        this.pauseMachineForVerification(machineId, durationMin, note),
+      chargeQualityCost: (description, amount) => {
+        if (amount > 0) {
+          postAccounting(
+            this.management,
+            'penalty',
+            description,
+            -Math.abs(amount),
+            this.clock.elapsedMin
+          );
+        }
+      },
+      syncWorkerFromEmployee: (employee) => {
+        if (employee.linkedWorkerId && this.workers[employee.linkedWorkerId]) {
+          const w = this.workers[employee.linkedWorkerId];
+          w.condition = { ...employee.condition };
+          w.pressuredUntilMin = employee.pressuredUntilMin;
+          w.lastDialogue = employee.lastDialogue;
+          w.activeBubble = employee.activeBubble ? { ...employee.activeBubble } : null;
+          if (employee.breakBehavior === 'complaining' || employee.breakBehavior === 'refusing') {
+            w.behavior = employee.breakBehavior;
+          }
+        }
+      },
+    };
+  }
+
+  public resolveSupervisorAdvisory(
+    advisoryId: string,
+    decision: 'delegate' | 'handle_personally' | 'dismiss'
+  ): boolean {
+    const absNow = this.getAbsoluteNowMin();
+    return resolveSupervisorAdvisoryAction(
+      advisoryId,
+      decision,
+      this.buildSupervisorContext(0, absNow)
+    );
+  }
+
+  public resolveQAInspection(
+    recordId: string,
+    action: 'rework' | 'scrap' | 'resample' | 'call_supervisor' | 'release'
+  ): boolean {
+    const absNow = this.getAbsoluteNowMin();
+    return resolveQAInspectionByPlayer(this.management, recordId, action, {
+      elapsedMin: this.clock.elapsedMin,
+      absNow,
+      chargeQualityCost: (description, amount) => {
+        if (amount > 0) {
+          postAccounting(
+            this.management,
+            'penalty',
+            description,
+            -Math.abs(amount),
+            this.clock.elapsedMin
+          );
+        }
+      },
+      emit: (ev) => this.emitTimelineEvent(ev),
+    });
+  }
+
+  public reportQualityAnomaly(
+    area: QAAreaId,
+    callerEmployeeId: string,
+    message: string,
+    urgent = false
+  ): boolean {
+    const caller = this.management.employees.find((e) => e.id === callerEmployeeId && e.active);
+    const machineId: MachineId | undefined =
+      area === 'press' || area === 'assembly' || area === 'packaging' ? area : undefined;
+    const call = reportQualityAnomalyToQA(this.management, {
+      area,
+      machineId,
+      callerEmployeeId,
+      callerName: caller?.name ?? 'Operador da linha',
+      message,
+      urgent,
+      absNow: this.getAbsoluteNowMin(),
+    });
+    return Boolean(call);
+  }
+
+  public createManualLogisticsTask(params: {
+    origin: LogisticsZoneId;
+    destination: LogisticsZoneId;
+    material: LogisticsMaterialKind;
+    quantity: number;
+    priority?: LogisticsTaskPriority;
+  }): LogisticsTask {
+    return createLogisticsTask(this.management, {
+      origin: params.origin,
+      destination: params.destination,
+      material: params.material,
+      quantity: params.quantity,
+      priority: params.priority ?? 'high',
+      absNow: this.getAbsoluteNowMin(),
+    });
   }
 
   public changeProductionProduct(productId: ProductId): boolean {
@@ -1983,6 +2249,7 @@ export class SimulationEngine {
             title: `${ticket.targetCode} liberada por ${mech.name}`,
             description: `Chamado ${ticket.id} encerrado rapidamente sem consumo de peças do estoque.`,
           });
+          this.notifyQAAfterMaintenanceRelease(ticket.machineId, mech.name, absNow);
         }
         return;
       }
@@ -2069,6 +2336,7 @@ export class SimulationEngine {
           title: `${ticket.targetCode} liberada com ressalvas`,
           description: `${mech.name} trocou componente incorreto (${getFaultDisplayName(ticket.diagnosedFault)}); o defeito real pode retornar.`,
         });
+        this.notifyQAAfterMaintenanceRelease(ticket.machineId, mech.name, absNow);
         return;
       }
 
@@ -2086,6 +2354,7 @@ export class SimulationEngine {
         absNow,
         ticket.isRework
       );
+      this.notifyQAAfterMaintenanceRelease(ticket.machineId, mech.name, absNow);
       if (ticket.workaroundApproved) {
         this.mechanicRelapseQueue.push({
           targetKind: ticket.targetKind,
@@ -2221,6 +2490,7 @@ export class SimulationEngine {
             title: `Terceirizada concluiu · ${ticket.targetCode}`,
             description: `Equipamento liberado pela assistência especializada (${ticket.id}).`,
           });
+          this.notifyQAAfterMaintenanceRelease(ticket.machineId, 'Equipe terceirizada', absNow);
         }
       }
     }
@@ -3482,6 +3752,32 @@ export class SimulationEngine {
     }
 
     this.stepMaintenanceSystem(dt);
+    stepPhysicalLogistics(
+      this.management,
+      dt,
+      this.clock.elapsedMin,
+      absNow,
+      (ev) => this.emitTimelineEvent(ev),
+      {
+        marcos: { x: this.workers.marcos.x, y: this.workers.marcos.y },
+        clara: { x: this.workers.clara.x, y: this.workers.clara.y },
+        tiago: { x: this.workers.tiago.x, y: this.workers.tiago.y },
+      }
+    );
+    // Sincroniza posição visual de operadores fixos quando estão realizando transporte físico
+    for (const emp of this.management.employees) {
+      if (emp.active && emp.linkedWorkerId && emp.activeLogisticsTaskId) {
+        const w = this.workers[emp.linkedWorkerId];
+        if (w && emp.worldX !== undefined && emp.worldY !== undefined) {
+          w.x = emp.worldX;
+          w.y = emp.worldY;
+          w.targetX = emp.logisticsTargetX ?? emp.worldX;
+          w.targetY = emp.logisticsTargetY ?? emp.worldY;
+        }
+      }
+    }
+    stepQualityInspectors(this.buildQAContext(dt, absNow));
+    stepSupervisors(this.buildSupervisorContext(dt, absNow));
     this.updateNonLinkedEmployeePositions(dt, absNow);
     this.updateEmployeeBubbles(absNow);
     this.checkSupervisorAlerts();
@@ -3507,6 +3803,9 @@ export class SimulationEngine {
       }
       return { x: 5.4, y: 7.25 };
     }
+    if (emp.activeLogisticsTaskId && emp.logisticsTargetX !== undefined && emp.logisticsTargetY !== undefined) {
+      return { x: emp.logisticsTargetX, y: emp.logisticsTargetY };
+    }
     if (emp.assignedMachineId) {
       const base = getStationCoords(emp.assignedMachineId);
       if (emp.refusingUntilMin > this.getAbsoluteNowMin() || emp.breakBehavior === 'refusing') {
@@ -3521,9 +3820,19 @@ export class SimulationEngine {
         }
         return { x: PARTS_BENCH_COORDS.x + (index % 2) * 0.4, y: PARTS_BENCH_COORDS.y + (index % 2) * 0.22 };
       }
-      case 'supervisor': return { x: 5.2 + (index % 2) * 0.4, y: 5.35 };
+      case 'supervisor': {
+        if (emp.supervisorState) {
+          return { x: emp.supervisorState.targetX, y: emp.supervisorState.targetY };
+        }
+        return { x: 5.2 + (index % 2) * 0.4, y: 5.35 };
+      }
       case 'cleaner': return { x: 4.35 + (index % 2) * 0.5, y: 6.45 };
-      case 'quality': return { x: 9.75, y: 7.65 };
+      case 'quality': {
+        if (emp.qaState) {
+          return { x: emp.qaState.targetX, y: emp.qaState.targetY };
+        }
+        return { x: QA_BENCH_COORDS.x + (index % 2) * 0.35, y: QA_BENCH_COORDS.y };
+      }
       case 'manager':
       case 'hr':
       case 'sales':
@@ -3541,6 +3850,16 @@ export class SimulationEngine {
       (e) => e.active && !e.linkedWorkerId && e.shift === activeShift
     );
     staff.forEach((emp, idx) => {
+      if (this.management.forklift.operatorEmployeeId === emp.id) {
+        emp.worldX = this.management.forklift.x;
+        emp.worldY = this.management.forklift.y;
+        return;
+      }
+      if (emp.activeLogisticsTaskId) {
+        // Movimento já conduzido fisicamente por stepPhysicalLogistics
+        emp.walkCycle = ((emp.walkCycle ?? 0) + dt * 4.2) % (Math.PI * 20);
+        return;
+      }
       const target = this.getEmployeeHomeTarget(emp, idx);
       if (emp.worldX === undefined || emp.worldY === undefined) {
         emp.worldX = target.x;
@@ -3551,7 +3870,14 @@ export class SimulationEngine {
       const dx = target.x - emp.worldX;
       const dy = target.y - emp.worldY;
       const dist = Math.hypot(dx, dy);
-      const moveSpeed = emp.role === 'mechanic' ? 1.95 : 1.55;
+      const moveSpeed =
+        emp.role === 'mechanic'
+          ? 1.95
+          : emp.role === 'supervisor'
+            ? 1.85
+            : emp.role === 'quality'
+              ? 1.75
+              : 1.55;
       if (dist > 0.04) {
         const step = Math.min(dist, moveSpeed * dt);
         emp.worldX += (dx / dist) * step;
@@ -3759,6 +4085,9 @@ export class SimulationEngine {
   }
 
   private checkSupervisorAlerts(): void {
+    // Ocorrências de chão de fábrica (máquinas, pessoas e logística) são descobertas fisicamente
+    // pela patrulha e investigação de stepSupervisors — nunca magicamente à distância.
+    // Aqui mantemos apenas avisos de agenda comercial (prazos de contrato no quadro do turno).
     const absNow = this.getAbsoluteNowMin();
     const supervision = evaluateTeamSupervision(
       this.management.employees,
@@ -3777,49 +4106,23 @@ export class SimulationEngine {
       return;
     }
     const now = this.clock.elapsedMin;
-    const alerts: Array<[string, string, string]> = [
-      ['raw', 'Estoque crítico', `O estoque caiu para ${Math.round(this.management.rawMaterial)} unidades. Recomendo priorizar uma coleta.`],
-      ['press', 'Desgaste elevado na prensa', `A prensa está com ${Math.round(this.machines.press.wear)}% de desgaste.`],
-      ['assembly', 'Montagem em condição crítica', 'A estação de montagem apresenta perda de rendimento e pode ampliar o refugo.'],
-      ['pack', 'Embalagem em condição crítica', 'A empacotadora apresenta risco de parada ou defeito de selagem.'],
-    ];
-    const activeContracts = this.management.contracts.filter((contract) => contract.status === 'active' && contract.kind === 'sale');
-    if (this.management.rawMaterial <= 14 && !this.management.supervisorAlertFlags.includes('raw')) { this.management.supervisorAlertFlags.push('raw'); this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: ${alerts[0][1]}`, description: alerts[0][2] }); }
-    if (this.machines.press.wear >= 72 && !this.management.supervisorAlertFlags.includes('press')) { this.management.supervisorAlertFlags.push('press'); this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: ${alerts[1][1]}`, description: alerts[1][2] }); }
-    if (this.factoryIssues.assemblyLeak >= 55 && !this.management.supervisorAlertFlags.includes('assembly')) { this.management.supervisorAlertFlags.push('assembly'); this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: ${alerts[2][1]}`, description: alerts[2][2] }); }
-    if ((this.factoryIssues.packagingBearingWear >= 55 || this.factoryIssues.tapeRemaining <= 4) && !this.management.supervisorAlertFlags.includes('pack')) { this.management.supervisorAlertFlags.push('pack'); this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: ${alerts[3][1]}`, description: alerts[3][2] }); }
-    for (const id of ['press', 'assembly', 'packaging'] as MachineId[]) {
-      const m = this.machines[id];
-      const stallFlag = `stall-${id}`;
-      if (m.commissioningStalled && !this.management.supervisorAlertFlags.includes(stallFlag)) {
-        this.management.supervisorAlertFlags.push(stallFlag);
-        this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: comissionamento parado`, description: `${m.code} parou no comissionamento e aguarda sua orientação.` });
-      }
-      const faultFlag = `fault-${id}`;
-      if (m.spontaneousFault && m.spontaneousFault.severity >= 0.5 && !this.management.supervisorAlertFlags.includes(faultFlag)) {
-        this.management.supervisorAlertFlags.push(faultFlag);
-        this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: ruído anômalo em ${m.code}`, description: `Notei comportamento irregular na ${m.name}. Vale investigar o equipamento.` });
-      }
-      const safetyFlag = `safety-${id}`;
-      const risk = this.evaluateStationSafetyRisk(id);
-      if (risk && risk.riskLevel === 'high' && risk.preventedBySupervisor && !this.management.supervisorAlertFlags.includes(safetyFlag)) {
-        this.management.supervisorAlertFlags.push(safetyFlag);
-        this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: risco prevenido em ${m.code}`, description: risk.causalSummary });
-      }
-    }
-    for (const wId of ['marcos', 'clara', 'tiago'] as WorkerId[]) {
-      const w = this.workers[wId];
-      const fatigueFlag = `worker-strain-${wId}`;
-      if ((w.condition.sleep >= 68 || w.condition.stress >= 72 || w.behavior === 'napping' || w.behavior === 'slacking') && !this.management.supervisorAlertFlags.includes(fatigueFlag)) {
-        this.management.supervisorAlertFlags.push(fatigueFlag);
-        this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: atenção com ${w.name}`, description: `${w.name} dá sinais claros de esgotamento ou dispersão no setor.` });
-      }
-    }
+    const activeContracts = this.management.contracts.filter(
+      (contract) => contract.status === 'active' && contract.kind === 'sale'
+    );
     for (const contract of activeContracts) {
       const key = `contract-${contract.id}`;
-      if (!this.management.supervisorAlertFlags.includes(key) && contract.deadlineMin - (this.management.totalElapsedMin + now) <= 35 && contract.units > contract.deliveredUnits) {
+      if (
+        !this.management.supervisorAlertFlags.includes(key) &&
+        contract.deadlineMin - (this.management.totalElapsedMin + now) <= 35 &&
+        contract.units > contract.deliveredUnits
+      ) {
         this.management.supervisorAlertFlags.push(key);
-        this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: prazo comercial em risco`, description: `O contrato de ${contract.partner} está próximo do vencimento. Ainda faltam ${contract.units - contract.deliveredUnits} unidades.` });
+        this.emitTimelineEvent({
+          timeMin: now,
+          category: 'management',
+          title: `Supervisor ${supervisor.name}: prazo comercial em risco`,
+          description: `O contrato de ${contract.partner} está próximo do vencimento. Ainda faltam ${contract.units - contract.deliveredUnits} unidades.`,
+        });
       }
     }
   }
@@ -3945,7 +4248,12 @@ export class SimulationEngine {
       return;
     }
     const totalDownstream = this.belt1.length + this.assemblyInputBuffer.length;
+    syncLogisticsZonesWithTotals(this.management);
     if (this.management.rawMaterial <= 0) {
+      press.status = 'NO_MATERIAL';
+      return;
+    }
+    if (this.management.logisticsZones.lineInputRaw <= 0.05) {
       press.status = 'NO_MATERIAL';
       return;
     }
@@ -3975,7 +4283,12 @@ export class SimulationEngine {
       press.totalProcessed += 1;
       this.recordMachineProduction(press);
       const matEff = this.management.completedResearch.includes('material_efficiency') ? 0.92 : 1;
-      this.management.rawMaterial = Math.max(0, this.management.rawMaterial - product.materialPerUnit * matEff);
+      const consumed = product.materialPerUnit * matEff;
+      this.management.rawMaterial = Math.max(0, this.management.rawMaterial - consumed);
+      this.management.logisticsZones.lineInputRaw = Math.max(
+        0,
+        this.management.logisticsZones.lineInputRaw - consumed
+      );
       press.lastCycleBurstAt = this.clock.elapsedMin;
 
       const competencePenalty = Math.max(0, (58 - this.management.averageKnowledge) / 420);
@@ -4556,6 +4869,8 @@ export class SimulationEngine {
     pack.status = pack.downtimeRemainingMin > 0 ? 'MAINTENANCE' : 'RUNNING';
     pack.starvedAccumulatorMin = 0;
     const product = getProductDefinition(this.packagingCurrentItem?.productId ?? this.management.currentProduct);
+    const outputCongestionFactor =
+      this.management.logisticsZones.packagingOutputBoxes >= 22 ? 0.74 : 1;
     const bearingFactor =
       Math.max(0.55, 1 - this.factoryIssues.packagingBearingWear * 0.0036) *
       this.management.productivityMultiplier *
@@ -4563,6 +4878,7 @@ export class SimulationEngine {
       pack.speedMultiplier *
       packOp.speedMultiplier *
       packFaultSlow *
+      outputCongestionFactor *
       (1 + packUpg.speedBonus) /
       product.cycleMultiplier;
     pack.cycleProgress += (dt / pack.cycleDurationMin) * bearingFactor;
@@ -4603,20 +4919,42 @@ export class SimulationEngine {
         }
       }
       if (this.packagingCurrentItem.defective || badSeal) {
-        const qualityInspectors = this.management.employees.filter((employee) => employee.active && employee.shift === this.management.activeShift && employee.role === 'quality').length;
-        const hasQualityLab = this.management.facilities.some((facility) => facility.type === 'quality_lab' && facility.constructionRemainingMin <= 0 && !facility.issue && facility.repairRemainingMin <= 0);
-        const catchChance = hasQualityLab ? Math.min(0.82, qualityInspectors * 0.24 + (this.management.completedResearch.includes('defect_prevention') ? 0.12 : 0)) : 0;
-        const roll = ((this.packagingCurrentItem.id * 37 + Math.floor(this.clock.elapsedMin * 13)) % 100) / 100;
-        if (qualityInspectors > 0 && roll < catchChance) {
-          this.management.defectsCaught += 1;
-          pack.scrappedCount += 1;
-        } else {
-          this.defectivePacked += 1;
-          pack.defectsGenerated += 1;
+        this.defectivePacked += 1;
+        pack.defectsGenerated += 1;
+        this.management.qaMetrics.escapedDefectiveBoxes += 1;
+        const hasQAOnDuty = this.management.employees.some(
+          (employee) =>
+            employee.active &&
+            employee.shift === this.management.activeShift &&
+            employee.role === 'quality' &&
+            !employee.onDayOff
+        );
+        if (hasQAOnDuty && (badSeal || this.defectivePacked % 2 === 1)) {
+          const packOp = this.management.employees.find(
+            (e) =>
+              e.active &&
+              e.shift === this.management.activeShift &&
+              e.assignedMachineId === 'packaging' &&
+              !e.onDayOff
+          );
+          if (packOp) {
+            reportQualityAnomalyToQA(this.management, {
+              area: 'packaging',
+              machineId: 'packaging',
+              callerEmployeeId: packOp.id,
+              callerName: packOp.name,
+              message: badSeal
+                ? 'Saindo caixa com fita irregular na Embalagem E-03; vale conferir o lote.'
+                : 'Notei conjunto fora do encaixe na saída da Embalagem E-03.',
+              urgent: badSeal,
+              absNow: this.getAbsoluteNowMin(),
+            });
+          }
         }
       } else {
         this.goodPacked += 1;
         this.management.finishedGoods += 1;
+        this.management.logisticsZones.packagingOutputBoxes += 1;
         this.management.finishedGoodsByProduct[this.packagingCurrentItem.productId] =
           (this.management.finishedGoodsByProduct[this.packagingCurrentItem.productId] ?? 0) + 1;
       }
@@ -4720,7 +5058,17 @@ export class SimulationEngine {
 
       if (unit.cycleProgress >= 1) {
         unit.cycleProgress -= 1;
-        this.management.rawMaterial = Math.max(0, this.management.rawMaterial - product.materialPerUnit * matEff);
+        const auxConsumed = product.materialPerUnit * matEff;
+        this.management.rawMaterial = Math.max(0, this.management.rawMaterial - auxConsumed);
+        const fromLine = Math.min(this.management.logisticsZones.lineInputRaw, auxConsumed);
+        this.management.logisticsZones.lineInputRaw -= fromLine;
+        const remAux = auxConsumed - fromLine;
+        if (remAux > 0) {
+          this.management.logisticsZones.warehouseRaw = Math.max(
+            0,
+            this.management.logisticsZones.warehouseRaw - remAux
+          );
+        }
         unit.totalProcessed += 1;
         unit.wear = Math.min(92, unit.wear + def.wearPerCycle * prevMaint / Math.max(1, 1 + this.management.mechanicsOnDuty * 0.15));
         unit.condition = Math.max(18, Math.round(100 - unit.wear * 0.88));
@@ -4730,9 +5078,11 @@ export class SimulationEngine {
         if (roll < defectProb) {
           unit.defectsGenerated += 1;
           this.defectivePacked += 1;
+          this.management.qaMetrics.escapedDefectiveBoxes += 1;
         } else {
           this.goodPacked += 1;
           this.management.finishedGoods += 1;
+          this.management.logisticsZones.packagingOutputBoxes += 1;
           this.management.finishedGoodsByProduct[product.id] =
             (this.management.finishedGoodsByProduct[product.id] ?? 0) + 1;
           const bayX = unit.bayIndex < 2 ? 13.7 + unit.bayIndex * 2.85 : 21.2 + (unit.bayIndex - 2) * 2.85;

@@ -109,11 +109,12 @@ export const ROLE_COMPETENCY_WEIGHTS: Record<EmployeeRole, CompetencyWeights> = 
     quality: 0.16,
   },
   quality: {
-    quality: 0.36,
-    analysis: 0.26,
-    organization: 0.16,
-    technical_knowledge: 0.12,
-    safety: 0.1,
+    quality: 0.28,
+    analysis: 0.24,
+    technical_knowledge: 0.18,
+    organization: 0.12,
+    communication: 0.1,
+    leadership: 0.08,
   },
   marketer: {
     commercial: 0.3,
@@ -215,6 +216,12 @@ export const TRAINING_COMPETENCY_TARGETS: Record<
     quality: 8,
     technical_knowledge: 6,
     safety: 4,
+  },
+  forklift_operation: {
+    operation: 7,
+    safety: 9,
+    organization: 8,
+    technical_knowledge: 4,
   },
 };
 
