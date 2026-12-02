@@ -27,6 +27,7 @@ import {
   STAFF_ROLE_DEFINITIONS,
   TRAINING_COURSES,
 } from '../engine/factoryManagement';
+import { canPromoteEmployee } from '../engine/employeeEngine';
 import {
   formatCallerCredibilityNote,
   getCallSourceLabel,
@@ -959,9 +960,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               </button>
                             </>
                           )}
-                          {employee.promotionLevel < 3 &&
-                            employee.skill >= 62 + employee.promotionLevel * 8 &&
-                            employee.experienceYears >= 1 + employee.promotionLevel && (
+                          {canPromoteEmployee(employee) && (
                               <button
                                 type="button"
                                 onClick={() => onPromoteEmployee(employee.id)}

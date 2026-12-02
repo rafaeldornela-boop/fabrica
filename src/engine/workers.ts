@@ -1,5 +1,12 @@
 import { computeMachineUpgradeModifiers } from './equipmentCatalog';
 import {
+  PERSONALITY_PROFILES,
+  SupervisorTeamEffect,
+  computeConditionScore,
+  isEmployeeAvailableForDuty,
+  resolveEmployeeCapability,
+} from './employeeEngine';
+import {
   EmployeeBubble,
   EmployeeRole,
   EmployeeState,
@@ -76,6 +83,16 @@ export function getPersonalityLabel(personality: WorkerPersonality): string {
       return 'Competitivo';
     case 'responsible':
       return 'Responsável';
+    case 'proactive':
+      return 'Proativo';
+    case 'balanced':
+      return 'Equilibrado';
+    case 'honest':
+      return 'Honesto';
+    case 'manipulative':
+      return 'Manipulador';
+    case 'collaborative':
+      return 'Colaborativo';
   }
 }
 
@@ -89,6 +106,14 @@ export function getPersonalityTraitHint(personality: WorkerPersonality): string 
       return 'Acompanha ciclo a ciclo; nota vibração ou desalinhamento cedo.';
     case 'sincere':
       return 'Fala exatamente o que vê, mesmo quando a notícia não agrada.';
+    case 'honest':
+      return 'Assume erros com transparência e entrega relatos confiáveis sobre a produção.';
+    case 'proactive':
+      return 'Antecipa desvios, avisa riscos cedo e ajuda a destravar gargalos sem esperar ordem.';
+    case 'collaborative':
+      return 'Coopera bem com colegas e responde muito bem a orientações claras.';
+    case 'balanced':
+      return 'Mantém postura estável no cotidiano e acompanha o ritmo médio da equipe.';
     case 'ambitious':
       return 'Responde bem a metas e busca evolução, cursos e reconhecimento.';
     case 'competitive':
@@ -109,6 +134,8 @@ export function getPersonalityTraitHint(personality: WorkerPersonality): string 
       return 'Agrada a chefia e costuma minimizar problemas reais do próprio setor.';
     case 'liar':
       return 'Inventa desculpas ou transfere culpa de defeitos para outras áreas.';
+    case 'manipulative':
+      return 'Distorce situações a seu favor e tenta transferir desgastes para colegas.';
     case 'explosive':
       return 'Perde a paciência rápido sob pressão e pode se recusar a operar.';
     case 'insecure':
@@ -166,6 +193,8 @@ export function getEmployeeBehaviorLabel(
       return 'Reclamando do ritmo no posto';
     case 'training':
       return 'Em treinamento';
+    case 'medical_leave':
+      return 'Afastado (atestado médico)';
     default:
       return 'Em atividade';
   }
@@ -195,51 +224,15 @@ export function computeOperatorEffectiveness(
     )
   );
   const resilience = 1 - mastery * 0.42;
+  const conditionScore = computeConditionScore(condition, resilience);
+  const profile = PERSONALITY_PROFILES[personality] ?? PERSONALITY_PROFILES.balanced;
 
-  const strain =
-    condition.hunger * 0.18 +
-    condition.sleep * 0.24 +
-    condition.bathroom * 0.14 +
-    condition.stress * 0.24 +
-    condition.discomfort * 0.20;
-  const effectiveStrain = strain * resilience;
-  const conditionScore = Math.max(
-    10,
-    Math.min(
-      100,
-      100 -
-        effectiveStrain * 0.85 +
-        (condition.motivation - 55) * 0.25 +
-        (condition.environment - 55) * 0.12 -
-        condition.warningsCount * 2.5
-    )
-  );
+  const masteryBonus =
+    (0.94 + mastery * 0.24) * profile.speedBias * Math.max(0.72, roleCompatibility);
+  const conditionFactor = 0.76 + (conditionScore / 100) * 0.3;
 
-  let personalitySpeed = 1.0;
-  let personalityError = 1.0;
-  if (personality === 'dedicated' || personality === 'responsible' || personality === 'competitive') {
-    personalitySpeed = 1.05;
-    personalityError = 0.88;
-  } else if (personality === 'meticulous' || personality === 'sincere') {
-    personalitySpeed = 0.99;
-    personalityError = 0.82;
-  } else if (personality === 'distracted' || personality === 'slacker' || personality === 'gossip') {
-    personalitySpeed = 0.91;
-    personalityError = 1.24;
-  } else if (personality === 'explosive' || personality === 'insecure') {
-    personalityError = 1.12;
-  }
-
-  const masteryBonus = (0.94 + mastery * 0.24) * personalitySpeed * Math.max(0.72, roleCompatibility);
-  const conditionFactor = 0.76 + (conditionScore / 100) * 0.30;
-
-  const highStressThreshold =
-    personality === 'insecure' || personality === 'calm'
-      ? 62
-      : personality === 'ambitious' || personality === 'competitive' || personality === 'dedicated'
-        ? 82
-        : 74;
-  const overstressed = pressured && (condition.stress >= highStressThreshold || condition.sleep >= 76);
+  const overstressed =
+    pressured && (condition.stress >= profile.pressureTolerance || condition.sleep >= 76);
 
   let pressureFactor = 1.0;
   let pressureErrorFactor = 1.0;
@@ -247,20 +240,14 @@ export function computeOperatorEffectiveness(
     if (overstressed) {
       pressureFactor = 0.82;
       pressureErrorFactor = 1.58;
-    } else if (
-      personality === 'ambitious' ||
-      personality === 'competitive' ||
-      personality === 'dedicated' ||
-      personality === 'sycophant'
-    ) {
-      pressureFactor = 1.22;
-      pressureErrorFactor = 1.12;
-    } else if (personality === 'insecure' || personality === 'distracted') {
-      pressureFactor = 0.95;
-      pressureErrorFactor = 1.38;
     } else {
-      pressureFactor = 1.14;
-      pressureErrorFactor = 1.2;
+      pressureFactor = profile.pressureSpeedGain;
+      pressureErrorFactor =
+        personality === 'insecure' || personality === 'distracted'
+          ? 1.38
+          : profile.tier === 'rare_positive'
+            ? 1.12
+            : 1.2;
     }
   }
 
@@ -272,7 +259,7 @@ export function computeOperatorEffectiveness(
   const errorMultiplier = Math.max(
     0.45,
     (1.28 - mastery * 0.52) *
-      personalityError *
+      profile.errorBias *
       compatError *
       (1 + Math.max(0, 65 - conditionScore) * 0.015) *
       pressureErrorFactor
@@ -335,6 +322,7 @@ export function resolvePressureReaction(params: {
     personality === 'ambitious' ||
     personality === 'competitive' ||
     personality === 'dedicated' ||
+    personality === 'proactive' ||
     personality === 'sycophant'
   ) {
     const overheated = count >= 3 || condition.stress >= 78;
@@ -350,7 +338,9 @@ export function resolvePressureReaction(params: {
           ? '"Pode deixar comigo, chefe! Vou dobrar o esforço aqui agora mesmo!"'
           : personality === 'competitive'
             ? '"Pode cobrar! Vou mostrar que esse setor entrega mais rápido que o resto."'
-            : '"Entendido, vou puxar o ritmo no limite pra entregar a meta."',
+            : personality === 'proactive'
+              ? '"Entendido, vou ajustar a cadência e já sinalizo se algum ponto travar."'
+              : '"Entendido, vou puxar o ritmo no limite pra entregar a meta."',
       timelineNote: overheated
         ? `${name} acelerou, mas começou a acusar desgaste por cobranças repetidas.`
         : `${name} aceitou a cobrança e elevou o ritmo no curto prazo.`,
@@ -381,9 +371,11 @@ export function resolvePressureReaction(params: {
     refuseUntilMin: -1,
     requestAfter: condition.stress + 18 >= 68 ? ((Math.floor(absNowMin) + name.length) % 2 === 0 ? 'day_off' : 'raise') : null,
     reactionLine:
-      personality === 'liar'
+      personality === 'liar' || personality === 'manipulative'
         ? '"Tô correndo já, chefe — o atraso aí veio do lote anterior, não foi meu não."'
-        : '"Certo, vou puxar mais forte aqui na linha."',
+        : personality === 'honest' || personality === 'collaborative'
+          ? '"Vou acelerar o que der com segurança, mas o desgaste do turno tá pesando."'
+          : '"Certo, vou puxar mais forte aqui na linha."',
     timelineNote: `${name} foi pressionado por maior cadência e acelerou sob estresse crescente.`,
   };
 }
@@ -1101,7 +1093,8 @@ export function updateWorkers(
   cleanersOnDuty = 0,
   linkedEmployees: Partial<Record<WorkerId, EmployeeState>> = {},
   overtimeActive = false,
-  absoluteNowMin = elapsedMin
+  absoluteNowMin = elapsedMin,
+  supervisorEffect?: SupervisorTeamEffect
 ): void {
   const phaseIndex = Math.floor(elapsedMin / 4.5);
   const remember = (worker: WorkerState, note: string) => {
@@ -1131,11 +1124,16 @@ export function updateWorkers(
     const worker = workers[id];
     const emp = linkedEmployees[id];
     if (emp) {
-      worker.competence = Math.max(0.25, Math.min(1, emp.skill / 100));
+      const cap = resolveEmployeeCapability(emp, {
+        activity: 'production',
+        supervised: supervisorEffect ? supervisorEffect.hasSupervisor : supervisorsOnDuty > 0,
+        supervisorQuality: supervisorEffect?.effectiveQuality,
+      });
+      worker.competence = Math.max(0.25, Math.min(1, cap.relevantCompetency / 100));
       worker.condition.warningsCount = emp.warnings.length;
       worker.pressuredUntilMin = emp.pressuredUntilMin;
       worker.restBreakUntilMin = emp.restBreakUntilMin;
-      worker.onDayOff = emp.onDayOff;
+      worker.onDayOff = emp.onDayOff || !isEmployeeAvailableForDuty(emp);
       worker.pendingRequest = emp.pendingRequest;
       worker.personality = emp.personality;
       if (emp.assignedMachineId) {
@@ -1257,22 +1255,31 @@ export function updateWorkers(
     const stationMods = computeMachineUpgradeModifiers(machine.installedUpgrades);
     const effectiveFatigue = workerFatigue * (1 - stationMods.fatigueRelief);
     const emp = linkedEmployees[worker.id];
-    const eff = computeOperatorEffectiveness(
-      worker.condition,
-      emp?.skill ?? worker.competence * 100,
-      emp?.experienceYears ?? 3,
-      emp?.certifications.length ?? 0,
-      worker.pressuredUntilMin > absoluteNowMin,
-      worker.personality
-    );
+    const speedMultiplier = emp
+      ? resolveEmployeeCapability(emp, {
+          activity: 'production',
+          pressured: worker.pressuredUntilMin > absoluteNowMin,
+          supervised: supervisorEffect ? supervisorEffect.hasSupervisor : supervisorsOnDuty > 0,
+          supervisorQuality: supervisorEffect?.effectiveQuality,
+          machineCondition: machine.conservation,
+        }).speedMultiplier
+      : computeOperatorEffectiveness(
+          worker.condition,
+          worker.competence * 100,
+          3,
+          0,
+          worker.pressuredUntilMin > absoluteNowMin,
+          worker.personality
+        ).speedMultiplier;
+    const supFactor = supervisorEffect ? supervisorEffect.teamProductivityFactor : 1 + supervisorsOnDuty * 0.035;
     return Math.max(
-      0.65,
+      0.62,
       (1 -
         effectiveFatigue * 0.0014 +
         (workerMorale - 60) * 0.001 +
-        supervisorsOnDuty * 0.035 +
         stationMods.fatigueRelief * 0.08) *
-        eff.speedMultiplier
+        supFactor *
+        speedMultiplier
     );
   };
 

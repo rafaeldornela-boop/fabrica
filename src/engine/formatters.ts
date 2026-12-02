@@ -73,6 +73,8 @@ export function formatWorkerBehavior(behavior: WorkerBehavior): string {
       return 'Em treinamento';
     case 'day_off':
       return 'De folga hoje';
+    case 'medical_leave':
+      return 'Afastado (atestado)';
   }
 }
 

@@ -1,5 +1,9 @@
 import { getMachineWorldRect } from './factoryLayout';
 import {
+  PERSONALITY_PROFILES,
+  resolveEmployeeCapability,
+} from './employeeEngine';
+import {
   AuxMachineType,
   CallerCredibilityRecord,
   EmployeeState,
@@ -304,17 +308,39 @@ export interface MechanicInternalProfile {
  * NUNCA expor arquétipo, honestidade ou % na interface do usuário.
  */
 export function computeMechanicProfile(emp: EmployeeState): MechanicInternalProfile {
-  const { personality, skill, knowledge, experienceYears, reliability, condition, certifications } = emp;
+  const { personality, experienceYears, reliability, condition, certifications } = emp;
+  const cap = resolveEmployeeCapability(emp, {
+    activity: 'maintenance',
+    taskDifficulty: 0.55,
+  });
+  const profile = PERSONALITY_PROFILES[personality] ?? PERSONALITY_PROFILES.balanced;
   const hasSafetyCert = certifications.includes('Segurança e manutenção');
-  const effectiveSkill = skill + (hasSafetyCert ? 10 : 0) + Math.min(8, experienceYears * 1.4);
+  // Combina competência central de manutenção (e compatibilidade com legado) com certificação e experiência
+  const maintScore = Math.min(
+    99,
+    Math.max(cap.relevantCompetency, emp.skill) +
+      (hasSafetyCert ? 8 : 0) +
+      Math.min(8, experienceYears * 1.4)
+  );
+  const techAnalysis =
+    emp.competencies
+      ? Math.max(
+          emp.competencies.technical_knowledge * 0.6 + emp.competencies.analysis * 0.4,
+          emp.knowledge
+        )
+      : emp.knowledge;
   const fatiguePenalty = Math.max(0, (condition.sleep + condition.stress - 95) / 140);
 
-  if (personality === 'liar' || (personality === 'sycophant' && reliability < 55)) {
+  if (
+    personality === 'liar' ||
+    personality === 'manipulative' ||
+    (personality === 'sycophant' && reliability < 55)
+  ) {
     return {
       archetype: 'dishonest',
-      speedFactor: 0.92,
-      misdiagnosisChance: Math.max(0.08, (60 - knowledge) / 180),
-      fakeWorkChance: Math.min(0.88, 0.58 + (100 - reliability) / 220),
+      speedFactor: Math.max(0.8, Math.min(1.05, cap.speedMultiplier * 0.96)),
+      misdiagnosisChance: Math.max(0.08, (64 - techAnalysis) / 175),
+      fakeWorkChance: Math.min(0.88, 0.55 + profile.dishonestyRisk * 0.25 + (100 - reliability) / 280),
       roundDetectionSkill: 0.25,
     };
   }
@@ -322,8 +348,8 @@ export function computeMechanicProfile(emp: EmployeeState): MechanicInternalProf
   if (personality === 'slacker') {
     return {
       archetype: 'lazy',
-      speedFactor: 0.72,
-      misdiagnosisChance: Math.max(0.1, (65 - knowledge) / 160),
+      speedFactor: Math.max(0.65, Math.min(0.88, cap.speedMultiplier * 0.82)),
+      misdiagnosisChance: Math.max(0.1, (68 - techAnalysis) / 155),
       fakeWorkChance: Math.min(0.82, 0.48 + (100 - condition.motivation) / 220),
       roundDetectionSkill: 0.28,
     };
@@ -332,18 +358,24 @@ export function computeMechanicProfile(emp: EmployeeState): MechanicInternalProf
   if (personality === 'distracted' || personality === 'gossip') {
     return {
       archetype: 'distracted',
-      speedFactor: 0.82,
-      misdiagnosisChance: Math.min(0.45, Math.max(0.14, (74 - knowledge) / 130 + fatiguePenalty * 0.2)),
+      speedFactor: Math.max(0.72, Math.min(0.96, cap.speedMultiplier * 0.9)),
+      misdiagnosisChance: Math.min(
+        0.45,
+        Math.max(0.14, (74 - techAnalysis) / 130 + fatiguePenalty * 0.2)
+      ),
       fakeWorkChance: 0.1,
       roundDetectionSkill: 0.42,
     };
   }
 
-  if (personality === 'insecure' || (effectiveSkill < 50 && experienceYears < 2.2)) {
+  if (personality === 'insecure' || (maintScore < 50 && experienceYears < 2.2)) {
     return {
-      archetype: effectiveSkill < 50 ? 'insecure_rookie' : 'muddled',
-      speedFactor: 0.78,
-      misdiagnosisChance: Math.min(0.55, Math.max(0.18, (76 - effectiveSkill) / 115 + fatiguePenalty * 0.22)),
+      archetype: maintScore < 50 ? 'insecure_rookie' : 'muddled',
+      speedFactor: Math.max(0.68, Math.min(0.95, cap.speedMultiplier * 0.88)),
+      misdiagnosisChance: Math.min(
+        0.55,
+        Math.max(0.18, (76 - maintScore) / 115 + fatiguePenalty * 0.22)
+      ),
       fakeWorkChance: 0, // Inseguro/iniciante NÃO finge por malícia; tenta de verdade e erra
       roundDetectionSkill: 0.48,
     };
@@ -352,39 +384,39 @@ export function computeMechanicProfile(emp: EmployeeState): MechanicInternalProf
   if (personality === 'calm' && experienceYears >= 4.5) {
     return {
       archetype: 'slow_veteran',
-      speedFactor: 0.84,
-      misdiagnosisChance: Math.max(0.03, (52 - knowledge) / 280),
+      speedFactor: Math.max(0.76, Math.min(0.96, cap.speedMultiplier * 0.9)),
+      misdiagnosisChance: Math.max(0.03, (54 - techAnalysis) / 260),
       fakeWorkChance: 0,
-      roundDetectionSkill: 0.86,
+      roundDetectionSkill: Math.min(0.9, 0.7 + techAnalysis / 450),
     };
   }
 
-  if (personality === 'ambitious' || personality === 'competitive') {
+  if (personality === 'ambitious' || personality === 'competitive' || personality === 'proactive') {
     return {
       archetype: 'problem_solver',
-      speedFactor: 1.15,
-      misdiagnosisChance: Math.max(0.05, (64 - knowledge) / 190 + fatiguePenalty * 0.15),
+      speedFactor: Math.max(0.98, Math.min(1.3, cap.speedMultiplier * 1.1)),
+      misdiagnosisChance: Math.max(0.04, (64 - techAnalysis) / 190 + fatiguePenalty * 0.15),
       fakeWorkChance: 0,
-      roundDetectionSkill: 0.78,
+      roundDetectionSkill: Math.min(0.92, 0.65 + maintScore / 340),
     };
   }
 
-  if (personality === 'dedicated' || personality === 'responsible' || personality === 'meticulous' || personality === 'sincere') {
+  if (profile.tier === 'rare_positive') {
     return {
       archetype: 'competent',
-      speedFactor: Math.min(1.28, 0.94 + effectiveSkill / 280),
-      misdiagnosisChance: Math.max(0.02, (58 - effectiveSkill) / 240 + fatiguePenalty * 0.12),
+      speedFactor: Math.max(0.9, Math.min(1.3, cap.speedMultiplier * 1.04)),
+      misdiagnosisChance: Math.max(0.02, (58 - maintScore) / 240 + fatiguePenalty * 0.12),
       fakeWorkChance: 0,
-      roundDetectionSkill: 0.92,
+      roundDetectionSkill: Math.min(0.95, 0.72 + maintScore / 400),
     };
   }
 
   return {
-    archetype: effectiveSkill >= 65 ? 'competent' : 'muddled',
-    speedFactor: Math.max(0.75, Math.min(1.2, 0.82 + effectiveSkill / 260)),
-    misdiagnosisChance: Math.max(0.06, (68 - effectiveSkill) / 160 + fatiguePenalty * 0.18),
+    archetype: maintScore >= 65 ? 'competent' : 'muddled',
+    speedFactor: Math.max(0.74, Math.min(1.22, cap.speedMultiplier)),
+    misdiagnosisChance: Math.max(0.06, (68 - maintScore) / 160 + fatiguePenalty * 0.18),
     fakeWorkChance: 0,
-    roundDetectionSkill: Math.min(0.85, 0.45 + effectiveSkill / 200),
+    roundDetectionSkill: Math.min(0.86, 0.45 + maintScore / 200),
   };
 }
 

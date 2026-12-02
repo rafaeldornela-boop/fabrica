@@ -44,6 +44,23 @@ import {
   evolveConditionStep,
 } from './workers';
 import {
+  TRAINING_COMPETENCY_TARGETS,
+  advanceEmployeeWorkStatuses,
+  applyPracticalExperienceGrowth,
+  applyTrainingCompetencyGains,
+  canPromoteEmployee,
+  computeRoleCompetencyScore,
+  createCompetenciesForRole,
+  ensureEmployeeArchitecture,
+  ensureManagementArchitecture,
+  evaluateTeamSupervision,
+  isEmployeeAvailableForDuty,
+  pickWeightedPersonality,
+  recordBehaviorEvidence,
+  resolveEmployeeCapability,
+  syncLegacySkillFields,
+} from './employeeEngine';
+import {
   canPlaceMachineInHall,
   findFreePlacementInHalls,
   formatGridCoord,
@@ -188,13 +205,32 @@ const interviewTopics: Record<InterviewTopic, { label: string; reveal: (candidat
 function createCandidate(state: ManagementState, index: number, elapsedMin: number): CandidateState {
   const seed = state.nextCandidateId * 37 + index * 19 + state.companyDay * 11;
   const score = (offset: number) => 28 + ((seed * (offset + 3) + offset * 29) % 71);
+  const preferredRole = recruitableRoles[(seed + index) % recruitableRoles.length];
+  const baseTarget = score(2);
+  const competencies = createCompetenciesForRole(preferredRole, seed, baseTarget);
+  const personality = pickWeightedPersonality(seed + index * 13);
+  const roleSkill = Math.round(computeRoleCompetencyScore(competencies, preferredRole));
+  const knowledge = Math.round(
+    competencies.technical_knowledge * 0.45 +
+      competencies.analysis * 0.25 +
+      competencies.quality * 0.18 +
+      competencies.organization * 0.12
+  );
   return {
     id: `CAND-${String(state.nextCandidateId++).padStart(3, '0')}`,
     name: recruitmentNames[(seed + index) % recruitmentNames.length],
     experienceYears: Math.round((0.3 + ((seed * 13 + 17) % 115) / 10) * 10) / 10,
-    knowledge: score(1), skill: score(2), reliability: score(3), initiative: score(4), loyalty: score(5),
-    preferredRole: recruitableRoles[(seed + index) % recruitableRoles.length],
-    interviewed: [], revealed: {}, availableUntilMin: elapsedMin + 520,
+    knowledge,
+    skill: roleSkill,
+    reliability: score(3),
+    initiative: score(4),
+    loyalty: score(5),
+    preferredRole,
+    competencies,
+    personality,
+    interviewed: [],
+    revealed: {},
+    availableUntilMin: elapsedMin + 520,
   };
 }
 
@@ -290,10 +326,11 @@ export function syncDutyCounts(
   state: ManagementState,
   absoluteTimeMin = state.currentTimeMin
 ): void {
+  ensureManagementArchitecture(state);
   const shift = state.activeShift;
   const trainingIds = new Set(state.trainingAssignments.map((item) => item.employeeId));
   const onDuty = state.employees.filter((employee) => {
-    if (!employee.active || employee.onDayOff) return false;
+    if (!isEmployeeAvailableForDuty(employee)) return false;
     const shiftEnd = employee.shift * 480;
     const absShiftEnd = state.totalElapsedMin + shiftEnd;
     const inShift = employee.shift === shift;
@@ -322,7 +359,10 @@ export function syncDutyCounts(
     (employee) => employee.role === 'operator' || employee.assignedMachineId !== null
   );
   state.averageSkill = activeOperators.length
-    ? activeOperators.reduce((sum, employee) => sum + employee.skill, 0) / activeOperators.length
+    ? activeOperators.reduce(
+        (sum, employee) => sum + computeRoleCompetencyScore(employee.competencies, 'operator'),
+        0
+      ) / activeOperators.length
     : 0;
   state.averageKnowledge = activeOperators.length
     ? activeOperators.reduce((sum, employee) => sum + employee.knowledge, 0) / activeOperators.length
@@ -389,7 +429,10 @@ export function changeEmployeeRole(
   const def = STAFF_ROLE_DEFINITIONS.find((item) => item.role === newRole);
   if (!def) return false;
 
+  ensureEmployeeArchitecture(employee);
+  // Mudança de cargo NUNCA apaga ou substitui competências; apenas reavalia o peso para o novo cargo.
   employee.role = newRole;
+  syncLegacySkillFields(employee);
   employee.salaryPerShift = Math.max(employee.salaryPerShift, def.salaryPerShift);
   if (newRole !== 'operator' && employee.assignedMachineId !== null) {
     employee.assignedMachineId = null;
@@ -425,11 +468,15 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
   const candidate = candidateIndex >= 0 ? state.candidates[candidateIndex] : null;
   const id = `EMP-${String(state.nextEmployeeId++).padStart(3, '0')}`;
   const linkedWorkerId: EmployeeState['linkedWorkerId'] = undefined;
-  const personalities: WorkerPersonality[] = [
-    'dedicated', 'grumpy', 'ambitious', 'distracted', 'slacker', 'gossip',
-    'sycophant', 'sincere', 'liar', 'calm', 'explosive', 'insecure', 'competitive', 'responsible',
-  ];
-  const personality = personalities[(state.nextEmployeeId + Math.round(candidate?.reliability ?? 50)) % personalities.length];
+  const hireSeed = state.nextEmployeeId * 41 + Math.round(candidate?.reliability ?? 50) * 7 + state.companyDay * 13;
+  const personality: WorkerPersonality = candidate?.personality ?? pickWeightedPersonality(hireSeed);
+  const competencies = candidate?.competencies
+    ? { ...candidate.competencies }
+    : createCompetenciesForRole(
+        candidate?.preferredRole ?? role,
+        hireSeed,
+        candidate?.skill ?? 48
+      );
 
   let assignedMachineId: MachineId | null = null;
   if (role === 'operator') {
@@ -444,6 +491,7 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
   }
 
   const absNow = state.totalElapsedMin + elapsedMin;
+  const experienceYears = candidate?.experienceYears ?? 0.5;
   const employee: EmployeeState = {
     id,
     name: candidate?.name ?? recruitmentNames[(state.nextEmployeeId - 2) % recruitmentNames.length],
@@ -457,9 +505,10 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
     shiftsWorked: 0,
     active: true,
     linkedWorkerId,
-    experienceYears: candidate?.experienceYears ?? 0.5,
-    knowledge: candidate?.knowledge ?? 32,
-    skill: candidate?.skill ?? 28,
+    experienceYears,
+    knowledge: candidate?.knowledge ?? 45,
+    skill: candidate?.skill ?? 45,
+    competencies,
     reliability: candidate?.reliability ?? 55,
     initiative: candidate?.initiative ?? 40,
     loyalty: candidate?.loyalty ?? 58,
@@ -475,6 +524,12 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
       stress: 16,
       motivation: candidate?.loyalty ?? 62,
     }),
+    workStatus: 'working',
+    medicalLeave: null,
+    behaviorEvidence: [],
+    roleExperienceMin: {
+      [candidate?.preferredRole ?? role]: Math.round(experienceYears * 480),
+    },
     pressuredUntilMin: -1,
     restBreakUntilMin: -1,
     refusingUntilMin: -1,
@@ -495,6 +550,7 @@ export function hireEmployee(state: ManagementState, role: EmployeeRole, shift: 
     breakStartedAtMin: 0,
     nextBreakAtMin: state.totalElapsedMin + Math.max(elapsedMin, (shift - 1) * 480) + 82 + ((id.charCodeAt(id.length - 1) * 17) % 43),
   };
+  syncLegacySkillFields(employee);
   postAccounting(state, 'recruitment', `Custo de admissão: ${employee.name} (${definition.name})`, -fee, elapsedMin);
   state.employees.push(employee);
   state.hiresToday += 1;
@@ -602,25 +658,79 @@ export function createInitialManagementState(): ManagementState {
     activeShift: 1,
     employees: [
       {
-        id: 'EMP-001', name: 'Marcos', hiredRole: 'operator', role: 'operator', assignedMachineId: 'press', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'marcos', experienceYears: 5.2, knowledge: 74, skill: 78, reliability: 78, initiative: 58, loyalty: 70, promotionLevel: 0, overtimeUntilMin: -1, certifications: ['Operação industrial'], warnings: [], hrCaseOpen: false,
+        id: 'EMP-001', name: 'Marcos', hiredRole: 'operator', role: 'operator', assignedMachineId: 'press', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'marcos', experienceYears: 5.2, knowledge: 74, skill: 78,
+        competencies: createCompetenciesForRole('operator', 101, 78, {
+          operation: 84,
+          quality: 78,
+          safety: 80,
+          technical_knowledge: 74,
+          organization: 70,
+          maintenance: 54,
+          leadership: 44,
+          people_management: 42,
+          communication: 52,
+          analysis: 68,
+          negotiation: 34,
+          creativity: 46,
+          training: 55,
+          commercial: 28,
+        }),
+        reliability: 78, initiative: 58, loyalty: 70, promotionLevel: 0, overtimeUntilMin: -1, certifications: ['Operação industrial'], warnings: [], hrCaseOpen: false,
         personality: 'meticulous',
         condition: createDefaultCondition({ hunger: 16, sleep: 14, stress: 18, motivation: 72 }),
+        workStatus: 'working', medicalLeave: null, behaviorEvidence: [], roleExperienceMin: { operator: 2496 },
         pressuredUntilMin: -1, restBreakUntilMin: -1, refusingUntilMin: -1, pressureCountToday: 0, onDayOff: false, pendingRequest: null, lastDialogue: null,
         history: [{ timeLabel: 'Admissão', event: 'Contratado como Operador · lotado na Prensa P-01' }],
         activeBubble: null, nextBubbleAtMin: 18, colleagueTargetId: null, breakBehavior: 'working',
       },
       {
-        id: 'EMP-002', name: 'Clara', hiredRole: 'operator', role: 'operator', assignedMachineId: 'assembly', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'clara', experienceYears: 3.6, knowledge: 62, skill: 68, reliability: 84, initiative: 82, loyalty: 76, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false,
+        id: 'EMP-002', name: 'Clara', hiredRole: 'operator', role: 'operator', assignedMachineId: 'assembly', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'clara', experienceYears: 3.6, knowledge: 62, skill: 68,
+        competencies: createCompetenciesForRole('operator', 202, 68, {
+          operation: 70,
+          quality: 68,
+          safety: 64,
+          technical_knowledge: 62,
+          organization: 72,
+          maintenance: 42,
+          leadership: 66,
+          people_management: 64,
+          communication: 70,
+          analysis: 64,
+          negotiation: 54,
+          creativity: 56,
+          training: 58,
+          commercial: 48,
+        }),
+        reliability: 84, initiative: 82, loyalty: 76, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false,
         personality: 'ambitious',
         condition: createDefaultCondition({ hunger: 15, sleep: 15, stress: 16, motivation: 76 }),
+        workStatus: 'working', medicalLeave: null, behaviorEvidence: [], roleExperienceMin: { operator: 1728 },
         pressuredUntilMin: -1, restBreakUntilMin: -1, refusingUntilMin: -1, pressureCountToday: 0, onDayOff: false, pendingRequest: null, lastDialogue: null,
         history: [{ timeLabel: 'Admissão', event: 'Contratada como Operadora · lotada na Montagem M-02' }],
         activeBubble: null, nextBubbleAtMin: 26, colleagueTargetId: null, breakBehavior: 'working',
       },
       {
-        id: 'EMP-003', name: 'Tiago', hiredRole: 'operator', role: 'operator', assignedMachineId: 'packaging', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'tiago', experienceYears: 1.4, knowledge: 42, skill: 48, reliability: 68, initiative: 54, loyalty: 64, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false,
+        id: 'EMP-003', name: 'Tiago', hiredRole: 'operator', role: 'operator', assignedMachineId: 'packaging', shift: 1, salaryPerShift: 165, hiredAtMin: -3840, fgtsBalance: 105.6, shiftsWorked: 8, active: true, linkedWorkerId: 'tiago', experienceYears: 1.4, knowledge: 42, skill: 48,
+        competencies: createCompetenciesForRole('operator', 303, 48, {
+          operation: 49,
+          quality: 46,
+          safety: 48,
+          technical_knowledge: 44,
+          organization: 50,
+          maintenance: 32,
+          leadership: 38,
+          people_management: 44,
+          communication: 66,
+          analysis: 42,
+          negotiation: 54,
+          creativity: 52,
+          training: 36,
+          commercial: 62,
+        }),
+        reliability: 68, initiative: 54, loyalty: 64, promotionLevel: 0, overtimeUntilMin: -1, certifications: [], warnings: [], hrCaseOpen: false,
         personality: 'talkative',
         condition: createDefaultCondition({ hunger: 20, sleep: 20, stress: 19, motivation: 64 }),
+        workStatus: 'working', medicalLeave: null, behaviorEvidence: [], roleExperienceMin: { operator: 672 },
         pressuredUntilMin: -1, restBreakUntilMin: -1, refusingUntilMin: -1, pressureCountToday: 0, onDayOff: false, pendingRequest: null, lastDialogue: null,
         history: [{ timeLabel: 'Admissão', event: 'Contratado como Operador · lotado na Embalagem E-03' }],
         activeBubble: null, nextBubbleAtMin: 34, colleagueTargetId: null, breakBehavior: 'working',
@@ -689,7 +799,12 @@ export function createInitialManagementState(): ManagementState {
     maintenanceLogs: [],
     callerCredibility: {},
     nextTicketSeq: 1,
+    safetyIncidents: [],
+    situationInterpretations: [],
   };
+  for (const emp of state.employees) {
+    syncLegacySkillFields(emp);
+  }
   postAccounting(state, 'capital', 'Capital inicial da empresa', 18000, 0);
   refreshCandidates(state, 0);
   return state;
@@ -1010,15 +1125,19 @@ export function updateManagement(
     state.lastPayrollShift = payrollShift;
   }
 
-  // Evolução profissional, desgaste e rotatividade ao fechamento de cada turno.
+  ensureManagementArchitecture(state);
+  advanceEmployeeWorkStatuses(state, absoluteTimeMin);
+
+  // Evolução profissional direcionada pela prática do cargo, desgaste e rotatividade ao fechamento de cada turno.
   const completedForDevelopment = Math.floor(elapsedMin / 480);
   while (state.lastTurnoverCheckShift < completedForDevelopment) {
     state.lastTurnoverCheckShift += 1;
-    const employeesThisShift = state.employees.filter((employee) => employee.active && employee.shift === state.lastTurnoverCheckShift);
+    const employeesThisShift = state.employees.filter(
+      (employee) => isEmployeeAvailableForDuty(employee) && employee.shift === state.lastTurnoverCheckShift
+    );
     for (const employee of employeesThisShift) {
       employee.experienceYears = Math.round((employee.experienceYears + 0.025) * 1000) / 1000;
-      employee.skill = Math.min(100, employee.skill + 0.25);
-      employee.knowledge = Math.min(100, employee.knowledge + 0.15);
+      applyPracticalExperienceGrowth(employee, 1);
       const retention = state.workerMorale * 0.32 + employee.loyalty * 0.42 + (state.facilities.some((facility) => facility.type === 'hr_office' && facility.constructionRemainingMin <= 0 && !facility.issue) ? 13 : 0) + (state.facilities.some((facility) => facility.type === 'recreation_area' && facility.constructionRemainingMin <= 0 && !facility.issue) ? 8 : 0);
       const risk = Math.max(0, 58 - retention) / 100;
       const deterministic = ((employee.id.charCodeAt(employee.id.length - 1) * 17 + state.companyDay * 23 + state.lastTurnoverCheckShift * 11) % 100) / 100;
@@ -1062,7 +1181,7 @@ export function updateManagement(
   }
 
   const onDuty = state.employees.filter((employee) => {
-    if (!employee.active || employee.onDayOff) return false;
+    if (!isEmployeeAvailableForDuty(employee)) return false;
     const shiftStart = (employee.shift - 1) * 480;
     const shiftEnd = employee.shift * 480;
     const absoluteShiftEnd = state.totalElapsedMin + shiftEnd;
@@ -1070,9 +1189,7 @@ export function updateManagement(
     const inAuthorizedOvertime = employee.overtimeUntilMin >= absoluteTimeMin && absoluteTimeMin >= absoluteShiftEnd && absoluteTimeMin <= absoluteShiftEnd + 120;
     return inRegularShift || inAuthorizedOvertime;
   });
-  const supervisorsAvailable = onDuty.filter((employee) => employee.role === 'supervisor' && !['coffee_break', 'chatting', 'bathroom', 'resting', 'napping', 'slacking', 'wandering', 'loitering', 'seeking_colleague', 'refusing', 'training'].includes(employee.breakBehavior ?? 'working'));
-  const attentiveSupervisor = supervisorsAvailable.some((employee) => employee.initiative >= 68 && employee.reliability >= 55);
-  const weakSupervisor = supervisorsAvailable.length > 0 && !attentiveSupervisor;
+  const supervision = evaluateTeamSupervision(onDuty, state.activeShift, absoluteTimeMin);
   const trainingIds = new Set(state.trainingAssignments.map((assignment) => assignment.employeeId));
 
   // Funcionários sem avatar operacional próprio também executam rotinas, recusa e pausas visíveis.
@@ -1106,13 +1223,23 @@ export function updateManagement(
       const elapsedAway = absoluteTimeMin - (employee.breakStartedAtMin ?? absoluteTimeMin);
       const naturalReturn = elapsedAway >= 14;
       const caughtBySupervisor =
-        (attentiveSupervisor && elapsedAway >= 7) ||
-        (weakSupervisor && elapsedAway >= 24);
+        supervision.hasSupervisor &&
+        supervision.leadSupervisor?.id !== employee.id &&
+        elapsedAway >= supervision.unproductiveDetectionMin;
       if (caughtBySupervisor || naturalReturn) {
+        const awayKind = employee.breakBehavior;
         employee.breakBehavior = 'working';
         employee.colleagueTargetId = null;
         employee.nextBreakAtMin = absoluteTimeMin + 112;
         if (caughtBySupervisor) {
+          recordBehaviorEvidence(employee, {
+            kind: awayKind === 'slacking' || awayKind === 'napping' || awayKind === 'loitering' ? 'absence_from_station' : 'extended_break',
+            timeMin: absoluteTimeMin,
+            observedByEmployeeId: supervision.leadSupervisor?.id,
+            observedByRole: 'supervisor',
+            summary: `Supervisor encontrou ${employee.name} fora do posto (${Math.round(elapsedAway)} min).`,
+            verified: true,
+          });
           warnEmployee(state, employee.id, elapsedMin, 'Retorno ao posto solicitado pelo supervisor');
           emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} retornou ao posto`, 'O supervisor percebeu a ausência e solicitou o retorno ao trabalho.');
         }
@@ -1123,7 +1250,10 @@ export function updateManagement(
         employee.personality === 'distracted' ||
         employee.personality === 'gossip';
       const isDedicated =
-        employee.personality === 'dedicated' || employee.personality === 'responsible';
+        employee.personality === 'dedicated' ||
+        employee.personality === 'responsible' ||
+        employee.personality === 'proactive' ||
+        employee.personality === 'honest';
       if (
         absoluteTimeMin >= employee.nextBreakAtMin &&
         (state.workerFatigue > (isDedicated ? 26 : 18) ||
@@ -1183,16 +1313,32 @@ export function updateManagement(
   state.managersOnDuty = productiveDuty.filter((employee) => employee.role === 'manager').length;
   state.cleanersOnDuty = productiveDuty.filter((employee) => employee.role === 'cleaner').length;
   const activeOperators = productiveDuty.filter((employee) => employee.role === 'operator' || employee.assignedMachineId !== null);
-  state.averageSkill = activeOperators.length ? activeOperators.reduce((sum, employee) => sum + employee.skill, 0) / activeOperators.length : 0;
+  state.averageSkill = activeOperators.length
+    ? activeOperators.reduce(
+        (sum, employee) => sum + computeRoleCompetencyScore(employee.competencies, 'operator'),
+        0
+      ) / activeOperators.length
+    : 0;
   state.averageKnowledge = activeOperators.length ? activeOperators.reduce((sum, employee) => sum + employee.knowledge, 0) / activeOperators.length : 0;
-  const hrOnDuty = productiveDuty.filter((employee) => employee.role === 'hr').length;
-  const salesOnDuty = productiveDuty.filter((employee) => employee.role === 'sales').length;
-  const researchersOnDuty = productiveDuty.filter((employee) => employee.role === 'researcher').length;
-  const qualityOnDuty = productiveDuty.filter((employee) => employee.role === 'quality').length;
-  const marketersOnDuty = productiveDuty.filter((employee) => employee.role === 'marketer').length;
-  const engineersOnDuty = productiveDuty.filter((employee) => employee.role === 'engineer').length;
-  const trainersOnDuty = productiveDuty.filter((employee) => employee.role === 'trainer').length;
-  state.qualityInspections += qualityOnDuty * dt * 0.08;
+  const hrDutyList = productiveDuty.filter((employee) => employee.role === 'hr');
+  const salesDutyList = productiveDuty.filter((employee) => employee.role === 'sales');
+  const researcherDutyList = productiveDuty.filter((employee) => employee.role === 'researcher');
+  const qualityDutyList = productiveDuty.filter((employee) => employee.role === 'quality');
+  const marketerDutyList = productiveDuty.filter((employee) => employee.role === 'marketer');
+  const engineerDutyList = productiveDuty.filter((employee) => employee.role === 'engineer');
+  const trainerDutyList = productiveDuty.filter((employee) => employee.role === 'trainer');
+  const hrOnDuty = hrDutyList.length;
+  const salesOnDuty = salesDutyList.length;
+  const researchersOnDuty = researcherDutyList.length;
+  const qualityOnDuty = qualityDutyList.length;
+  const marketersOnDuty = marketerDutyList.length;
+  const engineersOnDuty = engineerDutyList.length;
+  const trainersOnDuty = trainerDutyList.length;
+  const qualityCapSum = qualityDutyList.reduce(
+    (sum, emp) => sum + resolveEmployeeCapability(emp, { activity: 'quality' }).speedMultiplier,
+    0
+  );
+  state.qualityInspections += qualityCapSum * dt * 0.08;
   const operatorCoverage = Math.min(1, state.operatorsOnDuty / 3);
   state.staffingMultiplier = 0.32 + operatorCoverage * 0.68;
 
@@ -1226,7 +1372,15 @@ export function updateManagement(
     + (has('vending') ? 0.004 : 0)
     + (has('recreation_area') ? 0.014 : 0);
   state.workerFatigue = Math.max(0, Math.min(100, state.workerFatigue + dt * (0.034 - recovery - state.cleanersOnDuty * 0.002)));
-  const moraleChange = (has('cafeteria') ? 0.012 : 0) + (has('rest_area') ? 0.008 : 0) + (has('locker_room') ? 0.003 : 0) + (has('vending') ? 0.002 : 0) + (has('recreation_area') ? 0.016 : 0) + state.supervisorsOnDuty * 0.003 + state.cleanersOnDuty * 0.002 - (state.workerFatigue > 60 ? 0.014 : 0.002);
+  const moraleChange =
+    (has('cafeteria') ? 0.012 : 0) +
+    (has('rest_area') ? 0.008 : 0) +
+    (has('locker_room') ? 0.003 : 0) +
+    (has('vending') ? 0.002 : 0) +
+    (has('recreation_area') ? 0.016 : 0) +
+    supervision.moraleDriftPerMin +
+    state.cleanersOnDuty * 0.002 -
+    (state.workerFatigue > 60 ? 0.014 : 0.002);
   state.workerMorale = Math.max(15, Math.min(100, state.workerMorale + dt * moraleChange));
 
   const adminPresent = has('admin_office');
@@ -1348,23 +1502,36 @@ export function updateManagement(
       );
     }
   }
-  // Cursos seguem consumindo o tempo do turno; funcionário em aula sai temporariamente da linha.
+  // Cursos seguem consumindo o tempo do turno; conclusão desenvolve competências-alvo específicas.
+  const trainerSpeedBonus = trainerDutyList.reduce(
+    (sum, emp) => sum + resolveEmployeeCapability(emp, { activity: 'training' }).speedMultiplier * 0.14,
+    0
+  );
+  const hrTrainingBonus = hrDutyList.reduce(
+    (sum, emp) => sum + resolveEmployeeCapability(emp, { activity: 'hr' }).speedMultiplier * 0.05,
+    0
+  );
   for (const assignment of [...state.trainingAssignments]) {
-    assignment.remainingMin = Math.max(0, assignment.remainingMin - dt * (1 + (trainingPresent ? 0.20 : 0) + trainersOnDuty * 0.14 + hrOnDuty * 0.05));
+    assignment.remainingMin = Math.max(
+      0,
+      assignment.remainingMin - dt * (1 + (trainingPresent ? 0.2 : 0) + trainerSpeedBonus + hrTrainingBonus)
+    );
     if (assignment.remainingMin <= 0) {
       const employee = state.employees.find((item) => item.id === assignment.employeeId && item.active);
       if (employee) {
-        employee.skill = Math.min(100, employee.skill + assignment.skillGain + (hrOnDuty > 0 ? 2 : 0));
-        employee.knowledge = Math.min(100, employee.knowledge + assignment.knowledgeGain + (trainingPresent ? 3 : 0));
+        const gainMult = 1 + (trainingPresent ? 0.12 : 0) + (trainersOnDuty > 0 ? 0.1 : 0) + (hrOnDuty > 0 ? 0.06 : 0);
+        applyTrainingCompetencyGains(employee, assignment.courseId, gainMult);
         if (!employee.certifications.includes(assignment.certification)) {
           employee.certifications.push(assignment.certification);
         }
         employee.loyalty = Math.min(100, employee.loyalty + 3);
-        employee.breakBehavior = 'working';
+        if (employee.breakBehavior === 'training') {
+          employee.breakBehavior = 'working';
+        }
         recordEmployeeHistory(state, employee, `Concluiu curso: ${assignment.courseName}`, elapsedMin);
       }
       state.trainingAssignments = state.trainingAssignments.filter((item) => item.id !== assignment.id);
-      emitManagementEvent(emit, elapsedMin, 'management', `Curso concluído: ${assignment.courseName}`, `${employeeName(state, assignment.employeeId)} recebeu certificação e melhorou sua qualificação.`);
+      emitManagementEvent(emit, elapsedMin, 'management', `Curso concluído: ${assignment.courseName}`, `${employeeName(state, assignment.employeeId)} recebeu certificação e evoluiu nas competências do curso.`);
     }
   }
 
@@ -1373,7 +1540,7 @@ export function updateManagement(
     facilityBonus += getFacilityDefinition(facility.type).productivityBonus;
     if (state.cleanersOnDuty > 0) facility.condition = Math.min(100, facility.condition + dt * state.cleanersOnDuty * 0.0015);
   }
-  facilityBonus += Math.min(0.05, state.supervisorsOnDuty * 0.022) + Math.min(0.035, state.mechanicsOnDuty * 0.012);
+  facilityBonus += Math.min(0.035, state.mechanicsOnDuty * 0.012);
   if (hrPresent && hrOnDuty) facilityBonus += Math.min(0.025, hrOnDuty * 0.012);
   if (qualityPresent && qualityOnDuty) facilityBonus += Math.min(0.03, qualityOnDuty * 0.012);
   if (rdPresent && engineersOnDuty) facilityBonus += Math.min(0.035, engineersOnDuty * 0.016);
@@ -1385,7 +1552,17 @@ export function updateManagement(
   const competenceFactor = 0.72 + Math.max(0, state.averageSkill) * 0.0028;
   const knowledgeFactor = 0.88 + Math.max(0, state.averageKnowledge) * 0.0014;
   const overtimePenalty = state.overtimeUntilMin >= absoluteTimeMin ? 0.025 : 0;
-  state.productivityMultiplier = Math.max(0.25, Math.min(1.42, (1 + facilityBonus - fatiguePenalty + moraleBonus - adminPenalty - overtimePenalty) * state.staffingMultiplier * competenceFactor * knowledgeFactor));
+  state.productivityMultiplier = Math.max(
+    0.25,
+    Math.min(
+      1.42,
+      (1 + facilityBonus - fatiguePenalty + moraleBonus - adminPenalty - overtimePenalty) *
+        state.staffingMultiplier *
+        competenceFactor *
+        knowledgeFactor *
+        supervision.teamProductivityFactor
+    )
+  );
 
   // Problemas próprios das instalações: surgem uma vez por turno e têm solução operacional.
   for (const facility of state.facilities) {
@@ -1685,7 +1862,17 @@ export function startTraining(state: ManagementState, employeeId: string, course
   postAccounting(state, 'training', `Curso: ${course.name} · ${employee.name}`, -cost, elapsedMin);
   const assignment: TrainingAssignment = {
     id: `TRN-${state.companyDay}-${state.trainingAssignments.length + 1}-${employee.id}`,
-    employeeId, courseId, courseName: course.name, durationMin: Math.round(course.durationMin * multiplier), remainingMin: Math.round(course.durationMin * multiplier), cost, skillGain: course.skillGain, knowledgeGain: course.knowledgeGain, certification: course.certification, startedAtMin: elapsedMin,
+    employeeId,
+    courseId,
+    courseName: course.name,
+    durationMin: Math.round(course.durationMin * multiplier),
+    remainingMin: Math.round(course.durationMin * multiplier),
+    cost,
+    skillGain: course.skillGain,
+    knowledgeGain: course.knowledgeGain,
+    competencyGains: { ...TRAINING_COMPETENCY_TARGETS[courseId] },
+    certification: course.certification,
+    startedAtMin: elapsedMin,
   };
   state.trainingAssignments.push(assignment);
   state.trainingCostToday += cost;
@@ -1696,7 +1883,7 @@ export function startTraining(state: ManagementState, employeeId: string, course
 
 export function promoteEmployee(state: ManagementState, employeeId: string, elapsedMin: number): boolean {
   const employee = state.employees.find((item) => item.id === employeeId && item.active);
-  if (!employee || employee.promotionLevel >= 3 || employee.skill < 62 + employee.promotionLevel * 8 || employee.experienceYears < 1 + employee.promotionLevel) return false;
+  if (!employee || !canPromoteEmployee(employee)) return false;
   const raise = Math.ceil(employee.salaryPerShift * 0.10);
   employee.salaryPerShift += raise;
   employee.promotionLevel += 1;
@@ -1783,7 +1970,12 @@ export function advanceToNextCompanyDay(state: ManagementState, previousDayDurat
     emp.nextBubbleAtMin = state.totalElapsedMin + 14 + ((emp.id.charCodeAt(emp.id.length - 1) * 7) % 24);
     emp.colleagueTargetId = null;
     emp.pendingRequest = null;
-    if (emp.breakBehavior && emp.breakBehavior !== 'working' && emp.breakBehavior !== 'training') {
+    if (
+      emp.workStatus !== 'medical_leave' &&
+      emp.breakBehavior &&
+      emp.breakBehavior !== 'working' &&
+      emp.breakBehavior !== 'training'
+    ) {
       emp.breakBehavior = 'working';
     }
     if (emp.condition) {
@@ -1795,6 +1987,7 @@ export function advanceToNextCompanyDay(state: ManagementState, previousDayDurat
       emp.condition.motivation = Math.min(92, emp.condition.motivation + 8);
     }
   }
+  advanceEmployeeWorkStatuses(state, state.totalElapsedMin);
   refreshCandidates(state, state.totalElapsedMin);
 }
 
@@ -1850,14 +2043,26 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
     trip: { ...state.trip },
     employees: state.employees.map((item) => ({
       ...item,
+      competencies: item.competencies ? { ...item.competencies } : createCompetenciesForRole(item.role, 1, item.skill),
+      medicalLeave: item.medicalLeave ? { ...item.medicalLeave } : null,
+      behaviorEvidence: (item.behaviorEvidence ?? []).map((ev) => ({ ...ev })),
+      roleExperienceMin: item.roleExperienceMin ? { ...item.roleExperienceMin } : undefined,
       certifications: [...item.certifications],
       warnings: [...(item.warnings ?? [])],
       condition: { ...item.condition },
       history: [...(item.history ?? [])],
       activeBubble: item.activeBubble ? { ...item.activeBubble } : null,
     })),
-    candidates: state.candidates.map((item) => ({ ...item, interviewed: [...item.interviewed], revealed: { ...item.revealed } })),
-    trainingAssignments: state.trainingAssignments.map((item) => ({ ...item })),
+    candidates: state.candidates.map((item) => ({
+      ...item,
+      competencies: item.competencies ? { ...item.competencies } : undefined,
+      interviewed: [...item.interviewed],
+      revealed: { ...item.revealed },
+    })),
+    trainingAssignments: state.trainingAssignments.map((item) => ({
+      ...item,
+      competencyGains: item.competencyGains ? { ...item.competencyGains } : undefined,
+    })),
     pendingNightMaintenance: state.pendingNightMaintenance.map((item) => ({ ...item })),
     maintenanceFallback: { ...state.maintenanceFallback },
     finishedGoodsByProduct: { ...state.finishedGoodsByProduct },
@@ -1882,6 +2087,14 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
       partsUsed: log.partsUsed.map((p) => ({ ...p })),
     })),
     callerCredibility: credCopy,
+    safetyIncidents: (state.safetyIncidents ?? []).map((inc) => ({
+      ...inc,
+      causalChain: inc.causalChain.map((f) => ({ ...f })),
+    })),
+    situationInterpretations: (state.situationInterpretations ?? []).map((interp) => ({
+      ...interp,
+      possibleAlternativeCauses: [...interp.possibleAlternativeCauses],
+    })),
     ledger: state.ledger.map((item) => ({ ...item })),
   };
 }

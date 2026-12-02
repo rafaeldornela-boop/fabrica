@@ -90,6 +90,135 @@ export interface InstalledAuxMachine {
   paintFinishValueBonus?: number;
 }
 
+export type CompetencyId =
+  | 'operation'
+  | 'maintenance'
+  | 'leadership'
+  | 'people_management'
+  | 'organization'
+  | 'communication'
+  | 'analysis'
+  | 'technical_knowledge'
+  | 'quality'
+  | 'safety'
+  | 'negotiation'
+  | 'creativity'
+  | 'training'
+  | 'commercial';
+
+export type EmployeeCompetencies = Record<CompetencyId, number>;
+
+export type EmployeeActivityType =
+  | 'production'
+  | 'maintenance'
+  | 'supervision'
+  | 'hr'
+  | 'quality'
+  | 'training'
+  | 'management'
+  | 'sales'
+  | 'research'
+  | 'cleaning'
+  | 'safety_prevention'
+  | 'commissioning';
+
+export type EmployeeWorkStatus = 'working' | 'incident' | 'medical_leave' | 'returning';
+
+export interface MedicalLeaveRecord {
+  incidentId?: string;
+  reason: string;
+  startedAtMin: number;
+  expectedReturnAtMin: number;
+  returningUntilMin: number;
+  certificatePresented: boolean;
+  shiftsUnavailable: number;
+}
+
+export type BehaviorEvidenceKind =
+  | 'absence_from_station'
+  | 'extended_break'
+  | 'inconsistent_story'
+  | 'claimed_unperformed_task'
+  | 'hid_error'
+  | 'proactive_alert'
+  | 'helped_colleague'
+  | 'steady_unsupervised_work'
+  | 'pressure_friction'
+  | 'safety_prevention';
+
+export interface BehaviorEvidenceEntry {
+  id: string;
+  kind: BehaviorEvidenceKind;
+  timeMin: number;
+  observedByEmployeeId?: string;
+  observedByRole?: EmployeeRole;
+  summary: string;
+  machineId?: MachineId;
+  verified?: boolean;
+}
+
+export type UnderlyingSituationCause =
+  | 'fatigue'
+  | 'illness'
+  | 'personal_issue'
+  | 'technical_difficulty'
+  | 'faulty_machine'
+  | 'low_motivation'
+  | 'slacking'
+  | 'dishonesty';
+
+export interface SituationInterpretation {
+  id: string;
+  employeeId: string;
+  observerId?: string;
+  observerRole: EmployeeRole | 'player';
+  timeMin: number;
+  apparentSummary: string;
+  apparentCause: UnderlyingSituationCause;
+  trueCause: UnderlyingSituationCause;
+  misinterpreted: boolean;
+  possibleAlternativeCauses: UnderlyingSituationCause[];
+}
+
+export type IncidentCauseFactorKind =
+  | 'machine_condition'
+  | 'employee_behavior'
+  | 'low_competency'
+  | 'fatigue_condition'
+  | 'supervision_gap'
+  | 'procedure_skip'
+  | 'environment';
+
+export interface IncidentCauseFactor {
+  kind: IncidentCauseFactorKind;
+  weight: number;
+  description: string;
+}
+
+export interface SafetyRiskAssessment {
+  riskScore: number;
+  riskLevel: 'low' | 'elevated' | 'high' | 'critical';
+  factors: IncidentCauseFactor[];
+  preventedBySupervisor: boolean;
+  preventedByEmployee: boolean;
+  preventingEmployeeId?: string;
+  causalSummary: string;
+}
+
+export interface WorkplaceIncident {
+  id: string;
+  kind: 'near_miss' | 'minor_injury' | 'operational_accident' | 'medical_issue';
+  employeeId: string;
+  machineId?: MachineId;
+  occurredAtMin: number;
+  causalChain: IncidentCauseFactor[];
+  prevented: boolean;
+  preventedByEmployeeId?: string;
+  resultedInLeave: boolean;
+  resolved: boolean;
+  summary: string;
+}
+
 export interface CandidateState {
   id: string;
   name: string;
@@ -100,6 +229,8 @@ export interface CandidateState {
   initiative: number;
   loyalty: number;
   preferredRole: EmployeeRole;
+  competencies?: EmployeeCompetencies;
+  personality?: WorkerPersonality;
   interviewed: InterviewTopic[];
   revealed: Partial<Record<InterviewTopic, string>>;
   availableUntilMin: number;
@@ -115,6 +246,7 @@ export interface TrainingAssignment {
   cost: number;
   skillGain: number;
   knowledgeGain: number;
+  competencyGains?: Partial<Record<CompetencyId, number>>;
   certification: string;
   startedAtMin: number;
 }
@@ -236,7 +368,12 @@ export type WorkerPersonality =
   | 'explosive'
   | 'insecure'
   | 'competitive'
-  | 'responsible';
+  | 'responsible'
+  | 'proactive'
+  | 'balanced'
+  | 'honest'
+  | 'manipulative'
+  | 'collaborative';
 
 export interface OperatorCondition {
   hunger: number;      // 0..100 (internal only, never bar-rendered)
@@ -268,7 +405,8 @@ export type WorkerBehavior =
   | 'refusing'
   | 'complaining'
   | 'training'
-  | 'day_off';
+  | 'day_off'
+  | 'medical_leave';
 
 export interface EmployeeBubble {
   text: string;
@@ -691,7 +829,8 @@ export type EmployeeBehavior =
   | 'refusing'
   | 'complaining'
   | 'training'
-  | 'day_off';
+  | 'day_off'
+  | 'medical_leave';
 
 export interface EmployeeState {
   id: string;
@@ -707,8 +846,11 @@ export interface EmployeeState {
   active: boolean;
   linkedWorkerId?: WorkerId;
   experienceYears: number;
+  /** Internal legacy shadow of weighted role competency; never expose raw % in UI. */
   knowledge: number;
+  /** Internal legacy shadow of weighted role competency; never expose raw % in UI. */
   skill: number;
+  competencies: EmployeeCompetencies;
   reliability: number;
   initiative: number;
   loyalty: number;
@@ -719,6 +861,10 @@ export interface EmployeeState {
   hrCaseOpen: boolean;
   personality: WorkerPersonality;
   condition: OperatorCondition;
+  workStatus: EmployeeWorkStatus;
+  medicalLeave: MedicalLeaveRecord | null;
+  behaviorEvidence: BehaviorEvidenceEntry[];
+  roleExperienceMin?: Partial<Record<EmployeeRole, number>>;
   pressuredUntilMin: number;
   restBreakUntilMin: number;
   refusingUntilMin: number;
@@ -843,6 +989,8 @@ export interface ManagementState {
   maintenanceLogs: MaintenanceServiceLog[];
   callerCredibility: Record<string, CallerCredibilityRecord>;
   nextTicketSeq: number;
+  safetyIncidents: WorkplaceIncident[];
+  situationInterpretations: SituationInterpretation[];
 }
 
 export interface SimulationSnapshot {

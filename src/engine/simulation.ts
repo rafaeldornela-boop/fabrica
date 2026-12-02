@@ -56,7 +56,20 @@ import {
   startEquipmentTechResearch as startManagementEquipmentTechResearch,
   buySparePart as buyManagementSparePart,
   buySpecialTool as buyManagementSpecialTool,
+  syncDutyCounts,
 } from './factoryManagement';
+import {
+  clampCompetency,
+  evaluateSituationInterpretation,
+  evaluateTeamSupervision,
+  evaluateWorkplaceSafetyRisk,
+  isEmployeeAvailableForDuty,
+  placeEmployeeOnMedicalLeave,
+  recordBehaviorEvidence,
+  resolveEmployeeCapability,
+  syncLegacySkillFields,
+  triggerEmployeeIncident,
+} from './employeeEngine';
 import {
   PARTS_BENCH_COORDS,
   computeMechanicProfile,
@@ -138,7 +151,6 @@ import {
 } from './types';
 import {
   buildLivingDialogue,
-  computeOperatorEffectiveness,
   createInitialWorkers,
   generateSpontaneousBubble,
   getStationCoords,
@@ -764,7 +776,7 @@ export class SimulationEngine {
 
   public pressureEmployee(employeeId: string): boolean {
     const employee = this.management.employees.find((item) => item.id === employeeId && item.active);
-    if (!employee || employee.onDayOff) return false;
+    if (!employee || !isEmployeeAvailableForDuty(employee)) return false;
     if (employee.linkedWorkerId) return this.pressureWorker(employee.linkedWorkerId);
     const absNow = this.getAbsoluteNowMin();
 
@@ -791,6 +803,14 @@ export class SimulationEngine {
       employee.breakBehavior = 'working';
       employee.pressuredUntilMin = absNow + 75;
     }
+    if (reaction.refusesWork || reaction.stressDelta >= 22) {
+      recordBehaviorEvidence(employee, {
+        kind: 'pressure_friction',
+        timeMin: absNow,
+        summary: reaction.timelineNote,
+        verified: true,
+      });
+    }
     employee.lastDialogue = reaction.reactionLine;
     employee.activeBubble = {
       text: reaction.reactionLine.replace(/^"|"$/g, '').slice(0, 44),
@@ -812,6 +832,116 @@ export class SimulationEngine {
       description: reaction.timelineNote,
     });
     return true;
+  }
+
+  public evaluateStationSafetyRisk(machineId: MachineId, procedureSkipped = false) {
+    const absNow = this.getAbsoluteNowMin();
+    const machine = this.machines[machineId];
+    const emp = this.getAssignedEmployeeForMachine(machineId);
+    if (!machine || !emp) return null;
+    const supervision = evaluateTeamSupervision(
+      this.management.employees,
+      this.management.activeShift,
+      absNow
+    );
+    const comm = computeCommissioningPenalties(machine.commissioningChecklist);
+    return evaluateWorkplaceSafetyRisk({
+      employee: emp,
+      machineWear: machine.wear,
+      machineFaultActive: Boolean(machine.spontaneousFault),
+      commissioningIncomplete: comm.wearPendingRatio > 0 || comm.qualityPendingRatio > 0,
+      procedureSkipped,
+      supervision,
+      environmentScore: emp.condition.environment,
+    });
+  }
+
+  public registerEmployeeIncidentAndLeave(
+    employeeId: string,
+    params: {
+      kind: 'near_miss' | 'minor_injury' | 'operational_accident' | 'medical_issue';
+      machineId?: MachineId;
+      summary: string;
+      leaveDurationMin?: number;
+      returningRampMin?: number;
+      certificatePresented?: boolean;
+      procedureSkipped?: boolean;
+    }
+  ) {
+    const absNow = this.getAbsoluteNowMin();
+    const emp = this.management.employees.find((e) => e.id === employeeId && e.active);
+    if (!emp) return { incident: null, leave: null };
+    const risk = params.machineId
+      ? this.evaluateStationSafetyRisk(params.machineId, Boolean(params.procedureSkipped))
+      : null;
+    const incident = triggerEmployeeIncident(this.management, employeeId, {
+      kind: params.kind,
+      machineId: params.machineId,
+      occurredAtMin: absNow,
+      causalChain: risk?.factors ?? [
+        {
+          kind: 'fatigue_condition',
+          weight: 0.5,
+          description: params.summary,
+        },
+      ],
+      summary: params.summary,
+      prevented: Boolean(risk?.preventedBySupervisor || risk?.preventedByEmployee),
+      preventedByEmployeeId: risk?.preventingEmployeeId,
+    });
+    let leave = null;
+    if (incident && !incident.prevented && (params.leaveDurationMin ?? 0) > 0) {
+      leave = placeEmployeeOnMedicalLeave(this.management, employeeId, {
+        incidentId: incident.id,
+        reason: params.summary,
+        startedAtMin: absNow,
+        leaveDurationMin: params.leaveDurationMin!,
+        returningRampMin: params.returningRampMin ?? 120,
+        certificatePresented: params.certificatePresented ?? true,
+        timeLabel: `D${this.management.companyDay} ${formatShiftTime(this.clock.elapsedMin)}`,
+      });
+      syncDutyCounts(this.management, absNow);
+      this.syncMachineAssignedEmployees();
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        machineId: params.machineId,
+        title: `Afastamento médico · ${emp.name}`,
+        description: `${emp.name} apresentou atestado (${params.summary}) e foi afastado temporariamente da escala.`,
+      });
+    }
+    return { incident, leave };
+  }
+
+  public evaluateEmployeeSituationInterpretation(
+    employeeId: string,
+    trueCause: Parameters<typeof evaluateSituationInterpretation>[0]['trueCause'],
+    observerId?: string,
+    seed?: number
+  ) {
+    const absNow = this.getAbsoluteNowMin();
+    const employee = this.management.employees.find((e) => e.id === employeeId && e.active);
+    if (!employee) return null;
+    const supervision = evaluateTeamSupervision(
+      this.management.employees,
+      this.management.activeShift,
+      absNow
+    );
+    const observer = observerId
+      ? this.management.employees.find((e) => e.id === observerId && e.active) ?? null
+      : supervision.leadSupervisor;
+    const interpretation = evaluateSituationInterpretation({
+      employee,
+      observer,
+      trueCause,
+      timeMin: absNow,
+      seed,
+    });
+    this.management.situationInterpretations.push(interpretation);
+    if (this.management.situationInterpretations.length > 40) {
+      this.management.situationInterpretations = this.management.situationInterpretations.slice(-40);
+    }
+    return interpretation;
   }
 
   public grantEmployeeRaise(employeeId: string): boolean {
@@ -1144,10 +1274,9 @@ export class SimulationEngine {
     const shift = this.management.activeShift;
     return this.management.employees.filter(
       (e) =>
-        e.active &&
+        isEmployeeAvailableForDuty(e) &&
         e.role === 'mechanic' &&
         e.shift === shift &&
-        !e.onDayOff &&
         e.refusingUntilMin <= absNow &&
         e.breakBehavior !== 'training'
     );
@@ -1428,14 +1557,18 @@ export class SimulationEngine {
     const activeMechs = this.getActiveMechanicsInShift();
     if (activeMechs.length === 0) return;
 
-    const supervisors = this.management.employees.filter(
-      (e) =>
-        e.active &&
-        e.shift === this.management.activeShift &&
-        e.role === 'supervisor' &&
-        !e.onDayOff &&
-        (e.breakBehavior ?? 'working') === 'working'
+    const supervision = evaluateTeamSupervision(
+      this.management.employees,
+      this.management.activeShift,
+      absNow
     );
+    const activeLeadSupervisor =
+      supervision.hasSupervisor &&
+      supervision.leadSupervisor &&
+      (supervision.leadSupervisor.breakBehavior ?? 'working') === 'working' &&
+      supervision.issuePerceptionScore >= 0.42
+        ? supervision.leadSupervisor
+        : null;
 
     const targets: Array<{
       key: string;
@@ -1481,19 +1614,23 @@ export class SimulationEngine {
       if (alreadyOpen) continue;
 
       const op = target.machineId ? this.getAssignedEmployeeForMachine(target.machineId) : null;
-      const opWorking = op && !op.onDayOff && op.refusingUntilMin <= absNow && (op.breakBehavior ?? 'working') === 'working';
+      const opWorking =
+        op &&
+        isEmployeeAvailableForDuty(op) &&
+        op.refusingUntilMin <= absNow &&
+        (op.breakBehavior ?? 'working') === 'working';
 
       if (target.realFault && target.realFault !== 'preventive_wear') {
         const urgent =
           (target.machineId && Boolean(this.machines[target.machineId].spontaneousFault)) ||
           Boolean(target.aux?.faultKind);
-        if (opWorking || supervisors.length > 0) {
+        if (opWorking || activeLeadSupervisor) {
           this.createMaintenanceCall({
             machineId: target.machineId,
             auxMachineId: target.aux?.id,
             source: opWorking ? 'operator' : 'supervisor',
-            callerEmployeeId: opWorking ? op!.id : supervisors[0].id,
-            callerName: opWorking ? op!.name : supervisors[0].name,
+            callerEmployeeId: opWorking ? op!.id : activeLeadSupervisor!.id,
+            callerName: opWorking ? op!.name : activeLeadSupervisor!.name,
             priority: urgent ? 'emergency' : 'corrective',
             stopMachine: urgent,
           });
@@ -1973,19 +2110,27 @@ export class SimulationEngine {
   private stepSupervisorMaintenanceAudit(absNow: number): void {
     if (absNow - this.lastSupervisorAuditAtMin < 4) return;
     this.lastSupervisorAuditAtMin = absNow;
-    const supervisors = this.management.employees.filter(
-      (e) =>
-        e.active &&
-        e.shift === this.management.activeShift &&
-        e.role === 'supervisor' &&
-        !e.onDayOff &&
-        (e.breakBehavior ?? 'working') === 'working' &&
-        e.initiative >= 52
+    const supervision = evaluateTeamSupervision(
+      this.management.employees,
+      this.management.activeShift,
+      absNow
     );
-    if (supervisors.length === 0) return;
+    if (
+      !supervision.hasSupervisor ||
+      !supervision.leadSupervisor ||
+      (supervision.leadSupervisor.breakBehavior ?? 'working') !== 'working' ||
+      supervision.issuePerceptionScore < 0.45
+    ) {
+      return;
+    }
 
     for (const ticket of this.management.maintenanceTickets) {
-      if (ticket.isFakingWork && ticket.fakingMinutesAccum >= 6.0 && !ticket.supervisorChecked && ticket.assignedMechanicId) {
+      if (
+        ticket.isFakingWork &&
+        ticket.fakingMinutesAccum >= supervision.maintenanceAuditThresholdMin &&
+        !ticket.supervisorChecked &&
+        ticket.assignedMechanicId
+      ) {
         this.verifyMechanicService(ticket.assignedMechanicId);
         return;
       }
@@ -2300,8 +2445,17 @@ export class SimulationEngine {
     const assignedEmp = this.getAssignedEmployeeForMachine(machineId);
     const worker = assignedEmp?.linkedWorkerId ? this.workers[assignedEmp.linkedWorkerId] : undefined;
     if (assignedEmp) {
-      assignedEmp.skill = Math.min(100, assignedEmp.skill + 3);
-      assignedEmp.knowledge = Math.min(100, assignedEmp.knowledge + 2);
+      if (assignedEmp.competencies) {
+        assignedEmp.competencies.operation = clampCompetency(assignedEmp.competencies.operation + 4);
+        assignedEmp.competencies.technical_knowledge = clampCompetency(
+          assignedEmp.competencies.technical_knowledge + 4
+        );
+        assignedEmp.competencies.safety = clampCompetency(assignedEmp.competencies.safety + 2);
+        syncLegacySkillFields(assignedEmp);
+      } else {
+        assignedEmp.skill = Math.min(100, assignedEmp.skill + 3);
+        assignedEmp.knowledge = Math.min(100, assignedEmp.knowledge + 2);
+      }
       assignedEmp.lastDialogue = '"Agora peguei o jeito, chefe! Tô fechando esse ajuste."';
     }
     if (worker) {
@@ -3273,8 +3427,14 @@ export class SimulationEngine {
     const trainingIds = new Set(this.management.trainingAssignments.map((t) => t.employeeId));
 
     const behaviorBefore = Object.fromEntries((['marcos', 'clara', 'tiago'] as WorkerId[]).map((id) => [id, this.workers[id].behavior])) as Record<WorkerId, string>;
-    const activeSupervisors = this.management.employees.filter((employee) => employee.active && employee.shift === this.management.activeShift && employee.role === 'supervisor' && !employee.onDayOff && !['coffee_break', 'chatting', 'bathroom', 'resting', 'napping', 'slacking', 'wandering', 'loitering', 'seeking_colleague', 'refusing', 'training'].includes(employee.breakBehavior ?? 'working'));
-    const supervisorInitiative = activeSupervisors.length ? Math.max(...activeSupervisors.map((employee) => employee.initiative)) : 0;
+    const supervision = evaluateTeamSupervision(
+      this.management.employees,
+      this.management.activeShift,
+      absNow
+    );
+    const supervisorInitiative = supervision.hasSupervisor
+      ? Math.round(supervision.effectiveQuality * 100)
+      : 0;
     const linkedEmployees: Partial<Record<WorkerId, EmployeeState>> = {};
     for (const emp of this.management.employees) {
       if (emp.active && emp.shift === this.management.activeShift && emp.linkedWorkerId) {
@@ -3286,7 +3446,7 @@ export class SimulationEngine {
       this.clock.elapsedMin, dt, this.factoryIssues, this.management.workerFatigue,
       this.management.workerMorale, this.management.supervisorsOnDuty, supervisorInitiative,
       this.management.facilities, this.management.cleanersOnDuty, linkedEmployees,
-      this.management.overtimeUntilMin >= absNow, absNow
+      this.management.overtimeUntilMin >= absNow, absNow, supervision
     );
     for (const workerId of ['marcos', 'clara', 'tiago'] as WorkerId[]) {
       const current = this.workers[workerId].behavior;
@@ -3448,34 +3608,41 @@ export class SimulationEngine {
   private getStationOperatorFactor(machineId: MachineId): { speedMultiplier: number; errorMultiplier: number } {
     const absNow = this.getAbsoluteNowMin();
     const emp = this.getAssignedEmployeeForMachine(machineId);
-    if (!emp) {
+    if (!emp || !isEmployeeAvailableForDuty(emp)) {
       return { speedMultiplier: 0.38, errorMultiplier: 1.46 };
     }
-    if (emp.onDayOff || emp.refusingUntilMin > absNow || emp.breakBehavior === 'training') {
+    if (emp.refusingUntilMin > absNow || emp.breakBehavior === 'training') {
       return { speedMultiplier: 0.45, errorMultiplier: 1.35 };
     }
     const worker = emp.linkedWorkerId ? this.workers[emp.linkedWorkerId] : undefined;
     const behavior = worker ? worker.behavior : (emp.breakBehavior ?? 'working');
     if (
-      ['coffee_break', 'chatting', 'bathroom', 'resting', 'napping', 'slacking', 'wandering', 'loitering', 'seeking_colleague', 'refusing'].includes(behavior)
+      ['coffee_break', 'chatting', 'bathroom', 'resting', 'napping', 'slacking', 'wandering', 'loitering', 'seeking_colleague', 'refusing', 'medical_leave'].includes(behavior)
     ) {
       return { speedMultiplier: 0.72, errorMultiplier: 1.25 };
     }
-    const isOperatorTrained =
-      emp.role === 'operator' || emp.certifications.includes('Operação industrial');
-    const roleCompatibility = isOperatorTrained
-      ? 1.0
-      : Math.min(0.96, 0.78 + (emp.skill / 100) * 0.16);
-    const eff = computeOperatorEffectiveness(
-      worker ? worker.condition : emp.condition,
-      emp.skill,
-      emp.experienceYears,
-      emp.certifications.length,
-      emp.pressuredUntilMin > absNow,
-      emp.personality,
-      roleCompatibility
+    const supervision = evaluateTeamSupervision(
+      this.management.employees,
+      this.management.activeShift,
+      absNow
     );
-    return { speedMultiplier: eff.speedMultiplier, errorMultiplier: eff.errorMultiplier };
+    const machine = this.machines[machineId];
+    const condSnapshot = worker ? worker.condition : emp.condition;
+    const empWithCond = worker ? { ...emp, condition: condSnapshot } : emp;
+    const cap = resolveEmployeeCapability(empWithCond, {
+      activity: 'production',
+      taskDifficulty: machine.modelTier >= 3 ? 0.72 : machine.modelTier === 2 ? 0.56 : 0.42,
+      supervised: supervision.hasSupervisor,
+      supervisorQuality: supervision.effectiveQuality,
+      pressured: emp.pressuredUntilMin > absNow,
+      machineCondition: machine.conservation,
+    });
+    // Supervisor competente eleva equipe mediana; supervisor ruim degrada mesmo bons operadores
+    const coachingBoost = cap.relevantCompetency < 66 ? 1 + supervision.coachingBoostForMediocre : 1;
+    return {
+      speedMultiplier: Math.max(0.45, Math.min(1.42, cap.speedMultiplier * coachingBoost)),
+      errorMultiplier: Math.max(0.42, cap.errorMultiplier / coachingBoost),
+    };
   }
 
   private advanceCommissioningProgress(machine: MachineState, dt: number): boolean {
@@ -3486,14 +3653,19 @@ export class SimulationEngine {
     }
     const item = machine.commissioningChecklist.find((c) => c.id === machine.activeCommissioningItemId);
     const emp = this.getAssignedEmployeeForMachine(machine.id);
-    const skill = emp?.skill ?? 45;
+    const commCap = emp
+      ? resolveEmployeeCapability(emp, { activity: 'commissioning', taskDifficulty: 0.65 })
+      : null;
+    const effectiveCommScore = emp
+      ? Math.min(commCap?.relevantCompetency ?? emp.skill, emp.skill)
+      : 45;
     const opName = emp?.name ?? 'Operador';
     const key = `${machine.id}:${machine.activeCommissioningItemId}`;
 
     if (
       item &&
       !this.commissioningGuidedIds.has(key) &&
-      skill < 58 &&
+      effectiveCommScore < 58 &&
       this.management.mechanicsOnDuty === 0 &&
       machine.downtimeRemainingMin <= item.durationMin * 0.54
     ) {
@@ -3510,7 +3682,7 @@ export class SimulationEngine {
       return true;
     }
 
-    const speedBoost = 1 + this.management.mechanicsOnDuty * 0.28 + (skill >= 65 ? 0.14 : 0);
+    const speedBoost = 1 + this.management.mechanicsOnDuty * 0.28 + (effectiveCommScore >= 65 ? 0.14 : 0);
     machine.downtimeRemainingMin = Math.max(0, machine.downtimeRemainingMin - dt * speedBoost);
     if (machine.downtimeRemainingMin <= 0) {
       this.completeCommissioningItem(machine.id);
@@ -3587,9 +3759,23 @@ export class SimulationEngine {
   }
 
   private checkSupervisorAlerts(): void {
-    const supervisors = this.management.employees.filter((employee) => employee.active && employee.shift === this.management.activeShift && employee.role === 'supervisor' && !employee.onDayOff && !['coffee_break', 'chatting', 'bathroom', 'resting', 'napping', 'slacking'].includes(employee.breakBehavior ?? 'working'));
-    const supervisor = supervisors.sort((a, b) => (b.initiative + b.reliability) - (a.initiative + a.reliability))[0];
-    if (!supervisor || supervisor.initiative < 62 || supervisor.reliability < 50) return;
+    const absNow = this.getAbsoluteNowMin();
+    const supervision = evaluateTeamSupervision(
+      this.management.employees,
+      this.management.activeShift,
+      absNow
+    );
+    const supervisor = supervision.leadSupervisor;
+    if (
+      !supervision.hasSupervisor ||
+      !supervisor ||
+      ['coffee_break', 'chatting', 'bathroom', 'resting', 'napping', 'slacking'].includes(
+        supervisor.breakBehavior ?? 'working'
+      ) ||
+      supervision.issuePerceptionScore < 0.52
+    ) {
+      return;
+    }
     const now = this.clock.elapsedMin;
     const alerts: Array<[string, string, string]> = [
       ['raw', 'Estoque crítico', `O estoque caiu para ${Math.round(this.management.rawMaterial)} unidades. Recomendo priorizar uma coleta.`],
@@ -3613,6 +3799,12 @@ export class SimulationEngine {
       if (m.spontaneousFault && m.spontaneousFault.severity >= 0.5 && !this.management.supervisorAlertFlags.includes(faultFlag)) {
         this.management.supervisorAlertFlags.push(faultFlag);
         this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: ruído anômalo em ${m.code}`, description: `Notei comportamento irregular na ${m.name}. Vale investigar o equipamento.` });
+      }
+      const safetyFlag = `safety-${id}`;
+      const risk = this.evaluateStationSafetyRisk(id);
+      if (risk && risk.riskLevel === 'high' && risk.preventedBySupervisor && !this.management.supervisorAlertFlags.includes(safetyFlag)) {
+        this.management.supervisorAlertFlags.push(safetyFlag);
+        this.emitTimelineEvent({ timeMin: now, category: 'management', title: `Supervisor ${supervisor.name}: risco prevenido em ${m.code}`, description: risk.causalSummary });
       }
     }
     for (const wId of ['marcos', 'clara', 'tiago'] as WorkerId[]) {
