@@ -1,4 +1,5 @@
 import { isEmployeeAvailableForDuty } from './employeeEngine';
+import { dispatchVehicle } from './factoryManagement';
 import { getSparePartDefinition } from './maintenanceSystem';
 import { resolveQAInspectionByPlayer } from './qualitySystem';
 import { getSupervisorStyle } from './supervisorSystem';
@@ -300,6 +301,27 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
         adv.playerOutcomeNote = 'Tratado rotineiramente pela liderança e RH do turno.';
         summary.employeeMediations += 1;
       }
+    }
+  }
+
+  // 8. Expedição e despacho automático quando há liderança/comercial e carga pronta para contrato ativo
+  const salesStaff = getActiveDutyRole(management, 'sales', absNow);
+  if (
+    (hasFloorLead || salesStaff.length > 0) &&
+    management.vehicleAvailable &&
+    !management.trip.active &&
+    management.route.length > 0 &&
+    management.cash >= AUTO_CASH_RESERVE + 180
+  ) {
+    const readySaleContract = management.contracts.find(
+      (c) =>
+        c.status === 'active' &&
+        c.kind === 'sale' &&
+        management.route.includes(c.routeStop) &&
+        management.logisticsZones.expeditionBoxes >= Math.min(10, Math.max(1, c.units - c.deliveredUnits))
+    );
+    if (readySaleContract) {
+      dispatchVehicle(management);
     }
   }
 }

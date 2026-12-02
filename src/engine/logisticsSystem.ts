@@ -793,6 +793,9 @@ export function stepPhysicalLogistics(
       task.completedAtMin = absNow;
       continue;
     }
+    if (task.priority === 'normal' && absNow - task.createdAtMin >= 18) {
+      task.priority = 'high';
+    }
     const carrier = pickLogisticsCarrier(state, task, absNow);
     if (!carrier) continue;
     assignLogisticsTaskToCarrier(state, task, carrier, absNow, workerCoordsByLinkedId);
