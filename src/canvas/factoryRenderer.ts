@@ -10,17 +10,45 @@ import {
   fillPolygon,
 } from './lowPolyPrimitives';
 
+export type SelectedEntity =
+  | { kind: 'machine'; machineId: MachineId; openTalk?: boolean }
+  | { kind: 'worker'; workerId: WorkerId; machineId: MachineId }
+  | { kind: 'employee'; employeeId: string }
+  | { kind: 'raw_stock' }
+  | { kind: 'dispatch_stock' }
+  | { kind: 'vehicle' }
+  | { kind: 'facility'; facilityId: string };
+
 export interface PickTarget {
-  kind: 'machine' | 'worker' | 'employee';
+  kind: SelectedEntity['kind'];
   machineId?: MachineId;
   workerId?: WorkerId;
   employeeId?: string;
+  facilityId?: string;
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
+export function getEntityKey(
+  entity: Pick<PickTarget, 'kind' | 'machineId' | 'workerId' | 'employeeId' | 'facilityId'> | null
+): string | null {
+  if (!entity) return null;
+  switch (entity.kind) {
+    case 'machine':
+      return `machine:${entity.machineId ?? ''}`;
+    case 'worker':
+      return `worker:${entity.workerId ?? ''}`;
+    case 'employee':
+      return `employee:${entity.employeeId ?? ''}`;
+    case 'facility':
+      return `facility:${entity.facilityId ?? ''}`;
+    default:
+      return entity.kind;
+  }
+}
+
 export interface RenderContextState {
-  selectedMachineId: MachineId | null;
-  hoveredMachineId: MachineId | null;
+  selectedEntity: SelectedEntity | null;
+  hoveredEntityKey: string | null;
   observingMachineId: MachineId | null;
   isTitleScreen: boolean;
   realTimeSec: number;
@@ -73,7 +101,10 @@ export function renderFactoryDiorama(
 
   drawables.push({
     depth: 3.9,
-    draw: () => drawRawStockPallet(ctx, cam),
+    draw: () => {
+      const box = drawRawStockPallet(ctx, cam, engine, uiState);
+      pickTargets.push({ kind: 'raw_stock', bounds: box });
+    },
   });
 
   drawables.push({
@@ -86,7 +117,7 @@ export function renderFactoryDiorama(
 
   drawables.push({
     depth: 8.05,
-    draw: () => drawConveyorBelt1(ctx, cam, engine),
+    draw: () => drawConveyorBelt1(ctx, cam, engine, uiState),
   });
 
   drawables.push({
@@ -104,7 +135,7 @@ export function renderFactoryDiorama(
 
   drawables.push({
     depth: 13.0,
-    draw: () => drawConveyorBelt2(ctx, cam, engine),
+    draw: () => drawConveyorBelt2(ctx, cam, engine, uiState),
   });
 
   drawables.push({
@@ -121,14 +152,28 @@ export function renderFactoryDiorama(
 
   drawables.push({
     depth: 17.55,
-    draw: () => drawDispatchPallet(ctx, cam, engine),
+    draw: () => {
+      const box = drawDispatchPallet(ctx, cam, engine, uiState);
+      pickTargets.push({ kind: 'dispatch_stock', bounds: box });
+    },
+  });
+
+  drawables.push({
+    depth: 20.6,
+    draw: () => {
+      const box = drawDeliveryVehicle(ctx, cam, engine, uiState);
+      pickTargets.push({ kind: 'vehicle', bounds: box });
+    },
   });
 
   engine.management.facilities.forEach((facility, index) => {
     const placement = getFacilityPlacement(facility, index, engine.management.facilities);
     drawables.push({
       depth: placement.x + placement.y + 0.2,
-      draw: () => drawFacilityBuilding(ctx, cam, facility, placement, uiState.realTimeSec),
+      draw: () => {
+        const box = drawFacilityBuilding(ctx, cam, facility, placement, uiState);
+        pickTargets.push({ kind: 'facility', facilityId: facility.id, bounds: box });
+      },
     });
   });
 
@@ -141,15 +186,24 @@ export function renderFactoryDiorama(
     const breakSpot = employee.breakBehavior === 'coffee_break' ? { x: 4.7, y: 8.8 } : employee.breakBehavior === 'chatting' ? { x: 5.5, y: 7.7 } : { x: 10.7, y: 5.8 };
     const position = onBreak ? breakSpot : placement;
     drawables.push({ depth: position.x + position.y + 0.28, draw: () => {
-      const bounds = drawManagementEmployee(ctx, cam, employee, position.x, position.y, uiState.realTimeSec);
-      if (onBreak) pickTargets.push({ kind: 'employee', employeeId: employee.id, bounds });
+      const bounds = drawManagementEmployee(ctx, cam, employee, position.x, position.y, uiState);
+      pickTargets.push({ kind: 'employee', employeeId: employee.id, bounds });
     } });
   });
 
   (['marcos', 'clara', 'tiago'] as WorkerId[]).forEach((wid) => {
     const assignedEmployee = engine.management.employees.find((employee) => employee.active && employee.shift === engine.management.activeShift && employee.linkedWorkerId === wid);
-    if (!assignedEmployee) return;
     const w = engine.workers[wid];
+    if (!assignedEmployee) {
+      // Marca visualmente no piso que o posto está sem operador no turno atual
+      if (!uiState.isTitleScreen) {
+        drawables.push({
+          depth: w.x + w.y - 0.1,
+          draw: () => drawEmptyOperatorSpot(ctx, cam, w.x, w.y, uiState.realTimeSec),
+        });
+      }
+      return;
+    }
     const displayWorker: WorkerState = { ...w, name: assignedEmployee.name, competence: assignedEmployee.skill / 100, initiative: assignedEmployee.initiative / 100, reliability: assignedEmployee.reliability / 100 };
     drawables.push({
       depth: w.x + w.y,
@@ -212,6 +266,26 @@ function drawDioramaBaseSlab(ctx: CanvasRenderingContext2D, cam: IsoCamera, expa
     0.16,
     0.005,
     'rgba(229, 154, 36, 0.24)'
+  );
+
+  // Baia de carga frontal-direita para o veículo de entrega
+  drawIsoBox(ctx, cam, 9.25, 10.0, -0.46, 2.55, 1.05, 0.42, {
+    top: '#242c38',
+    right: '#19202a',
+    left: '#121821',
+    stroke: 'rgba(255, 255, 255, 0.04)',
+  });
+  drawIsoFloorRect(
+    ctx,
+    cam,
+    9.38,
+    10.06,
+    2.28,
+    0.9,
+    -0.03,
+    'rgba(229, 177, 67, 0.06)',
+    'rgba(229, 177, 67, 0.32)',
+    1.1
   );
 
   // Grade de juntas de dilatação do piso
@@ -383,9 +457,14 @@ function drawSectorFloorMarkings(
     },
   ];
 
+  const selectedMachineId =
+    uiState.selectedEntity?.kind === 'machine'
+      ? uiState.selectedEntity.machineId
+      : null;
+
   for (const s of sectors) {
-    const isSelected = uiState.selectedMachineId === s.id;
-    const isHovered = uiState.hoveredMachineId === s.id;
+    const isSelected = selectedMachineId === s.id;
+    const isHovered = uiState.hoveredEntityKey === `machine:${s.id}`;
     drawIsoFloorRect(
       ctx,
       cam,
@@ -412,6 +491,8 @@ function drawSectorFloorMarkings(
   }
 
   // Área de expedição
+  const dispatchSelected = uiState.selectedEntity?.kind === 'dispatch_stock';
+  const dispatchHovered = uiState.hoveredEntityKey === 'dispatch_stock';
   drawIsoFloorRect(
     ctx,
     cam,
@@ -420,9 +501,9 @@ function drawSectorFloorMarkings(
     2.1,
     2.85,
     0.009,
-    'rgba(229, 177, 67, 0.055)',
-    'rgba(229, 177, 67, 0.36)',
-    1.2
+    dispatchSelected ? 'rgba(248, 250, 252, 0.11)' : 'rgba(229, 177, 67, 0.055)',
+    dispatchSelected ? '#f8fafc' : dispatchHovered ? '#e2e8f0' : 'rgba(229, 177, 67, 0.36)',
+    dispatchSelected ? 2.2 : 1.2
   );
   drawIsoText(
     ctx,
@@ -430,7 +511,7 @@ function drawSectorFloorMarkings(
     10.5,
     8.75,
     'EXPEDIÇÃO',
-    'rgba(229, 177, 67, 0.68)',
+    dispatchSelected ? '#f8fafc' : 'rgba(229, 177, 67, 0.68)',
     9
   );
 }
@@ -465,15 +546,22 @@ function drawFacilityBuilding(
   cam: IsoCamera,
   facility: FacilityState,
   p: FacilityPlacement,
-  realTimeSec: number
-): void {
+  uiState: RenderContextState
+): { minX: number; minY: number; maxX: number; maxY: number } {
+  const realTimeSec = uiState.realTimeSec;
+  const isSelected =
+    uiState.selectedEntity?.kind === 'facility' &&
+    uiState.selectedEntity.facilityId === facility.id;
+  const isHovered = uiState.hoveredEntityKey === `facility:${facility.id}`;
   const underConstruction = facility.constructionRemainingMin > 0;
+  const underRepair = facility.repairRemainingMin > 0;
   const issue = Boolean(facility.issue);
   const h = facility.type === 'vending' ? 0.95 : facility.type === 'warehouse' ? 1.55 : facility.type === 'rd_lab' ? 1.25 : 1.05;
   drawShadowEllipse(ctx, cam, p.x + p.w / 2, p.y + p.d / 2, p.w * 0.72, p.d * 0.7, 0.18);
   drawIsoFloorRect(ctx, cam, p.x - 0.08, p.y - 0.08, p.w + 0.16, p.d + 0.16, 0.012,
-    underConstruction ? 'rgba(226,168,75,0.08)' : 'rgba(180,194,211,0.055)',
-    issue ? 'rgba(235,112,91,0.7)' : `${p.accent}88`, 1.1);
+    isSelected ? 'rgba(248,250,252,0.12)' : underConstruction ? 'rgba(226,168,75,0.08)' : 'rgba(180,194,211,0.055)',
+    isSelected ? '#f8fafc' : isHovered ? '#cbd5e1' : issue ? 'rgba(235,112,91,0.85)' : `${p.accent}88`,
+    isSelected ? 2.2 : 1.2);
   if (underConstruction) {
     drawIsoBox(ctx, cam, p.x, p.y, 0, p.w, p.d, 0.18, { top: '#6e624e', right: '#514838', left: '#3f392f' });
     for (let i = 0; i < 3; i++) {
@@ -559,12 +647,32 @@ function drawFacilityBuilding(
     locker_room: 'VESTIÁRIO', cafeteria: 'CAFÉ / REFEITÓRIO', rest_area: 'DESCANSO', vending: 'LANCHES', admin_office: 'ADMINISTRAÇÃO', warehouse: 'ALMOXARIFADO', loading_dock: 'DOCA', hr_office: 'RH', sales_office: 'VENDAS', research_office: 'PESQUISA', quality_lab: 'QUALIDADE', marketing_office: 'MARKETING', rd_lab: 'P&D', training_center: 'TREINAMENTO', recreation_area: 'LAZER', spare_machine: 'MÁQUINA RESERVA',
   };
   drawIsoText(ctx, cam, p.x + p.w / 2, p.y + p.d + 0.18, labels[facility.type], issue ? '#f38b78' : p.accent, 8);
-  if (issue) {
-    const blink = 0.6 + Math.sin(realTimeSec * 4) * 0.22;
-    const mark = worldToScreen(cam, p.x + p.w - 0.16, p.y + 0.12, h + 0.2);
-    ctx.fillStyle = `rgba(245,104,82,${blink})`;
-    ctx.beginPath(); ctx.arc(mark.x, mark.y, Math.max(3, 4 * cam.zoom), 0, Math.PI * 2); ctx.fill();
+  if (underConstruction || underRepair) {
+    const mins = Math.ceil(underConstruction ? facility.constructionRemainingMin : facility.repairRemainingMin);
+    drawCompactCanvasBadge(
+      ctx,
+      cam,
+      p.x + p.w * 0.5,
+      p.y + p.d * 0.5,
+      h + 0.35,
+      `${mins}m`,
+      '#eba030',
+      '#111722'
+    );
+  } else if (issue) {
+    const bob = Math.sin(realTimeSec * 4) * 0.05;
+    drawCompactCanvasBadge(
+      ctx,
+      cam,
+      p.x + p.w * 0.5,
+      p.y + p.d * 0.5,
+      h + 0.38 + bob,
+      '!',
+      '#ef4444',
+      '#ffffff'
+    );
   }
+  return computeWorldBounds(cam, p.x - 0.1, p.y - 0.1, p.x + p.w + 0.1, p.y + p.d + 0.1, h + 0.4);
 }
 
 
@@ -586,7 +694,11 @@ function getStaffPlacement(role: string, index: number, facilities: FacilityStat
   return active ? { x: placement.x + (index % 2) * 0.22, y: placement.y + Math.floor(index / 2) * 0.22 } : null;
 }
 
-function drawManagementEmployee(ctx: CanvasRenderingContext2D, cam: IsoCamera, employee: { id: string; role: string; name: string; breakBehavior?: string }, x: number, y: number, timeSec: number): { minX: number; minY: number; maxX: number; maxY: number } {
+function drawManagementEmployee(ctx: CanvasRenderingContext2D, cam: IsoCamera, employee: { id: string; role: string; name: string; breakBehavior?: string }, x: number, y: number, uiState: RenderContextState): { minX: number; minY: number; maxX: number; maxY: number } {
+  const timeSec = uiState.realTimeSec;
+  const isSelected =
+    uiState.selectedEntity?.kind === 'employee' &&
+    uiState.selectedEntity.employeeId === employee.id;
   const bob = Math.sin(timeSec * 2.4 + x * 3) * 0.018;
   const palette: Record<string, { top: string; side: string; left: string; prop: string }> = {
     operator: { top: '#e2a24e', side: '#b9782f', left: '#875521', prop: '#e8c45b' },
@@ -603,6 +715,9 @@ function drawManagementEmployee(ctx: CanvasRenderingContext2D, cam: IsoCamera, e
     trainer: { top: '#c4a76e', side: '#8d7548', left: '#665331', prop: '#e8ddc6' },
   };
   const color = palette[employee.role] ?? palette.manager;
+  if (isSelected) {
+    drawSelectionRing(ctx, cam, x, y, 0.42);
+  }
   drawShadowEllipse(ctx, cam, x, y, 0.31, 0.30, 0.2);
   drawIsoBox(ctx, cam, x - 0.085, y - 0.07, 0, 0.17, 0.15, 0.30, { top: '#3c4a5a', right: '#293746', left: '#1d2935' });
   drawIsoBox(ctx, cam, x - 0.12, y - 0.1, 0.30 + bob, 0.24, 0.2, 0.31, { top: color.top, right: color.side, left: color.left });
@@ -622,23 +737,63 @@ function drawManagementEmployee(ctx: CanvasRenderingContext2D, cam: IsoCamera, e
     ctx.beginPath(); ctx.arc(marker.x, marker.y, Math.max(8, 10 * cam.zoom), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#fff0c8'; ctx.font = `700 ${Math.max(8, Math.round(9 * cam.zoom))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(breakLabel, marker.x, marker.y + 0.5); ctx.restore();
   }
-  return computeWorldBounds(cam, x - 0.25, y - 0.25, x + 0.28, y + 0.28, 1.1);
+  return computeWorldBounds(cam, x - 0.3, y - 0.3, x + 0.32, y + 0.32, 1.15);
 }
 
-function drawRawStockPallet(ctx: CanvasRenderingContext2D, cam: IsoCamera): void {
+function drawRawStockPallet(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  engine: SimulationEngine,
+  uiState: RenderContextState
+): { minX: number; minY: number; maxX: number; maxY: number } {
+  const isSelected = uiState.selectedEntity?.kind === 'raw_stock';
+  const isHovered = uiState.hoveredEntityKey === 'raw_stock';
+  const raw = engine.management.rawMaterial;
+  const layers = raw <= 0 ? 0 : Math.max(1, Math.min(6, Math.ceil(raw / 35)));
+
+  if (isSelected || isHovered) {
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      0.42,
+      2.08,
+      1.16,
+      1.44,
+      0.014,
+      isSelected ? 'rgba(248, 250, 252, 0.12)' : 'rgba(203, 213, 225, 0.06)',
+      isSelected ? '#f8fafc' : '#cbd5e1',
+      isSelected ? 2.2 : 1.4
+    );
+  }
+
   drawShadowEllipse(ctx, cam, 1.0, 2.8, 1.1, 1.3, 0.24);
   drawIsoBox(ctx, cam, 0.55, 2.2, 0, 0.9, 1.2, 0.14, {
     top: '#a57948',
     right: '#7f5930',
     left: '#614222',
   });
-  for (let i = 0; i < 4; i++) {
-    drawIsoBox(ctx, cam, 0.66, 2.35, 0.14 + i * 0.09, 0.68, 0.9, 0.075, {
+  for (let i = 0; i < layers; i++) {
+    drawIsoBox(ctx, cam, 0.66, 2.35, 0.14 + i * 0.085, 0.68, 0.9, 0.072, {
       top: '#a4b2c4',
       right: '#6d7f94',
       left: '#4c5b6e',
     });
   }
+
+  if (!uiState.isTitleScreen && raw <= 35) {
+    drawCompactCanvasBadge(
+      ctx,
+      cam,
+      1.0,
+      2.8,
+      0.85,
+      raw <= 0 ? '0' : `${Math.round(raw)}`,
+      raw <= 0 ? '#ef4444' : '#eba030',
+      raw <= 0 ? '#ffffff' : '#111722'
+    );
+  }
+
+  return computeWorldBounds(cam, 0.42, 2.08, 1.56, 3.52, 0.95);
 }
 
 function drawPressMachine(
@@ -788,7 +943,8 @@ function drawPressMachine(
 function drawConveyorBelt1(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
-  engine: SimulationEngine
+  engine: SimulationEngine,
+  uiState: RenderContextState
 ): void {
   drawShadowEllipse(ctx, cam, 4.8, 2.8, 2.3, 0.9, 0.2);
 
@@ -856,6 +1012,18 @@ function drawConveyorBelt1(
         right: item.defective ? '#a68067' : '#94a3b8',
         left: item.defective ? '#8c6954' : '#64748b',
       }
+    );
+  }
+  if (!uiState.isTitleScreen && buf.length >= 3) {
+    drawCompactCanvasBadge(
+      ctx,
+      cam,
+      5.95,
+      2.7,
+      1.22,
+      `×${buf.length}`,
+      buf.length >= 5 ? '#ef4444' : '#eba030',
+      buf.length >= 5 ? '#ffffff' : '#111722'
     );
   }
 }
@@ -990,7 +1158,8 @@ function drawAssemblyMachine(
 function drawConveyorBelt2(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
-  engine: SimulationEngine
+  engine: SimulationEngine,
+  uiState: RenderContextState
 ): void {
   // Vai de y = 3.6 até y = 6.35 em x = 7.65..8.35
   drawShadowEllipse(ctx, cam, 8.0, 4.95, 0.9, 2.75, 0.2);
@@ -1058,6 +1227,18 @@ function drawConveyorBelt2(
         right: item.defective ? '#a68268' : '#4fa2bd',
         left: item.defective ? '#876750' : '#35788f',
       }
+    );
+  }
+  if (!uiState.isTitleScreen && buf.length >= 3) {
+    drawCompactCanvasBadge(
+      ctx,
+      cam,
+      8.0,
+      6.2,
+      1.3,
+      `×${buf.length}`,
+      buf.length >= 5 ? '#ef4444' : '#eba030',
+      buf.length >= 5 ? '#ffffff' : '#111722'
     );
   }
 }
@@ -1146,8 +1327,9 @@ function drawPackagingMachine(
 function drawDispatchPallet(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
-  engine: SimulationEngine
-): void {
+  engine: SimulationEngine,
+  uiState: RenderContextState
+): { minX: number; minY: number; maxX: number; maxY: number } {
   drawShadowEllipse(ctx, cam, 10.45, 7.4, 1.5, 1.6, 0.25);
 
   // Palete de madeira
@@ -1157,8 +1339,11 @@ function drawDispatchPallet(
     left: '#654523',
   });
 
-  // Pilha crescente de caixas expedidas (1 caixa visual a cada 4 unidades)
-  const totalBoxes = engine.goodPacked + engine.defectivePacked;
+  // Pilha crescente de caixas expedidas (reflete estoque pronto e produção do turno)
+  const totalBoxes = Math.max(
+    engine.management.finishedGoods,
+    engine.goodPacked + engine.defectivePacked
+  );
   const visualBoxes = Math.min(27, Math.floor(totalBoxes / 4) + (totalBoxes > 0 ? 1 : 0));
 
   for (let i = 0; i < visualBoxes; i++) {
@@ -1182,6 +1367,123 @@ function drawDispatchPallet(
       }
     );
   }
+
+  if (!uiState.isTitleScreen && engine.management.finishedGoods >= 10) {
+    drawCompactCanvasBadge(
+      ctx,
+      cam,
+      10.45,
+      7.4,
+      0.7 + Math.floor(visualBoxes / 9) * 0.34,
+      `${engine.management.finishedGoods}`,
+      engine.management.finishedGoods >= 28 ? '#eba030' : '#243346',
+      engine.management.finishedGoods >= 28 ? '#111722' : '#e6edf5'
+    );
+  }
+
+  return computeWorldBounds(cam, 9.5, 6.3, 11.4, 8.6, 1.55);
+}
+
+function drawDeliveryVehicle(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  engine: SimulationEngine,
+  uiState: RenderContextState
+): { minX: number; minY: number; maxX: number; maxY: number } {
+  const isSelected = uiState.selectedEntity?.kind === 'vehicle';
+  const isHovered = uiState.hoveredEntityKey === 'vehicle';
+  const trip = engine.management.trip;
+
+  if (isSelected || isHovered) {
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      9.38,
+      10.06,
+      2.28,
+      0.9,
+      -0.02,
+      isSelected ? 'rgba(248, 250, 252, 0.14)' : 'rgba(203, 213, 225, 0.08)',
+      isSelected ? '#f8fafc' : '#cbd5e1',
+      isSelected ? 2.2 : 1.4
+    );
+  }
+
+  if (!trip.active) {
+    const vx = 9.55;
+    const vy = 10.14;
+    drawShadowEllipse(ctx, cam, vx + 0.95, vy + 0.38, 2.0, 0.9, 0.32);
+
+    // Rodas escuras
+    drawIsoBox(ctx, cam, vx + 0.25, vy + 0.04, -0.02, 0.24, 0.72, 0.22, {
+      top: '#242b35',
+      right: '#171d24',
+      left: '#0f1318',
+    });
+    drawIsoBox(ctx, cam, vx + 1.38, vy + 0.04, -0.02, 0.24, 0.72, 0.22, {
+      top: '#242b35',
+      right: '#171d24',
+      left: '#0f1318',
+    });
+
+    // Baú de carga branco-cinza industrial
+    drawIsoBox(ctx, cam, vx, vy + 0.06, 0.14, 1.24, 0.68, 0.74, {
+      top: '#e2e8f0',
+      right: '#b8c4d4',
+      left: '#8e9eb2',
+    });
+    // Faixa âmbar lateral no baú
+    drawIsoBox(ctx, cam, vx + 0.02, vy + 0.72, 0.36, 1.2, 0.03, 0.12, {
+      top: '#eba030',
+      right: '#c9821f',
+      left: '#a36614',
+    });
+
+    // Cabine frontal azul-industrial
+    drawIsoBox(ctx, cam, vx + 1.26, vy + 0.08, 0.14, 0.56, 0.64, 0.62, {
+      top: '#4b86a8',
+      right: '#356887',
+      left: '#244b63',
+    });
+    // Para-brisa
+    drawIsoBox(ctx, cam, vx + 1.56, vy + 0.12, 0.44, 0.27, 0.56, 0.26, {
+      top: '#a9d5ec',
+      right: '#7ab3d1',
+      left: '#538aa8',
+    });
+
+    // Indicador de pronto quando há rota configurada
+    if (!uiState.isTitleScreen && engine.management.route.length > 0) {
+      drawCompactCanvasBadge(
+        ctx,
+        cam,
+        vx + 0.9,
+        vy + 0.4,
+        1.15,
+        `${engine.management.route.length}`,
+        '#42ba84',
+        '#0c151c'
+      );
+    }
+  } else {
+    // Em rota: sombra discreta na baia + marcador de retorno em tempo real
+    const pulse = Math.sin(uiState.realTimeSec * 3.5) * 0.04;
+    drawIsoText(ctx, cam, 10.5, 10.52, 'EM ROTA', '#eba030', 8);
+    if (!uiState.isTitleScreen) {
+      drawCompactCanvasBadge(
+        ctx,
+        cam,
+        10.5,
+        10.45,
+        0.52 + pulse,
+        `${Math.max(1, Math.ceil(trip.remainingMin))}m`,
+        '#eba030',
+        '#111722'
+      );
+    }
+  }
+
+  return computeWorldBounds(cam, 9.3, 9.95, 11.75, 11.0, 1.05);
 }
 
 function drawWorker(
@@ -1197,6 +1499,12 @@ function drawWorker(
     ? Math.sin(uiState.realTimeSec * 7) * 0.04
     : 0;
 
+  const isSelected =
+    uiState.selectedEntity?.kind === 'worker' &&
+    uiState.selectedEntity.workerId === w.id;
+  if (isSelected) {
+    drawSelectionRing(ctx, cam, w.x, w.y, 0.46);
+  }
   drawShadowEllipse(ctx, cam, w.x, w.y, 0.45, 0.45, 0.26);
 
   const vestColors: Record<WorkerId, { top: string; right: string; left: string }> = {
@@ -1411,6 +1719,76 @@ function drawVisualPulses(
   }
 }
 
+function drawSelectionRing(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  radiusWorld: number
+): void {
+  const pt = worldToScreen(cam, wx, wy, 0.02);
+  ctx.save();
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(
+    pt.x,
+    pt.y,
+    radiusWorld * cam.unitW * 0.6,
+    radiusWorld * cam.unitH * 0.6,
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawEmptyOperatorSpot(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  realTimeSec: number
+): void {
+  const pt = worldToScreen(cam, wx, wy, 0.02);
+  const alpha = 0.48 + Math.sin(realTimeSec * 2.5) * 0.18;
+  ctx.save();
+  ctx.strokeStyle = `rgba(235, 160, 48, ${alpha})`;
+  ctx.lineWidth = 1.6;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.ellipse(pt.x, pt.y, 0.34 * cam.unitW * 0.6, 0.34 * cam.unitH * 0.6, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCompactCanvasBadge(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  wz: number,
+  text: string,
+  bgColor: string,
+  textColor: string
+): void {
+  const p = worldToScreen(cam, wx, wy, wz);
+  ctx.save();
+  ctx.font = `700 ${Math.max(9, Math.round(10 * cam.zoom))}px "JetBrains Mono", monospace`;
+  const w = Math.max(18, ctx.measureText(text).width + 10);
+  const h = Math.max(16, 17 * cam.zoom);
+  ctx.fillStyle = bgColor;
+  ctx.beginPath();
+  ctx.roundRect(p.x - w * 0.5, p.y - h * 0.5, w, h, 4);
+  ctx.fill();
+  ctx.fillStyle = textColor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, p.x, p.y + 0.5);
+  ctx.restore();
+}
+
 function drawMachineLabels(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
@@ -1429,34 +1807,53 @@ function drawMachineLabels(
     { id: 'packaging', wx: 7.8, wy: 7.3, wz: 2.65, accent: '#42ba84' },
   ];
 
+  const selectedMachineId =
+    uiState.selectedEntity?.kind === 'machine'
+      ? uiState.selectedEntity.machineId
+      : null;
+
   for (const s of specs) {
     const m = engine.machines[s.id];
     const p = worldToScreen(cam, s.wx, s.wy, s.wz);
-    const isSelected = uiState.selectedMachineId === s.id;
-    const isHovered = uiState.hoveredMachineId === s.id;
+    const isSelected = selectedMachineId === s.id;
+    const isHovered = uiState.hoveredEntityKey === `machine:${s.id}`;
     const isDowntime = m.status === 'MAINTENANCE' || m.status === 'ADJUSTING';
+    const isNoTape = s.id === 'packaging' && engine.factoryIssues.tapeRemaining <= 0;
+    const isStopped = m.status === 'NO_MATERIAL' || isNoTape;
+    const isStarvedOrBlocked = m.status === 'STARVED' || m.status === 'BLOCKED';
 
     const label = isDowntime
       ? `${m.code} · ${Math.ceil(m.downtimeRemainingMin)}m`
-      : m.code;
+      : isStopped
+        ? `${m.code} · !`
+        : m.code;
+
+    const statusDotColor = isStopped
+      ? '#ef4444'
+      : isDowntime || isStarvedOrBlocked
+        ? '#eba030'
+        : '#42ba84';
 
     ctx.save();
     ctx.font = `600 ${Math.max(10, Math.round(11 * cam.zoom))}px "JetBrains Mono", monospace`;
     const textW = ctx.measureText(label).width;
+    const dotR = Math.max(2.5, 3 * cam.zoom);
     const padX = 7 * cam.zoom;
-    const boxW = textW + padX * 2;
-    const boxH = 20 * cam.zoom;
+    const boxW = textW + padX * 2 + dotR * 2 + 5;
+    const boxH = Math.max(18, 20 * cam.zoom);
 
     ctx.fillStyle = isSelected
       ? 'rgba(15, 23, 34, 0.96)'
-      : 'rgba(15, 21, 30, 0.84)';
+      : 'rgba(15, 21, 30, 0.88)';
     ctx.strokeStyle = isSelected
       ? '#f8fafc'
       : isHovered
         ? '#cbd5e1'
-        : isDowntime
-          ? '#f59e0b'
-          : s.accent;
+        : isStopped
+          ? '#ef4444'
+          : isDowntime
+            ? '#eba030'
+            : s.accent;
     ctx.lineWidth = isSelected ? 1.8 : 1.1;
 
     ctx.beginPath();
@@ -1464,10 +1861,17 @@ function drawMachineLabels(
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = isDowntime ? '#fbbf24' : '#e6edf5';
-    ctx.textAlign = 'center';
+    // Ponto de estado visual imediato
+    const dotX = p.x - boxW * 0.5 + padX + dotR;
+    ctx.fillStyle = statusDotColor;
+    ctx.beginPath();
+    ctx.arc(dotX, p.y, dotR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = isStopped ? '#fca5a5' : isDowntime ? '#fbbf24' : '#e6edf5';
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, p.x, p.y + 0.5);
+    ctx.fillText(label, dotX + dotR + 5, p.y + 0.5);
     ctx.restore();
   }
 }

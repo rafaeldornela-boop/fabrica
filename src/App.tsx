@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FactoryCanvas } from './canvas/FactoryCanvas';
-import { InvestigationDrawer } from './components/InvestigationDrawer';
+import { SelectedEntity } from './canvas/factoryRenderer';
+import { ContextualSheet, ManagementTabId } from './components/ContextualSheet';
+import { EyeIcon, RecenterIcon, SlidersIcon } from './components/Icons';
 import { ManagementPanel } from './components/ManagementPanel';
-import { SectorQuickNav } from './components/SectorQuickNav';
 import { ShiftReportModal } from './components/ShiftReportModal';
 import { StartScreen } from './components/StartScreen';
 import { TopClockBar } from './components/TopClockBar';
@@ -10,21 +11,21 @@ import { industrialAudio } from './engine/audio';
 import { SimulationEngine } from './engine/simulation';
 import {
   EmployeeRole,
-  InterviewTopic,
-  TrainingCourseId,
-  ResearchProjectId,
   FacilityType,
   GamePhase,
   InterventionType,
-  LogisticsStopId,
+  InterviewTopic,
   InvestigationTool,
+  LogisticsStopId,
   MachineId,
+  MaintenanceFallback,
+  MaintenanceProvider,
+  ProductId,
+  ResearchProjectId,
   ShiftReport,
   SimulationSnapshot,
   SpeedMultiplier,
-  ProductId,
-  MaintenanceProvider,
-  MaintenanceFallback,
+  TrainingCourseId,
   WorkerId,
 } from './engine/types';
 
@@ -47,7 +48,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<SimulationSnapshot>(() =>
     engine.getSnapshot()
   );
-  const [selectedMachineId, setSelectedMachineId] = useState<MachineId | null>(
+  const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(
     null
   );
   const [drawerInitialTool, setDrawerInitialTool] =
@@ -55,6 +56,7 @@ export default function App() {
   const [shiftReport, setShiftReport] = useState<ShiftReport | null>(null);
   const [muted, setMuted] = useState(false);
   const [managementOpen, setManagementOpen] = useState(false);
+  const [managementTab, setManagementTab] = useState<ManagementTabId>('structure');
   const [cameraMoved, setCameraMoved] = useState(false);
   const [recenterNonce, setRecenterNonce] = useState(0);
 
@@ -74,7 +76,8 @@ export default function App() {
         industrialAudio.playShiftBell();
         setSnapshot(engine.getSnapshot());
         setShiftReport(engine.getShiftReport());
-        setSelectedMachineId(null);
+        setSelectedEntity(null);
+        setManagementOpen(false);
         setPhase('gameover');
       },
     };
@@ -127,7 +130,7 @@ export default function App() {
   const handleStartShift = useCallback(() => {
     engine.reset();
     setShiftReport(null);
-    setSelectedMachineId(null);
+    setSelectedEntity(null);
     setDrawerInitialTool(null);
     setCameraMoved(false);
     setManagementOpen(false);
@@ -143,7 +146,7 @@ export default function App() {
   const handleNextDay = useCallback(() => {
     engine.startNextDay();
     setShiftReport(null);
-    setSelectedMachineId(null);
+    setSelectedEntity(null);
     setDrawerInitialTool(null);
     setCameraMoved(false);
     setManagementOpen(false);
@@ -153,36 +156,38 @@ export default function App() {
     industrialAudio.playShiftBell();
   }, [engine]);
 
-  const handleSelectMachine = useCallback(
-    (machineId: MachineId | null, openTalk = false) => {
-      if (machineId) {
-        industrialAudio.playSelect();
-      }
-      setSelectedMachineId(machineId);
-      setDrawerInitialTool(openTalk ? 'talk' : null);
-      if (machineId && openTalk) {
-        const existing = engine.findings[machineId]?.talk;
-        if (!existing) {
-          engine.startInvestigation(machineId, 'talk');
-          setSnapshot(engine.getSnapshot());
-        }
-      }
+  const handleSelectEntity = useCallback((entity: SelectedEntity | null) => {
+    if (entity) {
+      industrialAudio.playSelect();
+    }
+    setSelectedEntity(entity);
+    setDrawerInitialTool(
+      entity?.kind === 'machine' && entity.openTalk ? 'talk' : null
+    );
+  }, []);
+
+  const handleOpenManagement = useCallback((tab: ManagementTabId = 'structure') => {
+    industrialAudio.playSelect();
+    setSelectedEntity(null);
+    setManagementTab(tab);
+    setManagementOpen(true);
+  }, []);
+
+  const handleCallWorkerBack = useCallback(
+    (workerId: WorkerId) => {
+      engine.callWorkerBack(workerId);
+      setSnapshot(engine.getSnapshot());
     },
     [engine]
   );
 
-  const handleWorkerClick = useCallback((workerId: WorkerId, machineId: MachineId) => {
-    const called = engine.callWorkerBack(workerId);
-    if (called) { setSelectedMachineId(null); setDrawerInitialTool(null); setSnapshot(engine.getSnapshot()); return true; }
-    handleSelectMachine(machineId, true);
-    return true;
-  }, [engine, handleSelectMachine]);
-
-  const handleEmployeeClick = useCallback((employeeId: string) => {
-    const called = engine.callEmployeeBack(employeeId);
-    if (called) setSnapshot(engine.getSnapshot());
-    return called;
-  }, [engine]);
+  const handleCallEmployeeBack = useCallback(
+    (employeeId: string) => {
+      engine.callEmployeeBack(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
   const handleStartInvestigation = useCallback(
     (machineId: MachineId, tool: InvestigationTool) => {
@@ -221,85 +226,155 @@ export default function App() {
     setMuted(nextMuted);
   }, []);
 
-  const handleBuildFacility = useCallback((type: FacilityType) => {
-    engine.buildFacility(type);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleBuildFacility = useCallback(
+    (type: FacilityType) => {
+      engine.buildFacility(type);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
   const handleExpandFactory = useCallback(() => {
     engine.expandFactory();
     setSnapshot(engine.getSnapshot());
   }, [engine]);
 
-  const handleSignContract = useCallback((offerId: string) => {
-    engine.signContract(offerId);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleSignContract = useCallback(
+    (offerId: string) => {
+      engine.signContract(offerId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleDeclineContract = useCallback((offerId: string) => {
-    engine.declineContract(offerId);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleDeclineContract = useCallback(
+    (offerId: string) => {
+      engine.declineContract(offerId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleToggleRouteStop = useCallback((stopId: LogisticsStopId) => {
-    engine.toggleRouteStop(stopId);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleToggleRouteStop = useCallback(
+    (stopId: LogisticsStopId) => {
+      engine.toggleRouteStop(stopId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleMoveRouteStop = useCallback((index: number, direction: -1 | 1) => {
-    engine.moveRouteStop(index, direction);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleMoveRouteStop = useCallback(
+    (index: number, direction: -1 | 1) => {
+      engine.moveRouteStop(index, direction);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
   const handleDispatchVehicle = useCallback(() => {
     engine.dispatchVehicle();
     setSnapshot(engine.getSnapshot());
   }, [engine]);
 
-  const handleResolveFacilityIssue = useCallback((facilityId: string) => {
-    engine.resolveFacilityIssue(facilityId);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleResolveFacilityIssue = useCallback(
+    (facilityId: string) => {
+      engine.resolveFacilityIssue(facilityId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleSetShiftCount = useCallback((count: 1 | 2 | 3) => {
-    engine.setShiftCount(count);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleSetShiftCount = useCallback(
+    (count: 1 | 2 | 3) => {
+      engine.setShiftCount(count);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleHireEmployee = useCallback((role: EmployeeRole, shift: 1 | 2 | 3, candidateId: string) => {
-    engine.hireEmployee(role, shift, candidateId);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleHireEmployee = useCallback(
+    (role: EmployeeRole, shift: 1 | 2 | 3, candidateId: string) => {
+      engine.hireEmployee(role, shift, candidateId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleDismissEmployee = useCallback((employeeId: string, cause: 'without_cause' | 'just_cause') => {
-    engine.dismissEmployee(employeeId, cause);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleDismissEmployee = useCallback(
+    (employeeId: string, cause: 'without_cause' | 'just_cause') => {
+      engine.dismissEmployee(employeeId, cause);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleWarnEmployee = useCallback((employeeId: string) => { engine.warnEmployee(employeeId); setSnapshot(engine.getSnapshot()); }, [engine]);
+  const handleWarnEmployee = useCallback(
+    (employeeId: string) => {
+      engine.warnEmployee(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleResolveEmployeeHR = useCallback((employeeId: string) => { engine.resolveEmployeeHR(employeeId); setSnapshot(engine.getSnapshot()); }, [engine]);
+  const handleResolveEmployeeHR = useCallback(
+    (employeeId: string) => {
+      engine.resolveEmployeeHR(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleChangeProduct = useCallback((productId: ProductId) => { engine.changeProductionProduct(productId); setSnapshot(engine.getSnapshot()); }, [engine]);
+  const handleChangeProduct = useCallback(
+    (productId: ProductId) => {
+      engine.changeProductionProduct(productId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleRequestContractExtension = useCallback((contractId: string) => { engine.requestContractExtension(contractId); setSnapshot(engine.getSnapshot()); }, [engine]);
+  const handleRequestContractExtension = useCallback(
+    (contractId: string) => {
+      engine.requestContractExtension(contractId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleScheduleNightMaintenance = useCallback((machineId: MachineId, provider: MaintenanceProvider, fallback: MaintenanceFallback) => { engine.scheduleNightMaintenance(machineId, provider, fallback); setSnapshot(engine.getSnapshot()); }, [engine]);
+  const handleScheduleNightMaintenance = useCallback(
+    (
+      machineId: MachineId,
+      provider: MaintenanceProvider,
+      fallback: MaintenanceFallback
+    ) => {
+      engine.scheduleNightMaintenance(machineId, provider, fallback);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleInterviewCandidate = useCallback((candidateId: string, topic: InterviewTopic) => {
-    engine.interviewCandidate(candidateId, topic);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleInterviewCandidate = useCallback(
+    (candidateId: string, topic: InterviewTopic) => {
+      engine.interviewCandidate(candidateId, topic);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handleStartTraining = useCallback((employeeId: string, courseId: TrainingCourseId) => {
-    engine.startTraining(employeeId, courseId);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleStartTraining = useCallback(
+    (employeeId: string, courseId: TrainingCourseId) => {
+      engine.startTraining(employeeId, courseId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
-  const handlePromoteEmployee = useCallback((employeeId: string) => {
-    engine.promoteEmployee(employeeId);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handlePromoteEmployee = useCallback(
+    (employeeId: string) => {
+      engine.promoteEmployee(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
   const handlePayBonus = useCallback(() => {
     engine.payTeamBonus();
@@ -311,10 +386,13 @@ export default function App() {
     setSnapshot(engine.getSnapshot());
   }, [engine]);
 
-  const handleStartResearch = useCallback((project: ResearchProjectId) => {
-    engine.startResearch(project);
-    setSnapshot(engine.getSnapshot());
-  }, [engine]);
+  const handleStartResearch = useCallback(
+    (project: ResearchProjectId) => {
+      engine.startResearch(project);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
 
   // Atalhos de teclado: Enter/Espaço inicia turno, 1/3 altera velocidade, M silencia, Esc fecha painel
   useEffect(() => {
@@ -334,7 +412,8 @@ export default function App() {
       } else if (e.key === 'm' || e.key === 'M') {
         handleToggleMute();
       } else if (e.key === 'Escape') {
-        setSelectedMachineId(null);
+        setManagementOpen(false);
+        setSelectedEntity(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -351,66 +430,153 @@ export default function App() {
     return null;
   }, [snapshot.activeInvestigation]);
 
-  const selectedMachine = selectedMachineId
-    ? snapshot.machines[selectedMachineId]
-    : null;
-  const selectedWorker = selectedMachine
-    ? (() => {
-        const assigned = snapshot.management.employees.find((employee) => employee.active && employee.shift === snapshot.management.activeShift && employee.linkedWorkerId === selectedMachine.workerId);
-        const worker = snapshot.workers[selectedMachine.workerId];
-        return assigned ? { ...worker, name: assigned.name } : { ...worker, name: 'Posto sem operador' };
-      })()
-    : null;
+  const managementAttentionCount = useMemo(() => {
+    const facilityIssues = snapshot.management.facilities.filter(
+      (f) => Boolean(f.issue) && f.repairRemainingMin <= 0
+    ).length;
+    const missingOps = Math.max(0, 3 - snapshot.management.operatorsOnDuty);
+    return facilityIssues + missingOps;
+  }, [snapshot.management.facilities, snapshot.management.operatorsOnDuty]);
+
+  const showFloatingBgInvestigation =
+    snapshot.activeInvestigation !== null &&
+    !(
+      selectedEntity?.kind === 'machine' &&
+      selectedEntity.machineId === snapshot.activeInvestigation.machineId
+    );
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#0e131b]">
-      {/* Canvas isométrico 2.5D sempre montado e isolado do HUD */}
+      {/* Canvas isométrico 2.5D ocupando quase toda a tela */}
       <FactoryCanvas
         engine={engine}
         phase={phase}
-        selectedMachineId={selectedMachineId}
+        selectedEntity={selectedEntity}
         observingMachineId={observingMachineId}
         recenterNonce={recenterNonce}
-        onSelectMachine={handleSelectMachine}
-        onWorkerClick={handleWorkerClick}
-        onEmployeeClick={handleEmployeeClick}
+        onSelectEntity={handleSelectEntity}
         onCameraMoved={setCameraMoved}
       />
 
       {/* Tela inicial sobre o diorama ao vivo */}
       {phase === 'title' && <StartScreen onStart={handleStartShift} />}
 
-      {/* HUD mínimo e contínuo durante o turno */}
+      {/* HUD mínimo e contextual durante o turno */}
       {phase === 'playing' && (
         <>
           <TopClockBar
             elapsedMin={snapshot.elapsedMin}
             shiftDurationMin={snapshot.shiftDurationMin}
             speed={snapshot.speed}
-            orders={snapshot.orders.filter((order) => Math.floor(order.deadlineMin / 480) === Math.floor(snapshot.elapsedMin / 480))}
+            orders={snapshot.orders.filter(
+              (order) =>
+                Math.floor(order.deadlineMin / 480) ===
+                Math.floor(snapshot.elapsedMin / 480)
+            )}
             goodPacked={snapshot.goodPacked}
             muted={muted}
             shiftCount={snapshot.management.shiftCount}
             onChangeSpeed={handleChangeSpeed}
             onToggleMute={handleToggleMute}
+            onTapOrderSummary={() => handleSelectEntity({ kind: 'dispatch_stock' })}
           />
 
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedMachineId(null);
-              setManagementOpen(true);
-            }}
-            className="fixed right-3 sm:right-4 bottom-3 sm:bottom-4 z-30 min-h-[42px] px-3.5 rounded-md border border-[#eba030]/45 bg-[#111722]/95 text-[#f0c77f] text-xs font-semibold shadow-[0_6px_20px_rgba(0,0,0,.35)] hover:bg-[#202b3a]"
-          >
-            Gestão · {Math.round(snapshot.management.cash / 1000)}k
-          </button>
+          {/* Controles flutuantes mínimos nos cantos inferiores (ocultos sob o bottom sheet no celular) */}
+          {!managementOpen && (
+            <>
+              <div
+                className={`fixed left-2.5 sm:left-4 bottom-3 sm:bottom-4 z-20 flex items-center gap-2 ${
+                  selectedEntity ? 'hidden md:flex' : 'flex'
+                }`}
+              >
+                {cameraMoved && (
+                  <button
+                    type="button"
+                    data-testid="recenter-camera"
+                    onClick={() => setRecenterNonce((n) => n + 1)}
+                    aria-label="Centralizar fábrica"
+                    title="Centralizar fábrica"
+                    className="min-h-[48px] min-w-[48px] rounded-xl bg-[#111722]/94 border border-[#94a3b8]/22 text-[#dbe4ee] hover:text-white hover:bg-[#1d2738] flex items-center justify-center shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                  >
+                    <RecenterIcon className="w-5 h-5" />
+                  </button>
+                )}
 
+                {showFloatingBgInvestigation && snapshot.activeInvestigation && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectEntity({
+                        kind: 'machine',
+                        machineId: snapshot.activeInvestigation!.machineId,
+                      })
+                    }
+                    className="min-h-[48px] px-3 rounded-xl bg-[#1f1b13]/95 border border-[#eba030]/60 text-[#fde68a] flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                  >
+                    <EyeIcon className="w-4 h-4 text-[#eba030] shrink-0" />
+                    <span className="font-mono tabular-nums text-xs font-bold">
+                      {snapshot.machines[snapshot.activeInvestigation.machineId].code} ·{' '}
+                      {Math.max(
+                        1,
+                        Math.ceil(
+                          snapshot.activeInvestigation.durationMin -
+                            snapshot.activeInvestigation.elapsedMin
+                        )
+                      )}
+                      m
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="open-management"
+                onClick={() => handleOpenManagement('structure')}
+                aria-label="Abrir gestão da fábrica"
+                className={`fixed right-2.5 sm:right-4 bottom-3 sm:bottom-4 z-20 min-h-[48px] px-3.5 rounded-xl border border-[#eba030]/50 bg-[#111722]/95 text-[#f0c77f] text-xs font-bold shadow-[0_6px_22px_rgba(0,0,0,0.42)] hover:bg-[#1e2938] items-center gap-2 cursor-pointer ${
+                  selectedEntity ? 'hidden md:flex' : 'flex'
+                }`}
+              >
+                <SlidersIcon className="w-4 h-4 text-[#eba030]" />
+                <span className="font-mono tabular-nums">
+                  R$ {Math.round(snapshot.management.cash / 1000)}k
+                </span>
+                {managementAttentionCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#ef4444] text-white font-mono text-[10px] font-bold flex items-center justify-center">
+                    {managementAttentionCount}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
+
+          {/* Bottom sheet contextual ao tocar em qualquer objeto da fábrica */}
+          {selectedEntity && !managementOpen && (
+            <ContextualSheet
+              entity={selectedEntity}
+              snapshot={snapshot}
+              initialToolFocus={drawerInitialTool}
+              onStartInvestigation={handleStartInvestigation}
+              onCancelInvestigation={handleCancelInvestigation}
+              onApplyIntervention={handleApplyIntervention}
+              onCallWorkerBack={handleCallWorkerBack}
+              onCallEmployeeBack={handleCallEmployeeBack}
+              onDispatchVehicle={handleDispatchVehicle}
+              onResolveFacilityIssue={handleResolveFacilityIssue}
+              onSelectEntity={handleSelectEntity}
+              onOpenManagement={handleOpenManagement}
+              onClose={() => setSelectedEntity(null)}
+            />
+          )}
+
+          {/* Painel de gestão dedicado, organizado por ícones/categorias */}
           {managementOpen && (
             <ManagementPanel
               management={snapshot.management}
               machines={snapshot.machines}
               elapsedMin={snapshot.elapsedMin}
+              initialTab={managementTab}
               onClose={() => setManagementOpen(false)}
               onExpand={handleExpandFactory}
               onBuild={handleBuildFacility}
@@ -436,37 +602,16 @@ export default function App() {
               onStartResearch={handleStartResearch}
             />
           )}
-
-          <SectorQuickNav
-            machines={snapshot.machines}
-            selectedMachineId={selectedMachineId}
-            activeInvestigation={snapshot.activeInvestigation}
-            cameraMoved={cameraMoved}
-            onSelectMachine={(id) => handleSelectMachine(id, false)}
-            onRecenter={() => setRecenterNonce((n) => n + 1)}
-          />
-
-          {selectedMachine && selectedWorker && (
-            <InvestigationDrawer
-              machine={selectedMachine}
-              worker={selectedWorker}
-              elapsedMin={snapshot.elapsedMin}
-              activeInvestigation={snapshot.activeInvestigation}
-              findings={snapshot.findings[selectedMachine.id] ?? {}}
-              factoryIssues={snapshot.factoryIssues}
-              initialToolFocus={drawerInitialTool}
-              onStartInvestigation={handleStartInvestigation}
-              onCancelInvestigation={handleCancelInvestigation}
-              onApplyIntervention={handleApplyIntervention}
-              onClose={() => setSelectedMachineId(null)}
-            />
-          )}
         </>
       )}
 
-      {/* Relatório final às 16:00 */}
+      {/* Relatório final do turno */}
       {phase === 'gameover' && shiftReport && (
-        <ShiftReportModal report={shiftReport} onRestart={handleNextDay} onNewCompany={handleStartShift} />
+        <ShiftReportModal
+          report={shiftReport}
+          onRestart={handleNextDay}
+          onNewCompany={handleStartShift}
+        />
       )}
     </main>
   );

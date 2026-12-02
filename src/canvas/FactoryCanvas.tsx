@@ -2,17 +2,20 @@ import React, { useEffect, useRef } from 'react';
 import { SimulationEngine } from '../engine/simulation';
 import { GamePhase, MachineId } from '../engine/types';
 import { createResponsiveCamera } from './isoMath';
-import { PickTarget, renderFactoryDiorama } from './factoryRenderer';
+import {
+  getEntityKey,
+  PickTarget,
+  renderFactoryDiorama,
+  SelectedEntity,
+} from './factoryRenderer';
 
 interface FactoryCanvasProps {
   engine: SimulationEngine;
   phase: GamePhase;
-  selectedMachineId: MachineId | null;
+  selectedEntity: SelectedEntity | null;
   observingMachineId: MachineId | null;
   recenterNonce: number;
-  onSelectMachine: (machineId: MachineId | null, openTalk?: boolean) => void;
-  onWorkerClick?: (workerId: import('../engine/types').WorkerId, machineId: MachineId) => boolean;
-  onEmployeeClick?: (employeeId: string) => boolean;
+  onSelectEntity: (entity: SelectedEntity | null) => void;
   onCameraMoved?: (isOffset: boolean) => void;
 }
 
@@ -22,39 +25,56 @@ const MACHINE_FOCUS: Record<MachineId, { wx: number; wy: number }> = {
   packaging: { wx: 7.9, wy: 7.3 },
 };
 
-const DEFAULT_FOCUS = { wx: 6.0, wy: 5.2 };
+const DEFAULT_FOCUS = { wx: 6.1, wy: 5.45 };
+
+function targetToEntity(hit: PickTarget): SelectedEntity | null {
+  switch (hit.kind) {
+    case 'machine':
+      return hit.machineId ? { kind: 'machine', machineId: hit.machineId } : null;
+    case 'worker':
+      return hit.workerId && hit.machineId
+        ? { kind: 'worker', workerId: hit.workerId, machineId: hit.machineId }
+        : null;
+    case 'employee':
+      return hit.employeeId ? { kind: 'employee', employeeId: hit.employeeId } : null;
+    case 'facility':
+      return hit.facilityId ? { kind: 'facility', facilityId: hit.facilityId } : null;
+    case 'raw_stock':
+      return { kind: 'raw_stock' };
+    case 'dispatch_stock':
+      return { kind: 'dispatch_stock' };
+    case 'vehicle':
+      return { kind: 'vehicle' };
+    default:
+      return null;
+  }
+}
 
 export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
   engine,
   phase,
-  selectedMachineId,
+  selectedEntity,
   observingMachineId,
   recenterNonce,
-  onSelectMachine,
-  onWorkerClick,
-  onEmployeeClick,
+  onSelectEntity,
   onCameraMoved,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Refs mantêm o loop 60fps completamente isolado de re-renders React
+  // Refs mantêm o loop de renderização completamente isolado de re-renders React
   const propsRef = useRef({
     phase,
-    selectedMachineId,
+    selectedEntity,
     observingMachineId,
-    onSelectMachine,
-    onWorkerClick,
-    onEmployeeClick,
+    onSelectEntity,
     onCameraMoved,
   });
   propsRef.current = {
     phase,
-    selectedMachineId,
+    selectedEntity,
     observingMachineId,
-    onSelectMachine,
-    onWorkerClick,
-    onEmployeeClick,
+    onSelectEntity,
     onCameraMoved,
   };
 
@@ -64,7 +84,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     zoom: 1,
     focusWx: DEFAULT_FOCUS.wx,
     focusWy: DEFAULT_FOCUS.wy,
-    hoveredMachineId: null as MachineId | null,
+    hoveredEntityKey: null as string | null,
     pickTargets: [] as PickTarget[],
     sizeW: 1280,
     sizeH: 720,
@@ -104,6 +124,12 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     const ro = new ResizeObserver(updateSize);
     ro.observe(container);
 
+    // Exposição invisível apenas para verificação automatizada de hit-targets
+    const win = window as unknown as {
+      __fabricaGetPickTargets?: () => PickTarget[];
+    };
+    win.__fabricaGetPickTargets = () => cameraRef.current.pickTargets;
+
     // Controle de toque/arraste/pinça sem bloquear cliques limpos
     const activePointers = new Map<number, { x: number; y: number }>();
     let pointerDownPos: { x: number; y: number } | null = null;
@@ -112,8 +138,10 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
 
     const hitTest = (localX: number, localY: number): PickTarget | null => {
       const targets = cameraRef.current.pickTargets;
-      // Percorre de frente para trás (prioriza trabalhadores e máquinas frontais)
-      for (let i = targets.length - 1; i >= 0; i--) {
+      let best: PickTarget | null = null;
+      let bestScore = Infinity;
+
+      for (let i = 0; i < targets.length; i++) {
         const t = targets[i];
         if (
           localX >= t.bounds.minX &&
@@ -121,10 +149,21 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           localY >= t.bounds.minY &&
           localY <= t.bounds.maxY
         ) {
-          return t;
+          const cx = (t.bounds.minX + t.bounds.maxX) * 0.5;
+          const cy = (t.bounds.minY + t.bounds.maxY) * 0.5;
+          const w = Math.max(12, t.bounds.maxX - t.bounds.minX);
+          const h = Math.max(12, t.bounds.maxY - t.bounds.minY);
+          // Distância normalizada ao centro do objeto (favorece alvos menores quando o toque está no centro deles)
+          const normDist = Math.hypot((localX - cx) / (w * 0.5), (localY - cy) / (h * 0.5));
+          const pixelDist = Math.hypot(localX - cx, localY - cy);
+          const score = normDist * 28 + pixelDist;
+          if (score < bestScore) {
+            bestScore = score;
+            best = t;
+          }
         }
       }
-      return null;
+      return best;
     };
 
     const getLocalPos = (clientX: number, clientY: number) => {
@@ -180,7 +219,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
             const factor = dist / lastPinchDist;
             cameraRef.current.zoom = Math.max(
               0.72,
-              Math.min(1.85, cameraRef.current.zoom * factor)
+              Math.min(1.9, cameraRef.current.zoom * factor)
             );
             propsRef.current.onCameraMoved?.(true);
           }
@@ -192,10 +231,10 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       // Hover desktop
       if (propsRef.current.phase === 'playing') {
         const hit = hitTest(pos.x, pos.y);
-        cameraRef.current.hoveredMachineId = hit?.machineId ?? null;
+        cameraRef.current.hoveredEntityKey = getEntityKey(hit);
         canvas.style.cursor = hit ? 'pointer' : 'grab';
       } else {
-        cameraRef.current.hoveredMachineId = null;
+        cameraRef.current.hoveredEntityKey = null;
         canvas.style.cursor = 'default';
       }
     };
@@ -217,18 +256,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
 
       if (wasSingleTap && propsRef.current.phase === 'playing') {
         const hit = hitTest(pos.x, pos.y);
-        if (hit) {
-          if (hit.kind === 'worker' && hit.workerId && hit.machineId) {
-            const handled = propsRef.current.onWorkerClick?.(hit.workerId, hit.machineId) ?? false;
-            if (!handled) propsRef.current.onSelectMachine(hit.machineId, true);
-          } else if (hit.kind === 'employee' && hit.employeeId) {
-            propsRef.current.onEmployeeClick?.(hit.employeeId);
-          } else if (hit.machineId) {
-            propsRef.current.onSelectMachine(hit.machineId, false);
-          }
-        } else {
-          propsRef.current.onSelectMachine(null, false);
-        }
+        propsRef.current.onSelectEntity(hit ? targetToEntity(hit) : null);
       }
     };
 
@@ -238,7 +266,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       const factor = e.deltaY < 0 ? 1.09 : 0.92;
       cameraRef.current.zoom = Math.max(
         0.72,
-        Math.min(1.85, cameraRef.current.zoom * factor)
+        Math.min(1.9, cameraRef.current.zoom * factor)
       );
       propsRef.current.onCameraMoved?.(true);
     };
@@ -280,7 +308,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
 
       const {
         phase: curPhase,
-        selectedMachineId: selId,
+        selectedEntity: curSelected,
         observingMachineId: obsId,
       } = propsRef.current;
 
@@ -293,21 +321,19 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       const camState = cameraRef.current;
       const isDesktop = camState.sizeW >= 900;
 
-      // Reserva espaço para o painel de investigação sem esconder a fábrica
+      // Reserva discreta para o bottom sheet não tampar o objeto selecionado
       const rightReserve =
-        curPhase === 'playing' && selId && isDesktop ? 360 : 0;
+        curPhase === 'playing' && curSelected && isDesktop ? 360 : 0;
       const bottomReserve =
-        curPhase === 'playing' && selId && !isDesktop
-          ? Math.round(camState.sizeH * 0.44)
+        curPhase === 'playing' && curSelected && !isDesktop
+          ? Math.round(camState.sizeH * 0.34)
           : 0;
 
-      // Interpolação suave do ponto focal da câmera
       let targetWx = DEFAULT_FOCUS.wx;
       let targetWy = DEFAULT_FOCUS.wy;
       let effectiveZoom = camState.zoom;
 
       if (curPhase === 'title') {
-        // Pan sutil atmosférico na tela inicial com o diorama deslocado à direita
         targetWx = 4.6 + Math.sin(realTimeSec * 0.25) * 0.32;
         targetWy = 5.4 + Math.cos(realTimeSec * 0.2) * 0.22;
         effectiveZoom = 1.08;
@@ -340,8 +366,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         cam,
         engine,
         {
-          selectedMachineId: selId,
-          hoveredMachineId: camState.hoveredMachineId,
+          selectedEntity: curSelected,
+          hoveredEntityKey: camState.hoveredEntityKey,
           observingMachineId: obsId,
           isTitleScreen: curPhase === 'title',
           realTimeSec,
@@ -358,6 +384,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       cancelAnimationFrame(rafId);
       window.clearTimeout(paceTimerId);
       ro.disconnect();
+      delete win.__fabricaGetPickTargets;
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);

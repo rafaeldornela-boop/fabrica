@@ -20,12 +20,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
       <div className="h-8" />
 
       {/* Bloco principal à esquerda (terço esquerdo em espaço calmo) */}
-      <div className="relative z-10 max-w-lg px-6 sm:px-12 py-6 pointer-events-auto">
+      <div className="relative z-10 max-w-lg px-5 sm:px-12 py-6 pointer-events-auto">
         {/* Emblema SVG industrial sob medida + título */}
         <div className="mb-5">
           <svg
             viewBox="0 0 360 108"
-            className="w-72 sm:w-88 h-auto"
+            className="w-full max-w-[290px] sm:max-w-[350px] h-auto"
             role="img"
             aria-label="Fábrica — Turno e Atenção"
           >
@@ -102,7 +102,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
             type="button"
             data-start="true"
             onClick={onStart}
-            className="min-h-[48px] px-7 py-3 bg-[#eba030] hover:bg-[#f4ae42] active:bg-[#d88d20] text-[#111722] font-semibold text-base rounded-md transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f8fafc] cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_22px_rgba(235,160,48,0.28)]"
+            className="min-h-[48px] px-7 py-3 bg-[#eba030] hover:bg-[#f4ae42] active:bg-[#d88d20] text-[#111722] font-semibold text-base rounded-lg transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f8fafc] cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_22px_rgba(235,160,48,0.28)]"
           >
             Iniciar turno · 08:00
           </button>
@@ -110,8 +110,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
       </div>
 
       {/* Linha única e discreta de controles na margem inferior */}
-      <div className="relative z-10 px-6 sm:px-12 pb-6 text-xs sm:text-[13px] text-[#98a6b8]">
-        Toque em máquinas ou operadores · Arraste para mover · Enter ou Espaço para iniciar · 1 / 3 Velocidade · M Áudio
+      <div className="relative z-10 px-5 sm:px-12 pb-6 text-xs sm:text-[13px] text-[#98a6b8]">
+        Toque na fábrica para investigar · Arraste para mover · Pinça para zoom
       </div>
     </div>
   );

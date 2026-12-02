@@ -26,9 +26,9 @@ export function createResponsiveCamera(
   const usableW = Math.max(240, canvasWidth - drawerRightReservePx);
   const usableH = Math.max(220, canvasHeight - drawerBottomReservePx);
 
-  // Diorama ocupa mundo [0..12] x [0..10]
-  const baseScale = Math.min(usableW / 790, usableH / 490);
-  const scale = Math.max(0.42, Math.min(1.55, baseScale)) * zoomMultiplier;
+  // Diorama ocupa mundo [0..12] x [0..10.8]
+  const baseScale = Math.min(usableW / 690, usableH / 480);
+  const scale = Math.max(0.48, Math.min(1.55, baseScale)) * zoomMultiplier;
 
   const unitW = 64 * scale;
   const unitH = 32 * scale;
@@ -38,7 +38,7 @@ export function createResponsiveCamera(
   const centerOffsetIsoY = (focusWx + focusWy) * (unitH * 0.5);
 
   const viewportCenterX = usableW * 0.5;
-  const viewportCenterY = usableH * 0.52;
+  const viewportCenterY = usableH * 0.5;
 
   return {
     originX: viewportCenterX - centerOffsetIsoX + panX,
