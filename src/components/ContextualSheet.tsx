@@ -1818,10 +1818,6 @@ const AuxMachineSheetBody: React.FC<{
   snapshot,
   onMaintainAuxMachine,
   onBuySparePart,
-  onBuyWarehouseSupply,
-  onRequestWarehouseInventoryAudit,
-  onResolveWarehouseAlert,
-  onReprioritizeWarehouseRequest,
   onBuySpecialTool,
   onApproveWorkaround,
   onOutsourceTicket,
@@ -3430,8 +3426,6 @@ const EmployeeSheetBody: React.FC<{
           </>
         )}
       </div>
-        </>
-      )}
     </>
   );
 };
@@ -4147,6 +4141,8 @@ const RawStockSheetBody: React.FC<{
           </div>
         )}
       </div>
+        </>
+      )}
     </>
   );
 };
