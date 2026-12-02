@@ -125,10 +125,39 @@ export interface BeltItem {
   skewAngle: number; // subtle visual misalignment when defective
 }
 
+export type CommissioningAffects = 'wear' | 'quality' | 'both';
+
+export interface CommissioningItemState {
+  id: string;
+  name: string;
+  done: boolean;
+  required: boolean;
+  weight: number;
+  affects: CommissioningAffects;
+  durationMin: number;
+}
+
+export type MachineUpgradeCategory = 'comfort' | 'performance';
+
+export type MachineUpgradeId =
+  | 'comfort_ac'
+  | 'comfort_seat'
+  | 'comfort_grip'
+  | 'comfort_lumbar'
+  | 'perf_guides'
+  | 'perf_optical_sensor'
+  | 'perf_auto_lube'
+  | 'perf_damper'
+  | 'perf_belt';
+
 export interface MaintenanceRecord {
   timestampLabel: string;
   note: string;
   kind: 'past' | 'shift_auto' | 'intervention';
+  dateLabel?: string;
+  employee?: string;
+  action?: string;
+  result?: string;
 }
 
 export interface MachineState {
@@ -149,6 +178,14 @@ export interface MachineState {
   efficiency: number; // 0..100
   productionQuality: number; // 0..100
   maintenanceHistory: MaintenanceRecord[];
+  commissioningChecklist: CommissioningItemState[];
+  activeCommissioningItemId: string | null;
+  installedUpgrades: MachineUpgradeId[];
+  lastMaintenanceAtMin: number | null;
+  lastMaintenanceSummary: string | null;
+  productionTimestamps: number[];
+  actualUnitsPerHour: number;
+  targetUnitsPerHour: number;
   totalProcessed: number;
   defectsGenerated: number;
   scrappedCount: number;

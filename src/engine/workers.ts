@@ -1,3 +1,4 @@
+import { computeMachineUpgradeModifiers } from './equipmentCatalog';
 import {
   FactoryIssues,
   IncidentState,
@@ -96,16 +97,23 @@ export function updateWorkers(
     remember(workers.tiago, 'O rolo de fita está no fim; deixei uma reserva perto da máquina.');
   }
 
-  // Pausas espontâneas, escalonadas para não tirar os três operadores da linha ao mesmo tempo.
+  // Pausas espontâneas, escalonadas e moduladas pelo conforto da estação.
   const previousBreakSlot = Math.floor(Math.max(0, elapsedMin - gameDt) / 105);
   const currentBreakSlot = Math.floor(elapsedMin / 105);
   if (currentBreakSlot > previousBreakSlot && currentBreakSlot > 0) {
     const ids: WorkerId[] = ['marcos', 'clara', 'tiago'];
     const worker = workers[ids[(currentBreakSlot - 1) % ids.length]];
-    if (!['coffee_break', 'chatting', 'bathroom', 'repairing'].includes(worker.behavior) && workerFatigue > 18) {
+    const stationMods = computeMachineUpgradeModifiers(
+      machines[worker.machineId].installedUpgrades
+    );
+    const effectiveFatigue = workerFatigue * (1 - stationMods.fatigueRelief);
+    if (!['coffee_break', 'chatting', 'bathroom', 'repairing'].includes(worker.behavior) && effectiveFatigue > 18) {
       const kind = currentBreakSlot % 3 === 0 ? 'bathroom' : currentBreakSlot % 3 === 1 ? 'coffee_break' : 'chatting';
       worker.behavior = kind;
-      worker.behaviorTimerMin = 6 + (worker.reliability < 0.6 ? 4 : 0);
+      worker.behaviorTimerMin = Math.max(
+        3,
+        Math.round((6 + (worker.reliability < 0.6 ? 4 : 0)) * (1 - stationMods.fatigueRelief * 0.45))
+      );
       worker.lastBreakAtMin = elapsedMin;
       const destination =
         kind === 'coffee_break'
@@ -118,11 +126,22 @@ export function updateWorkers(
     }
   }
 
-  // Moral e fadiga afetam a disponibilidade dos operadores para observar e relatar desvios.
-  const attentionFactor = Math.max(0.72, 1 - workerFatigue * 0.0015 + (workerMorale - 60) * 0.001 + supervisorsOnDuty * 0.035);
+  // Moral, fadiga e acessórios de conforto afetam atenção e disponibilidade no posto.
+  const getStationAttentionFactor = (machine: MachineState): number => {
+    const stationMods = computeMachineUpgradeModifiers(machine.installedUpgrades);
+    const effectiveFatigue = workerFatigue * (1 - stationMods.fatigueRelief);
+    return Math.max(
+      0.72,
+      1 -
+        effectiveFatigue * 0.0015 +
+        (workerMorale - 60) * 0.001 +
+        supervisorsOnDuty * 0.035 +
+        stationMods.fatigueRelief * 0.08
+    );
+  };
 
   // Marcos (Prensagem): conforme o desalinhamento evolui, passa a conferir a esteira com maior frequência
-  updateSingleWorker(workers.marcos, machines.press, gameDt, attentionFactor, supervisorInitiative, () => {
+  updateSingleWorker(workers.marcos, machines.press, gameDt, getStationAttentionFactor(machines.press), supervisorInitiative, () => {
     const slot = phaseIndex % 4;
     if (incident.misalignment < 12) {
       workers.marcos.concernLevel = 0.05;
@@ -143,7 +162,7 @@ export function updateWorkers(
   });
 
   // Clara (Montagem): quando peças empenadas chegam, confere a caçamba de refugo e olha a esteira 1
-  updateSingleWorker(workers.clara, machines.assembly, gameDt, attentionFactor, supervisorInitiative, () => {
+  updateSingleWorker(workers.clara, machines.assembly, gameDt, getStationAttentionFactor(machines.assembly), supervisorInitiative, () => {
     const hasDefectsArriving =
       incident.assemblyFirstDefectTimeMin !== null &&
       (!incident.rootCauseFixed || machines.assembly.scrappedCount > 0);
@@ -169,7 +188,7 @@ export function updateWorkers(
   });
 
   // Tiago (Embalagem): acompanha prazos na prancheta e olha a esteira 2 quando o fluxo enfraquece
-  updateSingleWorker(workers.tiago, machines.packaging, gameDt, attentionFactor, supervisorInitiative, () => {
+  updateSingleWorker(workers.tiago, machines.packaging, gameDt, getStationAttentionFactor(machines.packaging), supervisorInitiative, () => {
     const starved =
       (machines.packaging.status === 'STARVED' || machines.packaging.status === 'NO_MATERIAL') &&
       belt2Count === 0 &&

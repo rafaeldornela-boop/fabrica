@@ -1,3 +1,9 @@
+import {
+  computeActualUnitsPerHour,
+  computeCommissioningPenalties,
+  computeMachineUpgradeModifiers,
+  createCommissioningChecklistForModel,
+} from './equipmentCatalog';
 import { FactoryIssues, MachineId, MachineState } from './types';
 
 export function createInitialMachines(): Record<MachineId, MachineState> {
@@ -18,20 +24,40 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       temperature: 44,
       vibration: 1.7,
       efficiency: 100,
-      productionQuality: 100,
+      productionQuality: 96,
+      commissioningChecklist: createCommissioningChecklistForModel('press_std'),
+      activeCommissioningItemId: null,
+      installedUpgrades: [],
+      lastMaintenanceAtMin: null,
+      lastMaintenanceSummary: 'Partida a frio pré-turno',
+      productionTimestamps: [],
+      actualUnitsPerHour: 0,
+      targetUnitsPerHour: 17.1,
       maintenanceHistory: [
         {
           timestampLabel: 'Há 14 dias',
+          dateLabel: 'Dia -14',
+          employee: 'Equipe Técnica',
+          action: 'Troca de óleo hidráulico',
+          result: 'Pressão estabilizada e filtro limpo',
           note: 'Troca de óleo hidráulico e limpeza do filtro de retorno.',
           kind: 'past',
         },
         {
           timestampLabel: 'Há 5 dias',
+          dateLabel: 'Dia -5',
+          employee: 'Mecânico de Turno',
+          action: 'Calço provisório na guia esquerda',
+          result: 'Folga contida temporariamente; reavaliar em 200h',
           note: 'Calço provisório na guia esquerda após folga leve na coluna B. Reavaliar alinhamento em 200h.',
           kind: 'past',
         },
         {
           timestampLabel: 'Hoje 07:45',
+          dateLabel: 'Dia 1 · 07:45',
+          employee: 'Marcos',
+          action: 'Partida pré-turno',
+          result: 'Liberada para operação',
           note: 'Partida a frio pré-turno sem anomalias registradas.',
           kind: 'past',
         },
@@ -69,15 +95,31 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       temperature: 41,
       vibration: 1.4,
       efficiency: 100,
-      productionQuality: 100,
+      productionQuality: 96,
+      commissioningChecklist: createCommissioningChecklistForModel('assembly_std'),
+      activeCommissioningItemId: null,
+      installedUpgrades: [],
+      lastMaintenanceAtMin: null,
+      lastMaintenanceSummary: 'Calibração pré-turno',
+      productionTimestamps: [],
+      actualUnitsPerHour: 0,
+      targetUnitsPerHour: 17.1,
       maintenanceHistory: [
         {
           timestampLabel: 'Há 9 dias',
+          dateLabel: 'Dia -9',
+          employee: 'Equipe Técnica',
+          action: 'Lubrificação pneumática',
+          result: 'Atuadores e pinça lubrificados',
           note: 'Lubrificação dos atuadores pneumáticos e pinça de encaixe.',
           kind: 'past',
         },
         {
           timestampLabel: 'Hoje 07:50',
+          dateLabel: 'Dia 1 · 07:50',
+          employee: 'Clara',
+          action: 'Calibração de torque',
+          result: 'Curso dentro do padrão',
           note: 'Calibração de torque e curso dentro do padrão.',
           kind: 'past',
         },
@@ -115,15 +157,31 @@ export function createInitialMachines(): Record<MachineId, MachineState> {
       temperature: 39,
       vibration: 1.2,
       efficiency: 100,
-      productionQuality: 100,
+      productionQuality: 96,
+      commissioningChecklist: createCommissioningChecklistForModel('packaging_std'),
+      activeCommissioningItemId: null,
+      installedUpgrades: [],
+      lastMaintenanceAtMin: null,
+      lastMaintenanceSummary: 'Inspeção óptica pré-turno',
+      productionTimestamps: [],
+      actualUnitsPerHour: 0,
+      targetUnitsPerHour: 17.1,
       maintenanceHistory: [
         {
           timestampLabel: 'Há 18 dias',
+          dateLabel: 'Dia -18',
+          employee: 'Equipe Técnica',
+          action: 'Troca de lâmina e limpeza',
+          result: 'Corte limpo e roletes livres',
           note: 'Substituição da lâmina de corte da fita e limpeza de roletes.',
           kind: 'past',
         },
         {
           timestampLabel: 'Hoje 07:55',
+          dateLabel: 'Dia 1 · 07:55',
+          employee: 'Tiago',
+          action: 'Conferência de entrada',
+          result: 'Sensor limpo e fita pronta',
           note: 'Sensor óptico de entrada conferido e limpo.',
           kind: 'past',
         },
@@ -154,13 +212,21 @@ export function updateMachineInternalMetrics(
   gameDt: number,
   assemblyDefectPressure: number,
   packagingStarvedRatio: number,
-  issues?: FactoryIssues
+  issues?: FactoryIssues,
+  absoluteNowMin = 0
 ): void {
   const press = machines.press;
   const assembly = machines.assembly;
   const packaging = machines.packaging;
 
-  // Prensa P-01: reage diretamente ao desalinhamento interno
+  const pressComm = computeCommissioningPenalties(press.commissioningChecklist);
+  const pressUpg = computeMachineUpgradeModifiers(press.installedUpgrades);
+  const asmComm = computeCommissioningPenalties(assembly.commissioningChecklist);
+  const asmUpg = computeMachineUpgradeModifiers(assembly.installedUpgrades);
+  const packComm = computeCommissioningPenalties(packaging.commissioningChecklist);
+  const packUpg = computeMachineUpgradeModifiers(packaging.installedUpgrades);
+
+  // Prensa P-01: reage diretamente ao desalinhamento, comissionamento e upgrades
   if (press.status === 'MAINTENANCE') {
     press.temperature = Math.max(36, press.temperature - gameDt * 1.4);
     press.vibration = Math.max(0.2, press.vibration - gameDt * 1.8);
@@ -170,16 +236,23 @@ export function updateMachineInternalMetrics(
     press.vibration = Math.max(0.4, press.vibration - gameDt * 1.2);
     press.efficiency = 0;
   } else {
-    const targetTemp = 44 + misalignment * 0.44;
-    const targetVib = 1.7 + misalignment * 0.088;
+    const pressWearMult = press.wearMultiplier * pressUpg.wearFactor * pressComm.wearFactor;
+    const targetTemp =
+      44 + misalignment * 0.44 + pressComm.wearPendingRatio * 3.5 - (1 - pressUpg.wearFactor) * 3;
+    const targetVib =
+      1.7 + misalignment * 0.088 + pressComm.wearPendingRatio * 0.45 - (1 - pressUpg.wearFactor) * 0.35;
     const targetEff =
       press.status === 'BLOCKED'
         ? 45
-        : Math.max(52, 100 - misalignment * 0.42);
-    const targetQuality =
+        : Math.max(52, 100 - misalignment * 0.42 - pressComm.qualityPendingRatio * 4);
+    const baseQuality =
       misalignment <= 8
         ? 100
         : Math.max(35, 100 - ((misalignment - 8) / 92) * 62);
+    const targetQuality = Math.min(
+      100,
+      Math.max(35, baseQuality - pressComm.qualityDisplayDrop + pressUpg.qualityBonus * 10)
+    );
 
     press.temperature +=
       (targetTemp - press.temperature) * Math.min(1, gameDt * 0.35);
@@ -190,29 +263,40 @@ export function updateMachineInternalMetrics(
     press.productionQuality +=
       (targetQuality - press.productionQuality) * Math.min(1, gameDt * 0.4);
 
-    if (misalignment > 15) {
+    if (press.status === 'RUNNING' || misalignment > 15) {
+      const baseRunWear = press.status === 'RUNNING' ? 0.012 : 0;
+      const misalignWear = misalignment > 15 ? (misalignment / 100) * 0.14 : 0;
       press.wear = Math.min(
-        82,
-        press.wear + gameDt * (misalignment / 100) * 0.14 * press.wearMultiplier
+        88,
+        press.wear + gameDt * (baseRunWear + misalignWear + pressComm.extraWearPerMin) * pressWearMult
       );
-      press.conservation = Math.max(24, 100 - press.wear * 0.92);
+      press.conservation = Math.max(20, 100 - press.wear * 0.92);
     }
   }
 
-  // Montagem M-02: saudável mecanicamente, perde eficiência com peças tortas
+  // Montagem M-02: afetada por chapas tortas, vazamento, comissionamento e upgrades
   if (assembly.status === 'MAINTENANCE' || assembly.status === 'ADJUSTING') {
     assembly.temperature = Math.max(35, assembly.temperature - gameDt * 1.0);
     assembly.vibration = Math.max(0.2, assembly.vibration - gameDt * 1.2);
     assembly.efficiency = 0;
   } else {
     const leak = issues?.assemblyLeak ?? 0;
-    const targetTemp = 41 + assemblyDefectPressure * 5.5 + leak * 0.11;
-    const targetVib = 1.4 + assemblyDefectPressure * 1.1 + leak * 0.045;
+    const asmWearMult = assembly.wearMultiplier * asmUpg.wearFactor * asmComm.wearFactor;
+    const targetTemp =
+      41 + assemblyDefectPressure * 5.5 + leak * 0.11 + asmComm.wearPendingRatio * 2.5;
+    const targetVib =
+      1.4 + assemblyDefectPressure * 1.1 + leak * 0.045 + asmComm.wearPendingRatio * 0.35;
     const targetEff =
       assembly.status === 'STARVED'
         ? 62
-        : Math.max(44, 100 - assemblyDefectPressure * 34 - leak * 0.30);
-    const targetQuality = Math.max(68, 100 - assemblyDefectPressure * 24 - leak * 0.22);
+        : Math.max(44, 100 - assemblyDefectPressure * 34 - leak * 0.30 - asmComm.qualityPendingRatio * 4);
+    const targetQuality = Math.min(
+      100,
+      Math.max(
+        40,
+        100 - assemblyDefectPressure * 24 - leak * 0.22 - asmComm.qualityDisplayDrop + asmUpg.qualityBonus * 10
+      )
+    );
 
     assembly.temperature +=
       (targetTemp - assembly.temperature) * Math.min(1, gameDt * 0.3);
@@ -222,31 +306,66 @@ export function updateMachineInternalMetrics(
       (targetEff - assembly.efficiency) * Math.min(1, gameDt * 0.25);
     assembly.productionQuality +=
       (targetQuality - assembly.productionQuality) * Math.min(1, gameDt * 0.3);
+
+    if (assembly.status === 'RUNNING') {
+      const leakWear = leak > 15 ? (leak / 100) * 0.04 : 0;
+      assembly.wear = Math.min(
+        88,
+        assembly.wear + gameDt * (0.01 + leakWear + asmComm.extraWearPerMin) * asmWearMult
+      );
+      assembly.conservation = Math.max(20, 100 - assembly.wear * 0.9);
+    }
   }
 
-  // Embalagem E-03: saudável mecanicamente; sofre ociosidade quando falta fluxo
+  // Embalagem E-03: afetada por rolamento, ociosidade, comissionamento e upgrades
   if (packaging.status === 'MAINTENANCE' || packaging.status === 'ADJUSTING') {
     packaging.temperature = Math.max(35, packaging.temperature - gameDt * 1.0);
     packaging.vibration = Math.max(0.2, packaging.vibration - gameDt * 1.2);
     packaging.efficiency = 0;
   } else {
     const bearing = issues?.packagingBearingWear ?? 0;
+    const packWearMult = packaging.wearMultiplier * packUpg.wearFactor * packComm.wearFactor;
     const targetEff =
       packaging.status === 'STARVED' || packaging.status === 'NO_MATERIAL'
         ? Math.max(35, 76 - packagingStarvedRatio * 24 - bearing * 0.32)
-        : Math.max(42, 100 - packagingStarvedRatio * 28 - bearing * 0.42);
-    const targetTemp = 39 + bearing * 0.24;
-    const targetVibration = 1.2 + bearing * 0.052;
+        : Math.max(42, 100 - packagingStarvedRatio * 28 - bearing * 0.42 - packComm.qualityPendingRatio * 4);
+    const targetTemp = 39 + bearing * 0.24 + packComm.wearPendingRatio * 2.5;
+    const targetVibration = 1.2 + bearing * 0.052 + packComm.wearPendingRatio * 0.35;
     packaging.temperature +=
       (targetTemp - packaging.temperature) * Math.min(1, gameDt * 0.3);
     packaging.vibration +=
       (targetVibration - packaging.vibration) * Math.min(1, gameDt * 0.4);
     packaging.efficiency +=
       (targetEff - packaging.efficiency) * Math.min(1, gameDt * 0.22);
-    const targetPackQual = Math.max(82, 100 - assemblyDefectPressure * 16);
+    const targetPackQual = Math.min(
+      100,
+      Math.max(
+        45,
+        100 - assemblyDefectPressure * 16 - packComm.qualityDisplayDrop + packUpg.qualityBonus * 10
+      )
+    );
     packaging.productionQuality +=
       (targetPackQual - packaging.productionQuality) *
       Math.min(1, gameDt * 0.25);
+
+    if (packaging.status === 'RUNNING') {
+      const bearingWearRate = bearing > 15 ? (bearing / 100) * 0.04 : 0;
+      packaging.wear = Math.min(
+        88,
+        packaging.wear + gameDt * (0.01 + bearingWearRate + packComm.extraWearPerMin) * packWearMult
+      );
+      packaging.conservation = Math.max(20, 100 - packaging.wear * 0.9);
+    }
+  }
+
+  // Atualiza métricas reais de produção/hora e meta nominal para todas as máquinas
+  for (const m of [press, assembly, packaging]) {
+    m.actualUnitsPerHour = computeActualUnitsPerHour(
+      m.productionTimestamps,
+      absoluteNowMin
+    );
+    m.targetUnitsPerHour =
+      Math.round((60 / m.cycleDurationMin) * m.speedMultiplier * 10) / 10;
   }
 
   // Decai temporizador de animação de tranco na montagem

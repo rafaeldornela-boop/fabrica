@@ -52,8 +52,13 @@ import {
   startProductResearch as startManagementProductResearch,
 } from './factoryManagement';
 import {
+  computeActualUnitsPerHour,
+  computeCommissioningPenalties,
+  computeMachineUpgradeModifiers,
+  createCommissioningChecklistForModel,
   getAuxMachineDefinition,
   getMachineModel,
+  getMachineUpgradeDefinition,
   getProductResearchDefinition,
 } from './equipmentCatalog';
 import { formatGridCoord } from './factoryLayout';
@@ -83,6 +88,7 @@ import {
   MachineId,
   MachineModelId,
   MachineState,
+  MachineUpgradeId,
   OrderState,
   ShiftReport,
   SimulationSnapshot,
@@ -460,17 +466,105 @@ export class SimulationEngine {
     this.emitTimelineEvent({ timeMin: 0, category: 'management', title: `Início do dia ${this.management.companyDay}`, description: 'A empresa manteve seu caixa, instalações, equipe, pesquisa e compromissos. Um novo ciclo de produção começou.' });
   }
 
+  private getAbsoluteNowMin(): number {
+    return this.management.totalElapsedMin + this.clock.elapsedMin;
+  }
+
+  private getStationEmployeeName(machineId: MachineId): string {
+    const machine = this.machines[machineId];
+    const activeOp = this.management.employees.find(
+      (e) =>
+        e.active &&
+        e.shift === this.management.activeShift &&
+        e.linkedWorkerId === machine.workerId
+    );
+    return activeOp ? activeOp.name : this.workers[machine.workerId].name;
+  }
+
+  private getHistoryDateLabel(): string {
+    return `Dia ${this.management.companyDay} · ${formatShiftTime(this.clock.elapsedMin)}`;
+  }
+
+  private recordMachineProduction(machine: MachineState): void {
+    const now = this.getAbsoluteNowMin();
+    machine.productionTimestamps.push(now);
+    const cutoff = now - 65;
+    if (machine.productionTimestamps.length > 0 && machine.productionTimestamps[0] < cutoff) {
+      machine.productionTimestamps = machine.productionTimestamps.filter((ts) => ts >= cutoff);
+    }
+    machine.actualUnitsPerHour = computeActualUnitsPerHour(
+      machine.productionTimestamps,
+      now
+    );
+  }
+
+  private completeCommissioningItem(machineId: MachineId): void {
+    const machine = this.machines[machineId];
+    const itemId = machine.activeCommissioningItemId;
+    machine.activeCommissioningItemId = null;
+    machine.status = 'RUNNING';
+    if (!itemId) return;
+    const item = machine.commissioningChecklist.find((entry) => entry.id === itemId);
+    if (!item) return;
+
+    item.done = true;
+    if (item.affects === 'wear' || item.affects === 'both') {
+      machine.wear = Math.max(4, machine.wear - item.weight * 0.9);
+      machine.conservation = Math.min(98, 100 - machine.wear * 0.88);
+    }
+    if (item.affects === 'quality' || item.affects === 'both') {
+      machine.productionQuality = Math.min(100, machine.productionQuality + item.weight * 2.5);
+    }
+
+    const now = this.getAbsoluteNowMin();
+    const affectsLabel =
+      item.affects === 'wear'
+        ? 'Desgaste normalizado'
+        : item.affects === 'quality'
+          ? 'Qualidade estabilizada'
+          : 'Desgaste e qualidade ajustados';
+    machine.lastMaintenanceAtMin = now;
+    machine.lastMaintenanceSummary = item.name;
+    machine.maintenanceHistory.push({
+      timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+      dateLabel: this.getHistoryDateLabel(),
+      employee: this.getStationEmployeeName(machineId),
+      action: `Comissionamento: ${item.name}`,
+      result: `${affectsLabel} (peso ${item.weight})`,
+      note: `Comissionamento concluído: ${item.name}. ${affectsLabel}.`,
+      kind: 'intervention',
+    });
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'player_intervention',
+      machineId,
+      title: `Comissionamento concluído — ${machine.code}`,
+      description: `${item.name} finalizado. Penalidade removida da máquina.`,
+    });
+  }
+
   private completeNightRepair(machineId: MachineId): void {
     const machine = this.machines[machineId];
     machine.downtimeRemainingMin = 0;
     machine.pendingIntervention = null;
+    machine.activeCommissioningItemId = null;
     machine.status = 'RUNNING';
     machine.wear = Math.max(7, machine.wear - (machineId === 'press' ? 18 : 14));
     machine.conservation = Math.min(98, 100 - machine.wear * 0.82);
     machine.temperature = 40;
     machine.vibration = 1.3;
     machine.productionQuality = Math.min(100, machine.productionQuality + 14);
-    machine.maintenanceHistory.push({ timestampLabel: `Dia ${this.management.companyDay} · manutenção noturna`, note: 'Revisão concluída durante a janela sem produção. Desgaste e vibração reduzidos.', kind: 'intervention' });
+    machine.lastMaintenanceAtMin = this.getAbsoluteNowMin();
+    machine.lastMaintenanceSummary = 'Manutenção noturna';
+    machine.maintenanceHistory.push({
+      timestampLabel: `Dia ${this.management.companyDay} · manutenção noturna`,
+      dateLabel: `Dia ${this.management.companyDay} · Noturna`,
+      employee: 'Equipe de Manutenção',
+      action: 'Manutenção noturna programada',
+      result: 'Desgaste e vibração reduzidos',
+      note: 'Revisão concluída durante a janela sem produção. Desgaste e vibração reduzidos.',
+      kind: 'intervention',
+    });
     this.management.maintenanceFallback[machineId] = 'stop';
     if (machineId === 'press') { this.incident.misalignment = 0; this.incident.rootCauseFixed = true; this.incident.stage = 0; this.incident.adjustHoldRemainingMin = 0; }
     if (machineId === 'assembly') { this.factoryIssues.assemblyLeak = 0; this.factoryIssues.assemblyLeakFixed = true; this.factoryIssues.assemblyLeakHoldMin = 0; }
@@ -572,12 +666,16 @@ export class SimulationEngine {
     machine.powerCostPerShift = model.powerCostPerShift;
     machine.installDurationMin = model.installMinutes;
     machine.installRemainingMin = model.installMinutes;
+    machine.commissioningChecklist = createCommissioningChecklistForModel(model.id);
+    machine.activeCommissioningItemId = null;
+    machine.targetUnitsPerHour =
+      Math.round((60 / machine.cycleDurationMin) * model.speedMultiplier * 10) / 10;
     machine.status = 'ADJUSTING';
     machine.wear = 5;
     machine.conservation = 97;
     machine.temperature = 38;
     machine.vibration = 1.0;
-    machine.productionQuality = 100;
+    machine.productionQuality = 94;
 
     if (machineId === 'press') {
       this.incident.misalignment = 0;
@@ -597,8 +695,14 @@ export class SimulationEngine {
       }
     }
 
+    machine.lastMaintenanceAtMin = this.getAbsoluteNowMin();
+    machine.lastMaintenanceSummary = `Instalação ${model.shortName}`;
     machine.maintenanceHistory.push({
       timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+      dateLabel: this.getHistoryDateLabel(),
+      employee: 'Equipe Técnica',
+      action: `Substituição para ${model.name}`,
+      result: `Montagem em ${model.installMinutes} min · Novo checklist de comissionamento`,
       note: `Instalação iniciada: ${model.name} (${model.installMinutes} min).`,
       kind: 'intervention',
     });
@@ -608,6 +712,78 @@ export class SimulationEngine {
       machineId,
       title: `Novo equipamento: ${model.name}`,
       description: `Instalação em andamento (${model.installMinutes} min). +${Math.round((model.speedMultiplier - 1) * 100)}% cadência e maior precisão.`,
+    });
+    return true;
+  }
+
+  public startCommissioningItem(machineId: MachineId, itemId: string): boolean {
+    if (this.clock.isFinished) return false;
+    const machine = this.machines[machineId];
+    if (!machine) return false;
+    if (
+      machine.installRemainingMin > 0 ||
+      machine.downtimeRemainingMin > 0 ||
+      machine.status === 'MAINTENANCE' ||
+      machine.status === 'ADJUSTING'
+    ) {
+      return false;
+    }
+    const item = machine.commissioningChecklist.find((entry) => entry.id === itemId);
+    if (!item || item.done) return false;
+
+    machine.status = 'ADJUSTING';
+    machine.downtimeRemainingMin = item.durationMin;
+    machine.pendingIntervention = null;
+    machine.activeCommissioningItemId = item.id;
+    this.lastInterventionTimeByMachine[machineId] = this.clock.elapsedMin;
+
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'player_intervention',
+      machineId,
+      title: `Comissionamento — ${machine.code}`,
+      description: `Executando "${item.name}" (${item.durationMin} min). O restante da fábrica continua operando.`,
+    });
+    return true;
+  }
+
+  public buyMachineUpgrade(machineId: MachineId, upgradeId: MachineUpgradeId): boolean {
+    if (this.clock.isFinished) return false;
+    const machine = this.machines[machineId];
+    if (!machine) return false;
+    if (machine.installedUpgrades.includes(upgradeId)) return false;
+
+    const def = getMachineUpgradeDefinition(upgradeId);
+    if (!def || def.id !== upgradeId) return false;
+    if (this.management.cash < def.cost) return false;
+
+    postAccounting(
+      this.management,
+      'investment',
+      `Acessório ${machine.code}: ${def.name}`,
+      -def.cost,
+      this.clock.elapsedMin
+    );
+
+    machine.installedUpgrades.push(upgradeId);
+    machine.lastMaintenanceAtMin = this.getAbsoluteNowMin();
+    machine.lastMaintenanceSummary = def.name;
+    machine.maintenanceHistory.push({
+      timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+      dateLabel: this.getHistoryDateLabel(),
+      employee: this.getStationEmployeeName(machineId),
+      action: `Acessório (${def.category === 'comfort' ? 'Conforto' : 'Performance'}): ${def.name}`,
+      result: def.effectSummary,
+      note: `Instalado acessório "${def.name}": ${def.effectSummary}.`,
+      kind: 'intervention',
+    });
+
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'management',
+      machineId,
+      title: `Acessório instalado — ${machine.code}`,
+      description: `${def.name} (${def.effectSummary}).`,
     });
     return true;
   }
@@ -696,6 +872,10 @@ export class SimulationEngine {
     if (type === 'continue') {
       machine.maintenanceHistory.push({
         timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+        dateLabel: this.getHistoryDateLabel(),
+        employee: this.getStationEmployeeName(machineId),
+        action: 'Monitoramento contínuo',
+        result: 'Produção mantida sem parada',
         note: 'Decisão registrada: manter produção em andamento e monitorar.',
         kind: 'intervention',
       });
@@ -717,7 +897,14 @@ export class SimulationEngine {
       return;
     }
 
-    if (machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING') return;
+    if (
+      machine.installRemainingMin > 0 ||
+      machine.downtimeRemainingMin > 0 ||
+      machine.status === 'MAINTENANCE' ||
+      machine.status === 'ADJUSTING'
+    ) {
+      return;
+    }
     if (type === 'replace_tape' && (machineId !== 'packaging' || issues.spareTapeRolls <= 0 || issues.tapeRemaining > 14)) return;
     if (type === 'replace_tape') this.tapeChangeRemainingMin = 0;
 
@@ -727,8 +914,18 @@ export class SimulationEngine {
     machine.status = type === 'maintenance' ? 'MAINTENANCE' : 'ADJUSTING';
     machine.downtimeRemainingMin = duration;
     machine.pendingIntervention = type;
+    machine.activeCommissioningItemId = null;
     machine.maintenanceHistory.push({
       timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+      dateLabel: this.getHistoryDateLabel(),
+      employee: this.getStationEmployeeName(machineId),
+      action:
+        type === 'replace_tape'
+          ? 'Troca do rolo de fita'
+          : type === 'maintenance'
+            ? 'Início de manutenção completa'
+            : 'Início de ajuste rápido',
+      result: `Previsão de ${duration} min`,
       note: type === 'replace_tape'
         ? 'Troca do rolo de fita iniciada.'
         : `Iniciada ${type === 'maintenance' ? 'manutenção completa' : 'intervenção rápida'} (${duration} min).`,
@@ -923,7 +1120,8 @@ export class SimulationEngine {
       dt,
       defectPressure,
       packStarvedRatio,
-      this.factoryIssues
+      this.factoryIssues,
+      this.getAbsoluteNowMin()
     );
 
     const behaviorBefore = Object.fromEntries((['marcos', 'clara', 'tiago'] as WorkerId[]).map((id) => [id, this.workers[id].behavior])) as Record<WorkerId, string>;
@@ -1000,38 +1198,54 @@ export class SimulationEngine {
     if (press.downtimeRemainingMin > 0) {
       press.downtimeRemainingMin = Math.max(0, press.downtimeRemainingMin - dt * (1 + this.management.mechanicsOnDuty * 0.28));
       if (press.downtimeRemainingMin <= 0) {
-        const kind = press.pendingIntervention;
-        press.pendingIntervention = null;
-        press.status = 'RUNNING';
+        if (press.activeCommissioningItemId) {
+          this.completeCommissioningItem('press');
+        } else {
+          const kind = press.pendingIntervention;
+          press.pendingIntervention = null;
+          press.status = 'RUNNING';
 
-        if (kind === 'maintenance') {
-          this.management.maintenanceFallback.press = 'stop';
-          this.incident.misalignment = 0;
-          this.incident.rootCauseFixed = true;
-          this.incident.adjustHoldRemainingMin = 0;
-          press.wear = Math.max(8, press.wear - 14);
-          press.conservation = Math.min(96, 100 - press.wear * 0.85);
-          press.temperature = 42;
-          press.vibration = 1.6;
-          press.productionQuality = 100;
-          press.maintenanceHistory.push({
-            timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
-            note: 'Manutenção concluída: guia alinhada, folga da coluna B eliminada.',
-            kind: 'intervention',
-          });
-          this.markInterventionCompleted('press', 'maintenance');
-        } else if (kind === 'quick_adjust') {
-          this.incident.quickAdjustCount += 1;
-          this.incident.misalignment *= 0.25;
-          this.incident.adjustHoldRemainingMin = 80;
-          press.wear = Math.min(82, press.wear + 6);
-          press.conservation = Math.max(24, 100 - press.wear * 0.92);
-          press.maintenanceHistory.push({
-            timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
-            note: 'Ajuste rápido concluído: cabeçote estabilizado provisoriamente.',
-            kind: 'intervention',
-          });
-          this.markInterventionCompleted('press', 'quick_adjust');
+          if (kind === 'maintenance') {
+            this.management.maintenanceFallback.press = 'stop';
+            this.incident.misalignment = 0;
+            this.incident.rootCauseFixed = true;
+            this.incident.adjustHoldRemainingMin = 0;
+            press.wear = Math.max(8, press.wear - 14);
+            press.conservation = Math.min(96, 100 - press.wear * 0.85);
+            press.temperature = 42;
+            press.vibration = 1.6;
+            press.productionQuality = 100;
+            press.lastMaintenanceAtMin = this.getAbsoluteNowMin();
+            press.lastMaintenanceSummary = 'Manutenção completa';
+            press.maintenanceHistory.push({
+              timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+              dateLabel: this.getHistoryDateLabel(),
+              employee: this.getStationEmployeeName('press'),
+              action: 'Manutenção completa',
+              result: 'Guia alinhada e folga eliminada',
+              note: 'Manutenção concluída: guia alinhada, folga da coluna B eliminada.',
+              kind: 'intervention',
+            });
+            this.markInterventionCompleted('press', 'maintenance');
+          } else if (kind === 'quick_adjust') {
+            this.incident.quickAdjustCount += 1;
+            this.incident.misalignment *= 0.25;
+            this.incident.adjustHoldRemainingMin = 80;
+            press.wear = Math.min(82, press.wear + 6);
+            press.conservation = Math.max(24, 100 - press.wear * 0.92);
+            press.lastMaintenanceAtMin = this.getAbsoluteNowMin();
+            press.lastMaintenanceSummary = 'Ajuste rápido';
+            press.maintenanceHistory.push({
+              timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+              dateLabel: this.getHistoryDateLabel(),
+              employee: this.getStationEmployeeName('press'),
+              action: 'Ajuste rápido de curso',
+              result: 'Folga aliviada temporariamente',
+              note: 'Ajuste rápido concluído: cabeçote estabilizado provisoriamente.',
+              kind: 'intervention',
+            });
+            this.markInterventionCompleted('press', 'quick_adjust');
+          }
         }
       }
       if (press.downtimeRemainingMin > 0 && this.management.maintenanceFallback.press === 'stop') return;
@@ -1040,7 +1254,10 @@ export class SimulationEngine {
     if (this.management.productionSetupRemainingMin > 0) { press.status = 'ADJUSTING'; return; }
     const product = getProductDefinition(this.management.currentProduct);
     const maintenanceFactor = press.downtimeRemainingMin > 0 ? (this.management.maintenanceFallback.press === 'backup' ? 0.66 : this.management.maintenanceFallback.press === 'manual' ? 0.34 : 0) : 1;
-    if (press.downtimeRemainingMin > 0 && maintenanceFactor === 0) { press.status = 'MAINTENANCE'; return; }
+    if (press.downtimeRemainingMin > 0 && maintenanceFactor === 0) {
+      press.status = press.activeCommissioningItemId || press.pendingIntervention === 'quick_adjust' ? 'ADJUSTING' : 'MAINTENANCE';
+      return;
+    }
     const totalDownstream = this.belt1.length + this.assemblyInputBuffer.length;
     if (this.management.rawMaterial <= 0) {
       press.status = 'NO_MATERIAL';
@@ -1051,22 +1268,39 @@ export class SimulationEngine {
       return;
     }
 
+    const pressUpg = computeMachineUpgradeModifiers(press.installedUpgrades);
+    const pressComm = computeCommissioningPenalties(press.commissioningChecklist);
     press.status = press.downtimeRemainingMin > 0 ? 'MAINTENANCE' : 'RUNNING';
-    const effFactor = Math.max(0.5, 1 - (this.incident.misalignment / 100) * 0.4) * this.management.productivityMultiplier * maintenanceFactor * press.speedMultiplier / product.cycleMultiplier;
+    const effFactor =
+      Math.max(0.5, 1 - (this.incident.misalignment / 100) * 0.4) *
+      this.management.productivityMultiplier *
+      maintenanceFactor *
+      press.speedMultiplier *
+      (1 + pressUpg.speedBonus) /
+      product.cycleMultiplier;
     press.cycleProgress += (dt / press.cycleDurationMin) * effFactor;
 
     if (press.cycleProgress >= 1) {
       press.cycleProgress -= 1;
       press.totalProcessed += 1;
+      this.recordMachineProduction(press);
       const matEff = this.management.completedResearch.includes('material_efficiency') ? 0.92 : 1;
       this.management.rawMaterial = Math.max(0, this.management.rawMaterial - product.materialPerUnit * matEff);
       press.lastCycleBurstAt = this.clock.elapsedMin;
 
       const competencePenalty = Math.max(0, (58 - this.management.averageKnowledge) / 420);
+      const fatigueError = Math.max(0, (this.management.workerFatigue - 12) / 1400);
+      const operatorError = (0.015 + competencePenalty + fatigueError) * Math.max(0.25, 1 - pressUpg.errorReduction);
       const researchReduction = this.management.completedResearch.includes('defect_prevention') ? 0.012 : 0;
       const fallbackDefect = maintenanceFactor > 0 && maintenanceFactor < 1 ? (maintenanceFactor < 0.5 ? 0.085 : 0.035) : 0;
-      const qualityFactor = Math.max(0.35, 1 - press.qualityBonus);
-      const defectRate = Math.max(0.003, ((getPressDefectProbability(this.incident.misalignment) + competencePenalty + fallbackDefect) * product.defectMultiplier - researchReduction) * qualityFactor);
+      const qualityFactor = Math.max(0.3, 1 - Math.min(0.68, press.qualityBonus + pressUpg.qualityBonus));
+      const defectRate = Math.max(
+        0.002,
+        ((getPressDefectProbability(this.incident.misalignment) + operatorError + pressComm.qualityPenaltyRate + fallbackDefect) *
+          product.defectMultiplier -
+          researchReduction) *
+          qualityFactor
+      );
       this.defectAccumulator += defectRate;
       let isDefective = false;
       if (this.defectAccumulator >= 1) {
@@ -1171,33 +1405,50 @@ export class SimulationEngine {
       maintenanceFactor = this.management.maintenanceFallback.assembly === 'backup' ? 0.66 : this.management.maintenanceFallback.assembly === 'manual' ? 0.34 : 0;
       asm.downtimeRemainingMin = Math.max(0, asm.downtimeRemainingMin - dt * (1 + this.management.mechanicsOnDuty * 0.28));
       if (asm.downtimeRemainingMin <= 0) {
-        const kind = asm.pendingIntervention;
-        asm.pendingIntervention = null;
-        asm.status = 'RUNNING';
-        asm.wear = Math.max(7, asm.wear - 4);
-        asm.conservation = Math.min(97, 100 - asm.wear * 0.85);
-        asm.maintenanceHistory.push({
-          timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
-          note:
-            kind === 'maintenance'
-              ? 'Revisão da Montagem M-02 concluída: atuadores e vedação pneumática recuperados.'
-              : 'Ajuste rápido de pinça concluído na M-02.',
-          kind: 'intervention',
-        });
-        if (kind === 'maintenance') {
-          this.management.maintenanceFallback.assembly = 'stop';
-          this.factoryIssues.assemblyLeak = 0;
-          this.factoryIssues.assemblyLeakFixed = true;
-          this.factoryIssues.assemblyLeakHoldMin = 0;
-          asm.temperature = 41;
-          asm.vibration = 1.4;
-        } else if (kind === 'quick_adjust') {
-          this.factoryIssues.assemblyLeak *= 0.42;
-          this.factoryIssues.assemblyLeakHoldMin = 70;
+        if (asm.activeCommissioningItemId) {
+          this.completeCommissioningItem('assembly');
+        } else {
+          const kind = asm.pendingIntervention;
+          asm.pendingIntervention = null;
+          asm.status = 'RUNNING';
+          asm.wear = Math.max(7, asm.wear - 4);
+          asm.conservation = Math.min(97, 100 - asm.wear * 0.85);
+          asm.lastMaintenanceAtMin = this.getAbsoluteNowMin();
+          asm.lastMaintenanceSummary =
+            kind === 'maintenance' ? 'Revisão pneumática completa' : 'Ajuste rápido de pinça';
+          asm.maintenanceHistory.push({
+            timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+            dateLabel: this.getHistoryDateLabel(),
+            employee: this.getStationEmployeeName('assembly'),
+            action: kind === 'maintenance' ? 'Manutenção completa' : 'Ajuste rápido da pinça',
+            result:
+              kind === 'maintenance'
+                ? 'Atuadores e vedação pneumática recuperados'
+                : 'Pressão da pinça aliviada temporariamente',
+            note:
+              kind === 'maintenance'
+                ? 'Revisão da Montagem M-02 concluída: atuadores e vedação pneumática recuperados.'
+                : 'Ajuste rápido de pinça concluído na M-02.',
+            kind: 'intervention',
+          });
+          if (kind === 'maintenance') {
+            this.management.maintenanceFallback.assembly = 'stop';
+            this.factoryIssues.assemblyLeak = 0;
+            this.factoryIssues.assemblyLeakFixed = true;
+            this.factoryIssues.assemblyLeakHoldMin = 0;
+            asm.temperature = 41;
+            asm.vibration = 1.4;
+          } else if (kind === 'quick_adjust') {
+            this.factoryIssues.assemblyLeak *= 0.42;
+            this.factoryIssues.assemblyLeakHoldMin = 70;
+          }
+          if (kind) this.markInterventionCompleted('assembly', kind);
         }
-        if (kind) this.markInterventionCompleted('assembly', kind);
       }
-      if (asm.downtimeRemainingMin > 0 && maintenanceFactor === 0) { asm.status = 'MAINTENANCE'; return; }
+      if (asm.downtimeRemainingMin > 0 && maintenanceFactor === 0) {
+        asm.status = asm.activeCommissioningItemId || asm.pendingIntervention === 'quick_adjust' ? 'ADJUSTING' : 'MAINTENANCE';
+        return;
+      }
     }
 
     if (this.belt2.length + this.packagingInputBuffer.length >= 12) {
@@ -1255,11 +1506,20 @@ export class SimulationEngine {
       }
     }
 
+    const asmUpg = computeMachineUpgradeModifiers(asm.installedUpgrades);
+    const asmComm = computeCommissioningPenalties(asm.commissioningChecklist);
     const product = getProductDefinition(this.assemblyCurrentItem?.productId ?? this.management.currentProduct);
     asm.status = asm.downtimeRemainingMin > 0 ? 'MAINTENANCE' : 'RUNNING';
     const airLeak = this.factoryIssues.assemblyLeak;
     const inputPenalty = this.assemblyCurrentItem?.defective ? 0.68 : 1.0;
-    const speedFactor = inputPenalty * Math.max(0.58, 1 - airLeak * 0.0038) * this.management.productivityMultiplier * maintenanceFactor * asm.speedMultiplier / product.cycleMultiplier;
+    const speedFactor =
+      inputPenalty *
+      Math.max(0.58, 1 - airLeak * 0.0038) *
+      this.management.productivityMultiplier *
+      maintenanceFactor *
+      asm.speedMultiplier *
+      (1 + asmUpg.speedBonus) /
+      product.cycleMultiplier;
     asm.cycleProgress += (dt / asm.cycleDurationMin) * speedFactor;
 
     if (asm.cycleProgress >= 1) {
@@ -1270,9 +1530,19 @@ export class SimulationEngine {
       }
       if (this.assemblyCurrentItem) {
         asm.totalProcessed += 1;
+        this.recordMachineProduction(asm);
         const competencePenalty = Math.max(0, (55 - this.management.averageSkill) / 650);
-        const qualityFactor = Math.max(0.35, 1 - asm.qualityBonus);
-        const leakDefectChance = Math.max(0, ((airLeak - 30) / 165 + competencePenalty + (maintenanceFactor < 1 ? (maintenanceFactor < 0.5 ? 0.08 : 0.03) : 0)) * qualityFactor);
+        const fatigueError = Math.max(0, (this.management.workerFatigue - 12) / 1400);
+        const operatorError = (0.014 + competencePenalty + fatigueError) * Math.max(0.25, 1 - asmUpg.errorReduction);
+        const qualityFactor = Math.max(0.3, 1 - Math.min(0.68, asm.qualityBonus + asmUpg.qualityBonus));
+        const leakDefectChance = Math.max(
+          0,
+          (Math.max(0, airLeak - 30) / 165 +
+            operatorError +
+            asmComm.qualityPenaltyRate +
+            (maintenanceFactor < 1 ? (maintenanceFactor < 0.5 ? 0.08 : 0.03) : 0)) *
+            qualityFactor
+        );
         this.assemblyLeakDefectAccumulator += leakDefectChance;
         const airDefect = this.assemblyLeakDefectAccumulator >= 1;
         if (airDefect) this.assemblyLeakDefectAccumulator -= 1;
@@ -1356,47 +1626,85 @@ export class SimulationEngine {
       maintenanceFactor = this.management.maintenanceFallback.packaging === 'backup' ? 0.66 : this.management.maintenanceFallback.packaging === 'manual' ? 0.34 : 0;
       pack.downtimeRemainingMin = Math.max(0, pack.downtimeRemainingMin - dt * (1 + this.management.mechanicsOnDuty * 0.28));
       if (pack.downtimeRemainingMin <= 0) {
-        const kind = pack.pendingIntervention;
-        pack.pendingIntervention = null;
-        pack.status = 'RUNNING';
-        pack.wear = Math.max(6, pack.wear - 3);
-        pack.conservation = Math.min(98, 100 - pack.wear * 0.85);
-        pack.maintenanceHistory.push({
-          timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
-          note:
+        if (pack.activeCommissioningItemId) {
+          this.completeCommissioningItem('packaging');
+        } else {
+          const kind = pack.pendingIntervention;
+          pack.pendingIntervention = null;
+          pack.status = 'RUNNING';
+          pack.wear = Math.max(6, pack.wear - 3);
+          pack.conservation = Math.min(98, 100 - pack.wear * 0.85);
+          pack.lastMaintenanceAtMin = this.getAbsoluteNowMin();
+          pack.lastMaintenanceSummary =
             kind === 'maintenance'
-              ? 'Revisão da Empacotadora E-03 concluída.'
-              : 'Ajuste rápido de seladora concluído na E-03.',
-          kind: 'intervention',
-        });
-        if (kind === 'maintenance') {
-          this.management.maintenanceFallback.packaging = 'stop';
-          this.factoryIssues.packagingBearingWear = 0;
-          this.factoryIssues.packagingBearingFixed = true;
-          this.factoryIssues.packagingBearingHoldMin = 0;
-          pack.temperature = 39;
-          pack.vibration = 1.2;
+              ? 'Revisão de selagem completa'
+              : kind === 'replace_tape'
+                ? 'Troca de fita'
+                : 'Ajuste rápido da seladora';
           pack.maintenanceHistory.push({
             timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
-            note: 'Rolamento do eixo de selagem substituído; vibração normalizada.',
+            dateLabel: this.getHistoryDateLabel(),
+            employee: this.getStationEmployeeName('packaging'),
+            action:
+              kind === 'maintenance'
+                ? 'Manutenção completa'
+                : kind === 'replace_tape'
+                  ? 'Troca de rolo de fita'
+                  : 'Ajuste rápido de selagem',
+            result:
+              kind === 'maintenance'
+                ? 'Rolamento e conjunto de selagem revisados'
+                : kind === 'replace_tape'
+                  ? 'Rolo substituído'
+                  : 'Vibração do eixo reduzida temporariamente',
+            note:
+              kind === 'maintenance'
+                ? 'Revisão da Empacotadora E-03 concluída.'
+                : kind === 'replace_tape'
+                  ? 'Troca de rolo de fita concluída.'
+                  : 'Ajuste rápido de seladora concluído na E-03.',
             kind: 'intervention',
           });
-        } else if (kind === 'quick_adjust') {
-          this.factoryIssues.packagingBearingWear *= 0.42;
-          this.factoryIssues.packagingBearingHoldMin = 70;
-        } else if (kind === 'replace_tape') {
-          this.factoryIssues.spareTapeRolls = Math.max(0, this.factoryIssues.spareTapeRolls - 1);
-          this.factoryIssues.tapeRemaining = this.factoryIssues.tapeCapacity;
-          this.factoryIssues.tapeOutEmitted = false;
-          pack.maintenanceHistory.push({
-            timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
-            note: `Rolo novo instalado. Reservas restantes: ${this.factoryIssues.spareTapeRolls}.`,
-            kind: 'intervention',
-          });
+          if (kind === 'maintenance') {
+            this.management.maintenanceFallback.packaging = 'stop';
+            this.factoryIssues.packagingBearingWear = 0;
+            this.factoryIssues.packagingBearingFixed = true;
+            this.factoryIssues.packagingBearingHoldMin = 0;
+            pack.temperature = 39;
+            pack.vibration = 1.2;
+            pack.maintenanceHistory.push({
+              timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+              dateLabel: this.getHistoryDateLabel(),
+              employee: 'Mecânico de Turno',
+              action: 'Substituição de rolamento',
+              result: 'Vibração e temperatura normalizadas',
+              note: 'Rolamento do eixo de selagem substituído; vibração normalizada.',
+              kind: 'intervention',
+            });
+          } else if (kind === 'quick_adjust') {
+            this.factoryIssues.packagingBearingWear *= 0.42;
+            this.factoryIssues.packagingBearingHoldMin = 70;
+          } else if (kind === 'replace_tape') {
+            this.factoryIssues.spareTapeRolls = Math.max(0, this.factoryIssues.spareTapeRolls - 1);
+            this.factoryIssues.tapeRemaining = this.factoryIssues.tapeCapacity;
+            this.factoryIssues.tapeOutEmitted = false;
+            pack.maintenanceHistory.push({
+              timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
+              dateLabel: this.getHistoryDateLabel(),
+              employee: this.getStationEmployeeName('packaging'),
+              action: 'Instalação de rolo reserva',
+              result: `Reservas restantes: ${this.factoryIssues.spareTapeRolls}`,
+              note: `Rolo novo instalado. Reservas restantes: ${this.factoryIssues.spareTapeRolls}.`,
+              kind: 'intervention',
+            });
+          }
+          if (kind) this.markInterventionCompleted('packaging', kind);
         }
-        if (kind) this.markInterventionCompleted('packaging', kind);
       }
-      if (pack.downtimeRemainingMin > 0 && maintenanceFactor === 0) { pack.status = 'MAINTENANCE'; return; }
+      if (pack.downtimeRemainingMin > 0 && maintenanceFactor === 0) {
+        pack.status = pack.activeCommissioningItemId || pack.pendingIntervention === 'quick_adjust' ? 'ADJUSTING' : 'MAINTENANCE';
+        return;
+      }
     }
 
     if (this.factoryIssues.tapeRemaining <= 0) {
@@ -1481,18 +1789,34 @@ export class SimulationEngine {
       pack.cycleProgress = 0.01;
     }
 
+    const packUpg = computeMachineUpgradeModifiers(pack.installedUpgrades);
+    const packComm = computeCommissioningPenalties(pack.commissioningChecklist);
     pack.status = pack.downtimeRemainingMin > 0 ? 'MAINTENANCE' : 'RUNNING';
     pack.starvedAccumulatorMin = 0;
     const product = getProductDefinition(this.packagingCurrentItem?.productId ?? this.management.currentProduct);
-    const bearingFactor = Math.max(0.55, 1 - this.factoryIssues.packagingBearingWear * 0.0036) * this.management.productivityMultiplier * maintenanceFactor * pack.speedMultiplier / product.cycleMultiplier;
+    const bearingFactor =
+      Math.max(0.55, 1 - this.factoryIssues.packagingBearingWear * 0.0036) *
+      this.management.productivityMultiplier *
+      maintenanceFactor *
+      pack.speedMultiplier *
+      (1 + packUpg.speedBonus) /
+      product.cycleMultiplier;
     pack.cycleProgress += (dt / pack.cycleDurationMin) * bearingFactor;
 
     if (pack.cycleProgress >= 1) {
       pack.cycleProgress = 0;
       pack.totalProcessed += 1;
+      this.recordMachineProduction(pack);
       this.factoryIssues.tapeRemaining = Math.max(0, this.factoryIssues.tapeRemaining - 1);
-      const qualityFactor = Math.max(0.35, 1 - pack.qualityBonus);
-      const sealDefectChance = (Math.max(0, (this.factoryIssues.packagingBearingWear - 54) / 180) * product.defectMultiplier + (maintenanceFactor < 1 ? (maintenanceFactor < 0.5 ? 0.075 : 0.03) : 0)) * qualityFactor;
+      const fatigueError = Math.max(0, (this.management.workerFatigue - 12) / 1400);
+      const operatorError = (0.012 + fatigueError) * Math.max(0.25, 1 - packUpg.errorReduction);
+      const qualityFactor = Math.max(0.3, 1 - Math.min(0.68, pack.qualityBonus + packUpg.qualityBonus));
+      const sealDefectChance =
+        (Math.max(0, (this.factoryIssues.packagingBearingWear - 54) / 180) * product.defectMultiplier +
+          operatorError +
+          packComm.qualityPenaltyRate +
+          (maintenanceFactor < 1 ? (maintenanceFactor < 0.5 ? 0.075 : 0.03) : 0)) *
+        qualityFactor;
       this.bearingDefectAccumulator += sealDefectChance;
       const badSeal = this.bearingDefectAccumulator >= 1;
       if (badSeal) {
@@ -1786,15 +2110,24 @@ export class SimulationEngine {
       machines: {
         press: {
           ...this.machines.press,
-          maintenanceHistory: [...this.machines.press.maintenanceHistory],
+          maintenanceHistory: this.machines.press.maintenanceHistory.map((h) => ({ ...h })),
+          commissioningChecklist: this.machines.press.commissioningChecklist.map((c) => ({ ...c })),
+          installedUpgrades: [...this.machines.press.installedUpgrades],
+          productionTimestamps: [...this.machines.press.productionTimestamps],
         },
         assembly: {
           ...this.machines.assembly,
-          maintenanceHistory: [...this.machines.assembly.maintenanceHistory],
+          maintenanceHistory: this.machines.assembly.maintenanceHistory.map((h) => ({ ...h })),
+          commissioningChecklist: this.machines.assembly.commissioningChecklist.map((c) => ({ ...c })),
+          installedUpgrades: [...this.machines.assembly.installedUpgrades],
+          productionTimestamps: [...this.machines.assembly.productionTimestamps],
         },
         packaging: {
           ...this.machines.packaging,
-          maintenanceHistory: [...this.machines.packaging.maintenanceHistory],
+          maintenanceHistory: this.machines.packaging.maintenanceHistory.map((h) => ({ ...h })),
+          commissioningChecklist: this.machines.packaging.commissioningChecklist.map((c) => ({ ...c })),
+          installedUpgrades: [...this.machines.packaging.installedUpgrades],
+          productionTimestamps: [...this.machines.packaging.productionTimestamps],
         },
       },
       workers: {

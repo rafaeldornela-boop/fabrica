@@ -357,4 +357,180 @@ test('modular halls enforce footprints (1x1, 2x1, 2x2), prevent overlaps/out-of-
   assert.ok(getCampusWidth(3) > getCampusWidth(2));
 });
 
+test('commissioning pending items increase wear and degrade quality, and completion removes penalties while factory keeps running', () => {
+  // 1 & 2 & 8: Pending commissioning increases wear & lowers quality; completing items removes penalty while other stations continue
+  const pendingEngine = new SimulationEngine();
+  const commissionedEngine = new SimulationEngine();
+
+  // Complete all pending commissioning items on Press P-01 in commissionedEngine via real simulation time
+  const pendingItems = commissionedEngine.machines.press.commissioningChecklist.filter((i) => !i.done);
+  assert.ok(pendingItems.length >= 2, 'starter press should have pending commissioning items');
+
+  const firstItem = pendingItems[0];
+  const assemblyBefore = commissionedEngine.machines.assembly.totalProcessed;
+  assert.equal(commissionedEngine.startCommissioningItem('press', firstItem.id), true);
+  assert.equal(commissionedEngine.machines.press.status, 'ADJUSTING');
+  assert.equal(commissionedEngine.machines.press.activeCommissioningItemId, firstItem.id);
+
+  // Advance halfway: press still commissioning, clock and rest of factory running
+  const midClock = commissionedEngine.clock.elapsedMin;
+  advanceGameMinutes(commissionedEngine, firstItem.durationMin * 0.5);
+  assert.ok(commissionedEngine.clock.elapsedMin > midClock);
+  assert.equal(commissionedEngine.machines.press.status, 'ADJUSTING');
+
+  // Complete remaining time of first item and remaining pending items
+  advanceGameMinutes(commissionedEngine, firstItem.durationMin + 1);
+  assert.equal(commissionedEngine.machines.press.commissioningChecklist.find((i) => i.id === firstItem.id)?.done, true);
+  assert.equal(commissionedEngine.machines.press.activeCommissioningItemId, null);
+
+  for (const item of pendingItems.slice(1)) {
+    assert.equal(commissionedEngine.startCommissioningItem('press', item.id), true);
+    advanceGameMinutes(commissionedEngine, item.durationMin + 1);
+    assert.equal(commissionedEngine.machines.press.commissioningChecklist.find((i) => i.id === item.id)?.done, true);
+  }
+
+  // Verify factory ran while commissioning was executing
+  assert.ok(
+    commissionedEngine.machines.assembly.totalProcessed >= assemblyBefore,
+    'other machines continue operating during commissioning'
+  );
+  assert.ok(
+    commissionedEngine.machines.press.lastMaintenanceAtMin !== null,
+    'completing commissioning should update lastMaintenanceAtMin'
+  );
+  const lastEntry =
+    commissionedEngine.machines.press.maintenanceHistory[
+      commissionedEngine.machines.press.maintenanceHistory.length - 1
+    ];
+  assert.ok(lastEntry.dateLabel && lastEntry.employee && lastEntry.action && lastEntry.result);
+
+  // Compare wear and quality after 90 min of operation (keep misalignment = 0 by resetting incident fix on both to isolate commissioning impact)
+  pendingEngine.incident.rootCauseFixed = true;
+  commissionedEngine.incident.rootCauseFixed = true;
+  const wearStartPending = pendingEngine.machines.press.wear;
+  const wearStartComm = commissionedEngine.machines.press.wear;
+
+  advanceGameMinutes(pendingEngine, 90);
+  advanceGameMinutes(commissionedEngine, 90);
+
+  const wearGainPending = pendingEngine.machines.press.wear - wearStartPending;
+  const wearGainComm = commissionedEngine.machines.press.wear - wearStartComm;
+  assert.ok(
+    wearGainPending > wearGainComm * 1.3,
+    `expected pending commissioning wear gain (${wearGainPending.toFixed(2)}) > commissioned (${wearGainComm.toFixed(2)})`
+  );
+  assert.ok(
+    pendingEngine.machines.press.productionQuality < commissionedEngine.machines.press.productionQuality,
+    `expected pending quality (${pendingEngine.machines.press.productionQuality.toFixed(2)}) < commissioned (${commissionedEngine.machines.press.productionQuality.toFixed(2)})`
+  );
+});
+
+test('comfort upgrades reduce operator fatigue breaks and operator-induced defect errors', () => {
+  const baseline = new SimulationEngine();
+  const comforted = new SimulationEngine();
+  baseline.incident.rootCauseFixed = true;
+  comforted.incident.rootCauseFixed = true;
+  baseline.management.cash = 20000;
+  comforted.management.cash = 20000;
+
+  // Complete commissioning on both so only comfort differs
+  for (const eng of [baseline, comforted]) {
+    for (const item of eng.machines.press.commissioningChecklist) item.done = true;
+  }
+
+  // Buy comfort upgrades on comforted Press P-01
+  assert.equal(comforted.buyMachineUpgrade('press', 'comfort_ac'), true);
+  assert.equal(comforted.buyMachineUpgrade('press', 'comfort_grip'), true);
+
+  // Set elevated fatigue (24 > 18) and advance past break slot 105m
+  baseline.management.workerFatigue = 24;
+  comforted.management.workerFatigue = 24;
+  advanceGameMinutes(baseline, 106);
+  advanceGameMinutes(comforted, 106);
+
+  // Without comfort, Marcos (slot 1 at 105m) goes on break when fatigue > 18; with AC + Grip (-38% fatigue -> 14.88), he stays working
+  assert.ok(
+    ['coffee_break', 'chatting', 'bathroom'].includes(baseline.workers.marcos.behavior),
+    `expected fatigued operator without comfort to take a break, got ${baseline.workers.marcos.behavior}`
+  );
+  assert.equal(
+    ['coffee_break', 'chatting', 'bathroom'].includes(comforted.workers.marcos.behavior),
+    false,
+    'comfort upgrades should keep effective operator fatigue below break threshold'
+  );
+
+  // Keep both running long enough to accumulate operator defects under fatigue
+  baseline.management.workerFatigue = 40;
+  comforted.management.workerFatigue = 40;
+  advanceGameMinutes(baseline, 180);
+  advanceGameMinutes(comforted, 180);
+  assert.ok(
+    comforted.machines.press.defectsGenerated < baseline.machines.press.defectsGenerated,
+    `comfort upgrades should reduce operator errors (comforted=${comforted.machines.press.defectsGenerated}, baseline=${baseline.machines.press.defectsGenerated})`
+  );
+});
+
+test('performance upgrades boost speed/quality/durability, deduct cash, and prevent duplicate purchase', () => {
+  const baseEngine = new SimulationEngine();
+  const upgEngine = new SimulationEngine();
+  baseEngine.incident.rootCauseFixed = true;
+  upgEngine.incident.rootCauseFixed = true;
+
+  const startCash = upgEngine.management.cash;
+  const ledgerBefore = upgEngine.management.ledger.length;
+
+  // 5 & 6: Buying deducts cash & creates ledger entry, cannot buy same upgrade twice
+  assert.equal(upgEngine.buyMachineUpgrade('press', 'perf_belt'), true);
+  assert.ok(upgEngine.management.cash < startCash, 'buying upgrade must deduct cash');
+  assert.equal(upgEngine.management.ledger.length, ledgerBefore + 1);
+  assert.equal(upgEngine.buyMachineUpgrade('press', 'perf_belt'), false, 'cannot buy same upgrade twice');
+
+  assert.equal(upgEngine.buyMachineUpgrade('press', 'perf_auto_lube'), true);
+  assert.equal(upgEngine.buyMachineUpgrade('press', 'perf_optical_sensor'), true);
+  assert.equal(upgEngine.buyMachineUpgrade('press', 'perf_damper'), true);
+
+  // Insufficient cash blocks purchase
+  upgEngine.management.cash = 100;
+  assert.equal(upgEngine.buyMachineUpgrade('press', 'perf_guides'), false);
+
+  // 4: Compare production speed, wear, and quality over 120 minutes
+  const baseWear0 = baseEngine.machines.press.wear;
+  const upgWear0 = upgEngine.machines.press.wear;
+  advanceGameMinutes(baseEngine, 120);
+  advanceGameMinutes(upgEngine, 120);
+
+  assert.ok(
+    upgEngine.machines.press.totalProcessed > baseEngine.machines.press.totalProcessed,
+    `performance upgrades should raise throughput (${upgEngine.machines.press.totalProcessed} vs ${baseEngine.machines.press.totalProcessed})`
+  );
+  assert.ok(
+    upgEngine.machines.press.wear - upgWear0 < baseEngine.machines.press.wear - baseWear0,
+    'performance lube/damper should reduce wear accumulation'
+  );
+  assert.ok(
+    upgEngine.machines.press.productionQuality > baseEngine.machines.press.productionQuality,
+    'performance optical sensor/damper should improve quality'
+  );
+});
+
+test('actualUnitsPerHour reflects real production over rolling window including stops', () => {
+  const engine = new SimulationEngine();
+  assert.equal(engine.machines.press.actualUnitsPerHour, 0, 'starts at 0 un/h before producing');
+
+  // Run 60 minutes normally -> ~17 un/h
+  advanceGameMinutes(engine, 60);
+  const steadyRate = engine.machines.press.actualUnitsPerHour;
+  assert.ok(steadyRate >= 14 && steadyRate <= 20, `expected realistic ~17 un/h, got ${steadyRate}`);
+
+  // Stop Press for 35m maintenance -> actualUnitsPerHour over rolling 60m window must drop clearly
+  engine.applyIntervention('press', 'maintenance');
+  advanceGameMinutes(engine, 36);
+  const afterStopRate = engine.machines.press.actualUnitsPerHour;
+  assert.ok(
+    afterStopRate < steadyRate * 0.7,
+    `expected real units/hour to drop after 35m downtime (steady=${steadyRate}, afterStop=${afterStopRate})`
+  );
+});
+
+
 

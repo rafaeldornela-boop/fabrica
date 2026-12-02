@@ -2,8 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { SelectedEntity } from '../canvas/factoryRenderer';
 import {
   AUX_MACHINE_CATALOG,
+  computeCommissioningPenalties,
+  computeMachineUpgradeModifiers,
   getAuxMachineDefinition,
   getMachineModel,
+  MACHINE_UPGRADE_CATALOG,
 } from '../engine/equipmentCatalog';
 import {
   canPlaceMachineInHall,
@@ -35,6 +38,7 @@ import {
   InterventionType,
   InvestigationTool,
   MachineId,
+  MachineUpgradeId,
   SimulationSnapshot,
   WorkerBehavior,
   WorkerId,
@@ -77,6 +81,8 @@ interface ContextualSheetProps {
   onStartInvestigation: (machineId: MachineId, tool: InvestigationTool) => void;
   onCancelInvestigation: () => void;
   onApplyIntervention: (machineId: MachineId, type: InterventionType) => void;
+  onStartCommissioningItem: (machineId: MachineId, itemId: string) => void;
+  onBuyMachineUpgrade: (machineId: MachineId, upgradeId: MachineUpgradeId) => void;
   onCallWorkerBack: (workerId: WorkerId) => void;
   onCallEmployeeBack: (employeeId: string) => void;
   onDispatchVehicle: () => void;
@@ -150,6 +156,8 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onStartInvestigation,
   onCancelInvestigation,
   onApplyIntervention,
+  onStartCommissioningItem,
+  onBuyMachineUpgrade,
   onCallWorkerBack,
   onCallEmployeeBack,
   onDispatchVehicle,
@@ -160,7 +168,7 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onOpenManagement,
   onClose,
 }) => {
-  const [machineMode, setMachineMode] = useState<'investigate' | 'intervene'>('investigate');
+  const [machineMode, setMachineMode] = useState<'investigate' | 'maintenance' | 'evolution'>('investigate');
   const [selectedTool, setSelectedTool] = useState<InvestigationTool>(initialToolFocus ?? 'observe');
   const [expandedDetails, setExpandedDetails] = useState(false);
 
@@ -199,7 +207,7 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
       aria-label="Painel contextual"
       data-testid="contextual-sheet"
       data-entity-kind={entity.kind}
-      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[380px] bg-[#121823]/97 border-t md:border border-[#94a3b8]/22 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(0,0,0,0.52)] flex flex-col max-h-[62vh] md:max-h-[78vh]"
+      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[416px] bg-[#121823]/97 border-t md:border border-[#94a3b8]/22 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(0,0,0,0.52)] flex flex-col max-h-[68vh] md:max-h-[82vh] overflow-x-hidden"
     >
       {/* Alça visual de bottom sheet */}
       <div className="pt-2 pb-1 flex justify-center md:hidden shrink-0" aria-hidden="true">
@@ -219,6 +227,8 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           onStartInvestigation={onStartInvestigation}
           onCancelInvestigation={onCancelInvestigation}
           onApplyIntervention={onApplyIntervention}
+          onStartCommissioningItem={onStartCommissioningItem}
+          onBuyMachineUpgrade={onBuyMachineUpgrade}
           onOpenEquipment={() => onOpenManagement('production')}
           onClose={onClose}
         />
@@ -366,19 +376,27 @@ const SheetHeader: React.FC<{
   </div>
 );
 
-/* ---------- 1. MÁQUINA ---------- */
+/* ---------- 1. MÁQUINA (OBSERVAR -> INVESTIGAR -> DECIDIR -> INTERVIR) ---------- */
+const affectsLabelMap = {
+  wear: 'Desgaste',
+  quality: 'Qualidade',
+  both: 'Desgaste + Qual.',
+} as const;
+
 const MachineSheetBody: React.FC<{
   machineId: MachineId;
   snapshot: SimulationSnapshot;
-  mode: 'investigate' | 'intervene';
+  mode: 'investigate' | 'maintenance' | 'evolution';
   selectedTool: InvestigationTool;
   expandedDetails: boolean;
-  onChangeMode: (m: 'investigate' | 'intervene') => void;
+  onChangeMode: (m: 'investigate' | 'maintenance' | 'evolution') => void;
   onSelectTool: (t: InvestigationTool) => void;
   onToggleDetails: () => void;
   onStartInvestigation: (machineId: MachineId, tool: InvestigationTool) => void;
   onCancelInvestigation: () => void;
   onApplyIntervention: (machineId: MachineId, type: InterventionType) => void;
+  onStartCommissioningItem: (machineId: MachineId, itemId: string) => void;
+  onBuyMachineUpgrade: (machineId: MachineId, upgradeId: MachineUpgradeId) => void;
   onOpenEquipment: () => void;
   onClose: () => void;
 }> = ({
@@ -393,11 +411,16 @@ const MachineSheetBody: React.FC<{
   onStartInvestigation,
   onCancelInvestigation,
   onApplyIntervention,
+  onStartCommissioningItem,
+  onBuyMachineUpgrade,
   onOpenEquipment,
   onClose,
 }) => {
+  const [historyOpen, setHistoryOpen] = useState(false);
+
   const machine = snapshot.machines[machineId];
   const modelDef = getMachineModel(machine.modelId);
+  const worker = snapshot.workers[machine.workerId];
   const isInstalling = machine.installRemainingMin > 0;
   const assignedOp = snapshot.management.employees.find(
     (emp) =>
@@ -405,12 +428,20 @@ const MachineSheetBody: React.FC<{
       emp.shift === snapshot.management.activeShift &&
       emp.linkedWorkerId === machine.workerId
   );
-  const operatorLabel = assignedOp ? assignedOp.name.split(' ')[0] : 'Sem op.';
+  const operatorName = assignedOp ? assignedOp.name.split(' ')[0] : 'Sem op.';
+  const workerStatus = formatWorkerBehavior(worker?.behavior);
+  const commPenalties = computeCommissioningPenalties(machine.commissioningChecklist);
+  const upgradeMods = computeMachineUpgradeModifiers(machine.installedUpgrades);
+
   const findings = snapshot.findings[machineId] ?? {};
   const activeInv = snapshot.activeInvestigation;
   const isThisMachineInv = activeInv !== null && activeInv.machineId === machineId;
   const isSelectedRunning = isThisMachineInv && activeInv.tool === selectedTool;
   const currentFinding = findings[selectedTool];
+
+  const activeCommItem = machine.activeCommissioningItemId
+    ? machine.commissioningChecklist.find((item) => item.id === machine.activeCommissioningItemId)
+    : undefined;
 
   const isNoTape = machineId === 'packaging' && snapshot.factoryIssues.tapeRemaining <= 0;
   const statusTone = isInstalling
@@ -426,11 +457,13 @@ const MachineSheetBody: React.FC<{
         : 'text-[#f87171]';
   const statusText = isInstalling
     ? `Instalando ${modelDef.code} · ${Math.max(1, Math.ceil(machine.installRemainingMin))}m`
-    : isNoTape
-      ? 'Sem fita'
-      : machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING'
-        ? `${formatMachineStatus(machine.status)} · ${Math.max(1, Math.ceil(machine.downtimeRemainingMin))}m`
-        : `${modelDef.shortName} · ${formatMachineStatus(machine.status)}`;
+    : activeCommItem
+      ? `Comissionando: ${activeCommItem.name} · ${Math.max(1, Math.ceil(machine.downtimeRemainingMin))}m`
+      : isNoTape
+        ? 'Sem fita'
+        : machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING'
+          ? `${formatMachineStatus(machine.status)} · ${Math.max(1, Math.ceil(machine.downtimeRemainingMin))}m`
+          : `${modelDef.shortName} · ${formatMachineStatus(machine.status)}`;
 
   const isStoppedForWork =
     isInstalling || machine.status === 'MAINTENANCE' || machine.status === 'ADJUSTING';
@@ -441,6 +474,23 @@ const MachineSheetBody: React.FC<{
       : machineId === 'packaging'
         ? snapshot.packagingBufferCount
         : Math.round(snapshot.management.rawMaterial);
+
+  const shiftOrders = snapshot.orders.filter(
+    (order) =>
+      Math.floor(order.deadlineMin / 480) === Math.floor(snapshot.elapsedMin / 480)
+  );
+  const currentShiftTargetUnits = shiftOrders.reduce((sum, o) => sum + o.targetUnits, 0) || 68;
+  const qualityPct = Math.round(machine.productionQuality);
+  const wearPct = Math.round(machine.wear);
+
+  const comfortUpgrades = MACHINE_UPGRADE_CATALOG.filter((u) => u.category === 'comfort');
+  const performanceUpgrades = MACHINE_UPGRADE_CATALOG.filter((u) => u.category === 'performance');
+  const sortedChecklist = [...machine.commissioningChecklist].sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    if (a.required !== b.required) return a.required ? -1 : 1;
+    return b.weight - a.weight;
+  });
+  const historyNewestFirst = [...machine.maintenanceHistory].reverse();
 
   return (
     <>
@@ -453,74 +503,153 @@ const MachineSheetBody: React.FC<{
         onClose={onClose}
       />
 
-      {/* Números essenciais observáveis (sem revelar atributos ocultos) */}
-      <div className="px-3.5 py-2 border-b border-[#94a3b8]/12 flex items-center justify-between gap-2 text-xs shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-1.5 text-[#c6d1df] min-w-0">
-            <UserHardhatIcon
-              className={`w-4 h-4 shrink-0 ${assignedOp ? 'text-[#4ab2d4]' : 'text-[#f87171]'}`}
-            />
-            <span className="truncate font-medium">{operatorLabel}</span>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-[#c6d1df]">
-            <LayersIcon className="w-4 h-4 shrink-0 text-[#9aa8bb]" />
-            <span className="font-mono tabular-nums font-semibold">
-              {machineId === 'press' ? `MP ${queueCount}` : `Fila ${queueCount}`}
-            </span>
-          </div>
-
-          {machineId === 'packaging' && (
-            <div
-              className={`flex items-center gap-1 font-mono tabular-nums font-semibold ${
-                snapshot.factoryIssues.tapeRemaining <= 14
-                  ? 'text-[#eba030]'
-                  : 'text-[#c6d1df]'
-              }`}
-            >
-              <span>Fita {snapshot.factoryIssues.tapeRemaining}</span>
+      {/* RESUMO: Visível de imediato (operador, produção/meta, qualidade, desgaste) */}
+      <div className="px-3.5 py-2 border-b border-[#94a3b8]/12 space-y-2 shrink-0">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" data-testid="machine-summary-strip">
+          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
+            <div className="flex sm:block items-center justify-between gap-1.5 min-w-0">
+              <div className="text-[10px] text-[#8d9cb0] shrink-0">Operador</div>
+              <div className="flex items-center gap-1 sm:mt-0.5 min-w-0">
+                <UserHardhatIcon
+                  className={`w-3.5 h-3.5 shrink-0 ${assignedOp ? 'text-[#4ab2d4]' : 'text-[#f87171]'}`}
+                />
+                <span className="text-xs font-semibold text-[#f3f6fa] truncate">
+                  {operatorName}
+                </span>
+              </div>
             </div>
-          )}
+            <div className={`text-[10px] truncate mt-0.5 sm:mt-0 ${workerStatus.tone}`}>
+              {upgradeMods.comfortCount > 0
+                ? `-${Math.round(upgradeMods.fatigueRelief * 100)}% fadiga`
+                : workerStatus.label}
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
+            <div className="flex sm:block items-baseline justify-between gap-1.5 min-w-0">
+              <div className="text-[10px] text-[#8d9cb0] shrink-0">Produção</div>
+              <div className="text-xs font-mono tabular-nums font-bold text-[#f3f6fa] sm:mt-0.5 truncate">
+                {machine.totalProcessed}/{currentShiftTargetUnits}
+              </div>
+            </div>
+            <div className="text-[10px] font-mono tabular-nums text-[#70d4a6] truncate mt-0.5 sm:mt-0">
+              {machine.actualUnitsPerHour.toFixed(1)}/{machine.targetUnitsPerHour.toFixed(0)} un/h
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
+            <div className="flex sm:block items-baseline justify-between gap-1.5 min-w-0">
+              <div className="text-[10px] text-[#8d9cb0] shrink-0">Qualidade</div>
+              <div
+                className={`text-xs sm:text-sm font-mono tabular-nums font-bold sm:mt-0.5 ${
+                  qualityPct >= 90
+                    ? 'text-[#42ba84]'
+                    : qualityPct >= 75
+                      ? 'text-[#eba030]'
+                      : 'text-[#f87171]'
+                }`}
+              >
+                {qualityPct}%
+              </div>
+            </div>
+            <div className="text-[10px] font-mono tabular-nums text-[#8d9cb0] truncate mt-0.5 sm:mt-0">
+              {machine.defectsGenerated} avarias
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#182231] border border-[#94a3b8]/14 px-2 py-1.5 min-w-0">
+            <div className="flex sm:block items-baseline justify-between gap-1.5 min-w-0">
+              <div className="text-[10px] text-[#8d9cb0] shrink-0">Desgaste</div>
+              <div
+                className={`text-xs sm:text-sm font-mono tabular-nums font-bold sm:mt-0.5 ${
+                  wearPct >= 55
+                    ? 'text-[#f87171]'
+                    : wearPct >= 28
+                      ? 'text-[#eba030]'
+                      : 'text-[#4ab2d4]'
+                }`}
+              >
+                {wearPct}%
+              </div>
+            </div>
+            <div className="text-[10px] font-mono tabular-nums text-[#8d9cb0] truncate mt-0.5 sm:mt-0">
+              {machineId === 'press'
+                ? `MP ${queueCount}`
+                : machineId === 'packaging'
+                  ? `Fita ${snapshot.factoryIssues.tapeRemaining}`
+                  : `Fila ${queueCount}`}
+            </div>
+          </div>
         </div>
 
-        {/* Alternador compacto Investigar / Intervir */}
+        {/* Navegação de abas compacta (Ver / Manut. / Evolução) */}
         <div
-          className="flex items-center gap-1 bg-[#192230] p-0.5 rounded-lg border border-[#94a3b8]/16 shrink-0"
+          className="grid grid-cols-3 gap-1 bg-[#192230] p-1 rounded-lg border border-[#94a3b8]/16"
           role="tablist"
         >
           <button
             type="button"
             role="tab"
+            data-testid="machine-tab-investigate"
             aria-selected={mode === 'investigate'}
             onClick={() => onChangeMode('investigate')}
-            className={`min-h-[36px] px-2.5 flex items-center gap-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer ${
               mode === 'investigate'
                 ? 'bg-[#2a3b52] text-[#f8fafc]'
-                : 'text-[#9aa8bb]'
+                : 'text-[#9aa8bb] hover:text-[#e6edf5]'
             }`}
           >
-            <EyeIcon className="w-3.5 h-3.5" />
+            <EyeIcon className="w-3.5 h-3.5 shrink-0" />
             <span>Ver</span>
           </button>
+
           <button
             type="button"
             role="tab"
-            aria-selected={mode === 'intervene'}
-            onClick={() => onChangeMode('intervene')}
-            className={`min-h-[36px] px-2.5 flex items-center gap-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-              mode === 'intervene'
+            data-testid="machine-tab-maintenance"
+            aria-selected={mode === 'maintenance'}
+            onClick={() => onChangeMode('maintenance')}
+            className={`relative min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+              mode === 'maintenance'
                 ? 'bg-[#eba030] text-[#111722]'
-                : 'text-[#9aa8bb]'
+                : 'text-[#9aa8bb] hover:text-[#e6edf5]'
             }`}
           >
-            <WrenchIcon className="w-3.5 h-3.5" />
-            <span>Agir</span>
+            <WrenchIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>Manut.</span>
+            {commPenalties.pendingRequiredCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full font-mono text-[10px] font-bold leading-none ${
+                  mode === 'maintenance'
+                    ? 'bg-[#111722] text-[#eba030]'
+                    : 'bg-[#ef4444] text-white'
+                }`}
+              >
+                {commPenalties.pendingRequiredCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            data-testid="machine-tab-evolution"
+            aria-selected={mode === 'evolution'}
+            onClick={() => onChangeMode('evolution')}
+            className={`min-h-[40px] px-2 flex items-center justify-center gap-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+              mode === 'evolution'
+                ? 'bg-[#4ab2d4] text-[#0c151c]'
+                : 'text-[#9aa8bb] hover:text-[#e6edf5]'
+            }`}
+          >
+            <CogIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>Evolução</span>
           </button>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto industrial-scroll px-3.5 py-3 space-y-3">
-        {mode === 'investigate' ? (
+        {mode === 'investigate' && (
           <>
             {/* Barra de 5 ferramentas por ícone (1 linha tátil) */}
             <div className="grid grid-cols-5 gap-1.5">
@@ -694,27 +823,28 @@ const MachineSheetBody: React.FC<{
               </div>
             )}
           </>
-        ) : (
-          /* Aba Intervir: botões grandes e escaneáveis */
-          <div className="space-y-2" data-testid="intervention-panel">
+        )}
+
+        {mode === 'maintenance' && (
+          <div className="space-y-3" data-testid="maintenance-panel">
             {isStoppedForWork ? (
-              <div className="p-3.5 rounded-lg bg-[#241e14] border border-[#eba030]/45 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
+              <div className="p-3 rounded-lg bg-[#241e14] border border-[#eba030]/45 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <WrenchIcon className="w-5 h-5 text-[#eba030] shrink-0" />
-                  <div>
-                    <div className="text-sm font-semibold text-[#fde68a]">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#fde68a] truncate">
                       {isInstalling
                         ? `Instalando ${modelDef.shortName}`
-                        : formatMachineStatus(machine.status)}
+                        : activeCommItem
+                          ? `Comissionando: ${activeCommItem.name}`
+                          : formatMachineStatus(machine.status)}
                     </div>
-                    <div className="text-xs text-[#c6d1df]">
-                      {isInstalling
-                        ? 'Montagem e comissionamento em curso'
-                        : 'Estação parada durante o serviço'}
+                    <div className="text-[11px] text-[#c6d1df]">
+                      Estação parada · restante da fábrica operando
                     </div>
                   </div>
                 </div>
-                <span className="font-mono tabular-nums text-lg font-bold text-[#eba030]">
+                <span className="font-mono tabular-nums text-base font-bold text-[#eba030] shrink-0">
                   {Math.max(
                     1,
                     Math.ceil(
@@ -727,77 +857,348 @@ const MachineSheetBody: React.FC<{
                 </span>
               </div>
             ) : (
-              <>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onApplyIntervention(machineId, 'maintenance')}
-                    className="min-h-[58px] p-3 rounded-lg bg-[#1a2434] hover:bg-[#233146] border border-[#eba030]/40 text-left flex flex-col justify-between cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <WrenchIcon className="w-4 h-4 text-[#eba030]" />
-                      <span className="font-mono tabular-nums text-xs font-bold text-[#eba030]">
-                        {maintenanceDuration}m
-                      </span>
-                    </div>
-                    <span className="text-xs font-semibold text-[#f3f6fa] mt-1">
-                      Manutenção
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="action-full-maintenance"
+                  onClick={() => onApplyIntervention(machineId, 'maintenance')}
+                  className="min-h-[54px] p-2.5 rounded-lg bg-[#1a2434] hover:bg-[#233146] border border-[#eba030]/40 text-left flex flex-col justify-between cursor-pointer"
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <WrenchIcon className="w-4 h-4 text-[#eba030]" />
+                    <span className="font-mono tabular-nums text-xs font-bold text-[#eba030]">
+                      {maintenanceDuration}m
                     </span>
-                  </button>
+                  </div>
+                  <span className="text-xs font-semibold text-[#f3f6fa] mt-1">
+                    Manutenção completa
+                  </span>
+                </button>
 
-                  <button
-                    type="button"
-                    onClick={() => onApplyIntervention(machineId, 'quick_adjust')}
-                    className="min-h-[58px] p-3 rounded-lg bg-[#1a2434] hover:bg-[#233146] border border-[#4ab2d4]/40 text-left flex flex-col justify-between cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <GaugeIcon className="w-4 h-4 text-[#4ab2d4]" />
-                      <span className="font-mono tabular-nums text-xs font-bold text-[#4ab2d4]">
-                        12m
-                      </span>
-                    </div>
-                    <span className="text-xs font-semibold text-[#f3f6fa] mt-1">
-                      Ajuste rápido
+                <button
+                  type="button"
+                  data-testid="action-quick-adjust"
+                  onClick={() => onApplyIntervention(machineId, 'quick_adjust')}
+                  className="min-h-[54px] p-2.5 rounded-lg bg-[#1a2434] hover:bg-[#233146] border border-[#4ab2d4]/40 text-left flex flex-col justify-between cursor-pointer"
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <GaugeIcon className="w-4 h-4 text-[#4ab2d4]" />
+                    <span className="font-mono tabular-nums text-xs font-bold text-[#4ab2d4]">
+                      12m
                     </span>
-                  </button>
-                </div>
-
-                {machineId === 'packaging' &&
-                  snapshot.factoryIssues.tapeRemaining <= 14 &&
-                  snapshot.factoryIssues.spareTapeRolls > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onApplyIntervention(machineId, 'replace_tape')}
-                      className="w-full min-h-[50px] px-3.5 rounded-lg bg-[#272215] hover:bg-[#332c1b] border border-[#eab308]/50 flex items-center justify-between text-xs font-semibold text-[#fde68a] cursor-pointer"
-                    >
-                      <span>Trocar rolo de fita ({snapshot.factoryIssues.spareTapeRolls} res.)</span>
-                      <span className="font-mono tabular-nums font-bold">7m</span>
-                    </button>
-                  )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onApplyIntervention(machineId, 'continue')}
-                    className="min-h-[48px] px-3 rounded-lg bg-[#161e2b] hover:bg-[#1e2838] border border-[#94a3b8]/18 flex items-center justify-between text-xs font-semibold text-[#c6d1df] cursor-pointer"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <PlayIcon className="w-3.5 h-3.5 text-[#42ba84]" />
-                      Continuar
-                    </span>
-                    <span className="font-mono tabular-nums text-[#8d9cb0]">0m</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenEquipment}
-                    className="min-h-[48px] px-3 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#e6edf5] cursor-pointer"
-                  >
-                    <CogIcon className="w-3.5 h-3.5 text-[#eba030]" />
-                    <span>Modelos</span>
-                  </button>
-                </div>
-              </>
+                  </div>
+                  <span className="text-xs font-semibold text-[#f3f6fa] mt-1">
+                    Ajuste rápido
+                  </span>
+                </button>
+              </div>
             )}
+
+            {!isStoppedForWork &&
+              machineId === 'packaging' &&
+              snapshot.factoryIssues.tapeRemaining <= 14 &&
+              snapshot.factoryIssues.spareTapeRolls > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onApplyIntervention(machineId, 'replace_tape')}
+                  className="w-full min-h-[46px] px-3.5 rounded-lg bg-[#272215] hover:bg-[#332c1b] border border-[#eab308]/50 flex items-center justify-between text-xs font-semibold text-[#fde68a] cursor-pointer"
+                >
+                  <span>Trocar rolo de fita ({snapshot.factoryIssues.spareTapeRolls} res.)</span>
+                  <span className="font-mono tabular-nums font-bold">7m</span>
+                </button>
+              )}
+
+            {/* Checklist de Comissionamento por modelo */}
+            <div className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/16 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#f3f6fa]">
+                    Comissionamento · {modelDef.shortName}
+                  </div>
+                  <div className="text-[11px] text-[#9aa8bb]">
+                    {commPenalties.pendingCount === 0
+                      ? 'Sem pendências — operação nominal'
+                      : `${commPenalties.pendingRequiredCount} obrigatória(s) · afeta desgaste/qualidade`}
+                  </div>
+                </div>
+                <span className="font-mono tabular-nums text-xs font-bold text-[#4ab2d4] shrink-0">
+                  {commPenalties.progressPercent}%
+                </span>
+              </div>
+
+              <div className="h-1.5 w-full bg-[#0e141d] rounded-xs overflow-hidden">
+                <div
+                  className={`h-full origin-left ${
+                    commPenalties.progressPercent === 100
+                      ? 'bg-[#42ba84]'
+                      : 'bg-[#eba030]'
+                  }`}
+                  style={{
+                    transform: `scaleX(${Math.max(0.03, commPenalties.progressPercent / 100)})`,
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                {sortedChecklist.map((item) => {
+                  const isRunningThis = machine.activeCommissioningItemId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`commissioning-item-${item.id}`}
+                      className={`rounded-lg border p-2 flex items-center justify-between gap-2 ${
+                        item.done
+                          ? 'bg-[#141d29]/70 border-[#42ba84]/25'
+                          : item.required
+                            ? 'bg-[#1c2330] border-[#eba030]/35'
+                            : 'bg-[#17202e] border-[#94a3b8]/16'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`text-xs font-semibold leading-tight truncate ${
+                              item.done ? 'text-[#8d9cb0] line-through' : 'text-[#f3f6fa]'
+                            }`}
+                          >
+                            {item.name}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-mono tabular-nums">
+                          <span
+                            className={`px-1.5 py-0.5 rounded ${
+                              item.required && !item.done
+                                ? 'bg-[#eba030]/20 text-[#fde68a]'
+                                : 'bg-[#223044] text-[#9aa8bb]'
+                            }`}
+                          >
+                            {item.required ? 'Prioritário' : 'Opcional'}
+                          </span>
+                          <span className="text-[#4ab2d4]">Peso {item.weight}</span>
+                          <span className="text-[#9aa8bb]">{affectsLabelMap[item.affects]}</span>
+                        </div>
+                      </div>
+
+                      {item.done ? (
+                        <span className="shrink-0 min-h-[36px] px-2.5 rounded-md bg-[#163127] text-[#42ba84] text-[11px] font-bold flex items-center">
+                          Feito
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`commissioning-run-${item.id}`}
+                          disabled={isStoppedForWork}
+                          onClick={() => onStartCommissioningItem(machineId, item.id)}
+                          className="shrink-0 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-40 text-[#111722] text-xs font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          {isRunningThis ? 'Em curso' : `Fazer · ${item.durationMin}m`}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Última manutenção e histórico estruturado */}
+            <div className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/16 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase tracking-wider text-[#8d9cb0]">
+                    Última manutenção
+                  </div>
+                  <div className="text-xs font-semibold text-[#e6edf5] truncate">
+                    {machine.lastMaintenanceSummary ?? 'Partida pré-turno'}
+                    {machine.lastMaintenanceAtMin !== null
+                      ? ` · ${formatShiftTime(machine.lastMaintenanceAtMin % 480)}`
+                      : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="toggle-maintenance-history"
+                  onClick={() => setHistoryOpen((v) => !v)}
+                  className="shrink-0 min-h-[36px] px-2.5 rounded-md bg-[#202c3d] hover:bg-[#2a394e] text-xs font-semibold text-[#cbd5e1] flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Histórico ({machine.maintenanceHistory.length})</span>
+                  {historyOpen ? (
+                    <ChevronUpIcon className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDownIcon className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+
+              {historyOpen && (
+                <div
+                  className="space-y-1.5 pt-1 max-h-48 overflow-y-auto industrial-scroll"
+                  data-testid="maintenance-history-list"
+                >
+                  {historyNewestFirst.map((entry, idx) => (
+                    <div
+                      key={`${entry.timestampLabel}-${idx}`}
+                      className="rounded-md bg-[#111722] border border-[#94a3b8]/12 p-2 text-[11px] space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[#4ab2d4]">
+                        <span>{entry.dateLabel ?? entry.timestampLabel}</span>
+                        {entry.employee && (
+                          <span className="text-[#9aa8bb] truncate">{entry.employee}</span>
+                        )}
+                      </div>
+                      <div className="font-semibold text-[#f3f6fa]">
+                        {entry.action ?? entry.note}
+                      </div>
+                      {entry.result && (
+                        <div className="text-[#9aa8bb]">{entry.result}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!isStoppedForWork && (
+                <button
+                  type="button"
+                  onClick={() => onApplyIntervention(machineId, 'continue')}
+                  className="w-full min-h-[44px] px-3 rounded-lg bg-[#1a2434] hover:bg-[#223045] border border-[#94a3b8]/18 flex items-center justify-between text-xs font-semibold text-[#c6d1df] cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <PlayIcon className="w-3.5 h-3.5 text-[#42ba84]" />
+                    Manter em operação e monitorar
+                  </span>
+                  <span className="font-mono tabular-nums text-[#8d9cb0]">0m</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {mode === 'evolution' && (
+          <div className="space-y-3" data-testid="evolution-panel">
+            <div className="flex items-center justify-between rounded-lg bg-[#161e2b] border border-[#94a3b8]/16 px-3 py-2 text-xs">
+              <span className="text-[#9aa8bb]">
+                Caixa:{' '}
+                <strong className="font-mono text-[#f3f6fa]">
+                  {money(snapshot.management.cash)}
+                </strong>
+              </span>
+              <span className="font-mono text-[#4ab2d4]">
+                Conforto {upgradeMods.comfortCount}/4 · Perf. {upgradeMods.performanceCount}/5
+              </span>
+            </div>
+
+            {/* Conforto (Operador) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-[#f3f6fa]">Conforto do Posto (Operador)</span>
+                <span className="text-[11px] text-[#4ab2d4]">Fadiga e erro</span>
+              </div>
+              {comfortUpgrades.map((upg) => {
+                const installed = machine.installedUpgrades.includes(upg.id);
+                const canAfford = snapshot.management.cash >= upg.cost;
+                return (
+                  <div
+                    key={upg.id}
+                    data-testid={`upgrade-card-${upg.id}`}
+                    className={`rounded-lg border p-2.5 flex items-center justify-between gap-2.5 ${
+                      installed
+                        ? 'bg-[#142321] border-[#42ba84]/35'
+                        : 'bg-[#17202e] border-[#94a3b8]/16'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#f3f6fa] leading-snug">
+                        {upg.name}
+                      </div>
+                      <div className="text-[11px] text-[#70d4a6] mt-0.5">
+                        {upg.effectSummary}
+                      </div>
+                    </div>
+                    {installed ? (
+                      <span
+                        data-testid={`upgrade-installed-${upg.id}`}
+                        className="shrink-0 min-h-[38px] px-3 rounded-lg bg-[#163127] text-[#42ba84] text-xs font-bold flex items-center"
+                      >
+                        Instalado
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`upgrade-buy-${upg.id}`}
+                        disabled={!canAfford}
+                        onClick={() => onBuyMachineUpgrade(machineId, upg.id)}
+                        className="shrink-0 min-h-[44px] px-3 rounded-lg bg-[#4ab2d4] hover:bg-[#66c2e0] disabled:opacity-35 text-[#0c151c] text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        {money(upg.cost)}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Performance (Máquina) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-[#f3f6fa]">Performance da Máquina</span>
+                <span className="text-[11px] text-[#eba030]">Ritmo, vida útil e qualidade</span>
+              </div>
+              {performanceUpgrades.map((upg) => {
+                const installed = machine.installedUpgrades.includes(upg.id);
+                const canAfford = snapshot.management.cash >= upg.cost;
+                return (
+                  <div
+                    key={upg.id}
+                    data-testid={`upgrade-card-${upg.id}`}
+                    className={`rounded-lg border p-2.5 flex items-center justify-between gap-2.5 ${
+                      installed
+                        ? 'bg-[#142321] border-[#42ba84]/35'
+                        : 'bg-[#17202e] border-[#94a3b8]/16'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#f3f6fa] leading-snug">
+                        {upg.name}
+                      </div>
+                      <div className="text-[11px] text-[#fde68a] mt-0.5">
+                        {upg.effectSummary}
+                      </div>
+                    </div>
+                    {installed ? (
+                      <span
+                        data-testid={`upgrade-installed-${upg.id}`}
+                        className="shrink-0 min-h-[38px] px-3 rounded-lg bg-[#163127] text-[#42ba84] text-xs font-bold flex items-center"
+                      >
+                        Instalado
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`upgrade-buy-${upg.id}`}
+                        disabled={!canAfford}
+                        onClick={() => onBuyMachineUpgrade(machineId, upg.id)}
+                        className="shrink-0 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        {money(upg.cost)}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Acesso à troca de modelo (Tier 1 -> 2 -> 3) já existente */}
+            <button
+              type="button"
+              onClick={onOpenEquipment}
+              className="w-full min-h-[46px] px-3.5 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 flex items-center justify-between text-xs font-semibold text-[#e6edf5] cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <CogIcon className="w-4 h-4 text-[#eba030]" />
+                <span>Substituir modelo de máquina (Atual: {modelDef.shortName})</span>
+              </span>
+              <span className="font-mono text-[#4ab2d4]">Nv.{machine.modelTier}/3</span>
+            </button>
           </div>
         )}
       </div>

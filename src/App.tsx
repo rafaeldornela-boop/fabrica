@@ -20,6 +20,7 @@ import {
   LogisticsStopId,
   MachineId,
   MachineModelId,
+  MachineUpgradeId,
   MaintenanceFallback,
   MaintenanceProvider,
   ProductId,
@@ -429,6 +430,24 @@ export default function App() {
     [engine]
   );
 
+  const handleStartCommissioningItem = useCallback(
+    (machineId: MachineId, itemId: string) => {
+      industrialAudio.playIntervention();
+      engine.startCommissioningItem(machineId, itemId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleBuyMachineUpgrade = useCallback(
+    (machineId: MachineId, upgradeId: MachineUpgradeId) => {
+      industrialAudio.playIntervention();
+      engine.buyMachineUpgrade(machineId, upgradeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
   const handleBuyAuxMachine = useCallback(
     (
       type: AuxMachineType,
@@ -619,6 +638,8 @@ export default function App() {
               onStartInvestigation={handleStartInvestigation}
               onCancelInvestigation={handleCancelInvestigation}
               onApplyIntervention={handleApplyIntervention}
+              onStartCommissioningItem={handleStartCommissioningItem}
+              onBuyMachineUpgrade={handleBuyMachineUpgrade}
               onCallWorkerBack={handleCallWorkerBack}
               onCallEmployeeBack={handleCallEmployeeBack}
               onDispatchVehicle={handleDispatchVehicle}
