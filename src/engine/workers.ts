@@ -6,6 +6,7 @@ import {
   isEmployeeAvailableForDuty,
   resolveEmployeeCapability,
 } from './employeeEngine';
+import { stepCorridorWalker } from './pathfinding';
 import {
   EmployeeBubble,
   EmployeeRole,
@@ -1550,12 +1551,20 @@ function moveWorkerTowardsTarget(worker: WorkerState, gameDt: number): void {
   const dist = Math.hypot(dx, dy);
 
   if (dist > 0.04) {
-    const walkSpeed = 1.65;
-    const step = Math.min(dist, walkSpeed * gameDt);
-    worker.x += (dx / dist) * step;
-    worker.y += (dy / dist) * step;
-    worker.facingAngle = Math.atan2(dy, dx);
-    worker.walkCycle += step * 3.8;
+    const walked = stepCorridorWalker({
+      x: worker.x,
+      y: worker.y,
+      targetX: worker.targetX,
+      targetY: worker.targetY,
+      facingAngle: worker.facingAngle,
+      walkCycle: worker.walkCycle,
+      maxSpeed: 1.65,
+      dt: gameDt,
+    });
+    worker.x = walked.x;
+    worker.y = walked.y;
+    worker.facingAngle = walked.facingAngle;
+    worker.walkCycle = walked.walkCycle;
   } else {
     worker.x = worker.targetX;
     worker.y = worker.targetY;

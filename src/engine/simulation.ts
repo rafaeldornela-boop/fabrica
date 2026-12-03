@@ -200,6 +200,7 @@ import {
   WorkerId,
   WorkerState,
 } from './types';
+import { stepCorridorWalker } from './pathfinding';
 import {
   buildLivingDialogue,
   createInitialWorkers,
@@ -4608,11 +4609,20 @@ export class SimulationEngine {
                 ? 1.75
                 : 1.55;
       if (dist > 0.04) {
-        const step = Math.min(dist, moveSpeed * dt);
-        emp.worldX += (dx / dist) * step;
-        emp.worldY += (dy / dist) * step;
-        emp.facingAngle = Math.atan2(dy, dx);
-        emp.walkCycle = (emp.walkCycle ?? 0) + step * 3.8;
+        const walked = stepCorridorWalker({
+          x: emp.worldX,
+          y: emp.worldY,
+          targetX: target.x,
+          targetY: target.y,
+          facingAngle: emp.facingAngle ?? -Math.PI / 2,
+          walkCycle: emp.walkCycle ?? 0,
+          maxSpeed: moveSpeed,
+          dt,
+        });
+        emp.worldX = walked.x;
+        emp.worldY = walked.y;
+        emp.facingAngle = walked.facingAngle;
+        emp.walkCycle = walked.walkCycle;
       } else {
         emp.worldX = target.x;
         emp.worldY = target.y;

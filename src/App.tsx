@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FactoryCanvas } from './canvas/FactoryCanvas';
+import {
+  ENVIRONMENT_META,
+  ENVIRONMENT_ORDER,
+  FactoryEnvironmentId,
+} from './canvas/environments';
 import { SelectedEntity } from './canvas/factoryRenderer';
 import { ContextualSheet, ManagementTabId } from './components/ContextualSheet';
 import { DirectivesSheet } from './components/DirectivesSheet';
@@ -74,6 +79,8 @@ export default function App() {
   const [forcedProposalId, setForcedProposalId] = useState<string | null>(null);
   const [cameraMoved, setCameraMoved] = useState(false);
   const [recenterNonce, setRecenterNonce] = useState(0);
+  const [activeEnvironment, setActiveEnvironment] =
+    useState<FactoryEnvironmentId>('factory');
 
   // Espelha estado da máquina de estados em document.body.dataset.state
   useEffect(() => {
@@ -186,6 +193,7 @@ export default function App() {
     setDrawerInitialTool(null);
     setCameraMoved(false);
     setManagementOpen(false);
+    setActiveEnvironment('factory');
     setRecenterNonce((n) => n + 1);
     setSnapshot(engine.getSnapshot());
     setPhase('playing');
@@ -197,6 +205,12 @@ export default function App() {
       if (entity) {
         industrialAudio.playSelect();
         setDirectivesOpen(false);
+        if (entity.kind === 'portal') {
+          setActiveEnvironment(entity.targetEnv);
+          setSelectedEntity(null);
+          setDrawerInitialTool(null);
+          return;
+        }
         if (entity.kind === 'employee') {
           engine.inspectEmployeeInstant(entity.employeeId);
           setSnapshot(engine.getSnapshot());
@@ -762,6 +776,7 @@ export default function App() {
         selectedEntity={selectedEntity}
         observingMachineId={observingMachineId}
         recenterNonce={recenterNonce}
+        activeEnvironment={activeEnvironment}
         onSelectEntity={handleSelectEntity}
         onCameraMoved={setCameraMoved}
       />
@@ -788,6 +803,46 @@ export default function App() {
             onToggleMute={handleToggleMute}
             onTapOrderSummary={() => handleSelectEntity({ kind: 'dispatch_stock' })}
           />
+
+          {/* Navegação espacial entre planta principal e setores físicos */}
+          {!managementOpen && (
+            <nav
+              data-testid="env-nav"
+              aria-label="Navegação entre ambientes da empresa"
+              className={`fixed top-[60px] sm:top-[64px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 bg-[#111722]/92 border border-[#94a3b8]/18 rounded-xl p-1 shadow-[0_4px_16px_rgba(0,0,0,0.36)] max-w-[calc(100vw-20px)] ${
+                selectedEntity || directivesOpen ? 'hidden md:flex' : 'flex'
+              }`}
+            >
+              {ENVIRONMENT_ORDER.map((envId) => {
+                const meta = ENVIRONMENT_META[envId];
+                const isActive = activeEnvironment === envId;
+                return (
+                  <button
+                    key={envId}
+                    type="button"
+                    data-testid={`env-btn-${envId}`}
+                    onClick={() => {
+                      if (activeEnvironment !== envId) {
+                        industrialAudio.playSelect();
+                        setSelectedEntity(null);
+                        setDirectivesOpen(false);
+                        setActiveEnvironment(envId);
+                      }
+                    }}
+                    title={meta.subtitle}
+                    className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      isActive
+                        ? 'bg-[#eba030] text-[#111722] shadow-[0_1px_6px_rgba(235,160,48,0.4)]'
+                        : 'text-[#cbd5e1] hover:text-white hover:bg-[#1d2738]'
+                    }`}
+                  >
+                    <span className="sm:hidden">{meta.shortLabel}</span>
+                    <span className="hidden sm:inline">{meta.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          )}
 
           {/* Controles flutuantes mínimos nos cantos inferiores (ocultos sob o bottom sheet no celular) */}
           {!managementOpen && (

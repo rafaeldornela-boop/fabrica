@@ -740,6 +740,17 @@ export interface LogisticsZonesState {
   warehouseFinishedBoxes: number;
 }
 
+export type ForkliftVisualState =
+  | 'IDLE'
+  | 'APPROACH'
+  | 'ALIGN'
+  | 'LOAD'
+  | 'LIFT'
+  | 'TRANSPORT'
+  | 'LOWER'
+  | 'UNLOAD'
+  | 'RETURN';
+
 export interface ForkliftState {
   available: boolean;
   operatorEmployeeId: string | null;
@@ -751,11 +762,15 @@ export interface ForkliftState {
   targetY: number;
   dirX: number;
   dirY: number;
+  headingAngle?: number;
+  speed?: number;
+  wheelPhase?: number;
   forkZ: number;
   carryingMaterial: LogisticsMaterialKind | null;
   carryingQuantity: number;
   carryingProductId?: ProductId;
   phase: 'idle' | 'boarding' | 'to_origin' | 'loading' | 'to_destination' | 'unloading' | 'returning_park';
+  visualState?: ForkliftVisualState;
   parkX: number;
   parkY: number;
 }

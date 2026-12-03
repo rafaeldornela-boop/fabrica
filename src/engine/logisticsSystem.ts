@@ -1,5 +1,10 @@
 import { isEmployeeAvailableForDuty, resolveEmployeeCapability } from './employeeEngine';
 import {
+  shortestAngleDiff,
+  stepCorridorWalker,
+  stepSteeredForklift,
+} from './pathfinding';
+import {
   appendWarehouseHistory,
   syncWarehouseMirrors,
 } from './warehouseSystem';
@@ -66,10 +71,14 @@ export function createInitialForkliftState(): ForkliftState {
     targetY: FORKLIFT_PARK_COORDS.y,
     dirX: 1,
     dirY: 0,
+    headingAngle: 0,
+    speed: 0,
+    wheelPhase: 0,
     forkZ: 0.1,
     carryingMaterial: null,
     carryingQuantity: 0,
     phase: 'idle',
+    visualState: 'IDLE',
     parkX: FORKLIFT_PARK_COORDS.x,
     parkY: FORKLIFT_PARK_COORDS.y,
   };
@@ -572,6 +581,8 @@ export function resetForkliftToIdle(state: ManagementState): void {
   state.forklift.carryingQuantity = 0;
   state.forklift.carryingProductId = undefined;
   state.forklift.phase = 'idle';
+  state.forklift.visualState = 'IDLE';
+  state.forklift.speed = 0;
   state.forklift.targetX = state.forklift.x;
   state.forklift.targetY = state.forklift.y;
   state.forklift.forkZ = 0.08;
@@ -836,23 +847,32 @@ export function stepPhysicalLogistics(
     }
 
     if (task.status === 'assigned') {
-      // Operador caminha fisicamente até a empilhadeira antes de embarcar
+      // Operador caminha pelos corredores até a empilhadeira antes de embarcar
       const linked = emp.linkedWorkerId ? workerCoordsByLinkedId?.[emp.linkedWorkerId] : undefined;
       const curX = linked?.x ?? emp.worldX ?? state.forklift.x;
       const curY = linked?.y ?? emp.worldY ?? state.forklift.y;
-      const moved = movePointToward(curX, curY, state.forklift.x, state.forklift.y, 1.95 * dt);
-      emp.worldX = moved.x;
-      emp.worldY = moved.y;
-      if (Math.hypot(moved.dx, moved.dy) > 0.01) {
-        emp.facingAngle = Math.atan2(moved.dy, moved.dx);
-        emp.walkCycle = ((emp.walkCycle ?? 0) + 1.95 * dt * 3.8) % (Math.PI * 20);
-      }
+      const walked = stepCorridorWalker({
+        x: curX,
+        y: curY,
+        targetX: state.forklift.x,
+        targetY: state.forklift.y,
+        facingAngle: emp.facingAngle ?? 0,
+        walkCycle: emp.walkCycle ?? 0,
+        maxSpeed: 1.95,
+        dt,
+      });
+      emp.worldX = walked.x;
+      emp.worldY = walked.y;
+      emp.facingAngle = walked.facingAngle;
+      emp.walkCycle = walked.walkCycle;
       emp.logisticsTargetX = state.forklift.x;
       emp.logisticsTargetY = state.forklift.y;
       state.forklift.phase = 'boarding';
-      if (moved.arrived) {
+      state.forklift.visualState = 'IDLE';
+      if (walked.arrived) {
         task.status = 'moving_to_origin';
         state.forklift.phase = 'to_origin';
+        state.forklift.visualState = 'APPROACH';
         state.forklift.targetX = originCoords.x;
         state.forklift.targetY = originCoords.y;
         emp.worldX = state.forklift.x;
@@ -863,42 +883,61 @@ export function stepPhysicalLogistics(
       }
     } else if (task.status === 'moving_to_origin') {
       if (task.mode === 'forklift') {
-        const moved = movePointToward(
-          state.forklift.x,
-          state.forklift.y,
-          originCoords.x,
-          originCoords.y,
-          profile.moveSpeed * dt
-        );
-        state.forklift.x = moved.x;
-        state.forklift.y = moved.y;
-        if (Math.abs(moved.dx) > 0.01) state.forklift.dirX = moved.dx >= 0 ? 1 : -1;
-        state.forklift.dirY = moved.dy;
-        state.forklift.forkZ = 0.1;
+        const steered = stepSteeredForklift({
+          x: state.forklift.x,
+          y: state.forklift.y,
+          targetX: originCoords.x,
+          targetY: originCoords.y,
+          headingAngle: state.forklift.headingAngle ?? 0,
+          speed: state.forklift.speed ?? 0,
+          wheelPhase: state.forklift.wheelPhase ?? 0,
+          maxSpeed: profile.moveSpeed,
+          dt,
+        });
+        state.forklift.x = steered.x;
+        state.forklift.y = steered.y;
+        state.forklift.headingAngle = steered.headingAngle;
+        state.forklift.speed = steered.speed;
+        state.forklift.wheelPhase = steered.wheelPhase;
+        state.forklift.dirX = Math.cos(steered.headingAngle) >= 0 ? 1 : -1;
+        state.forklift.dirY = Math.sin(steered.headingAngle);
+        state.forklift.forkZ = 0.09;
         state.forklift.phase = 'to_origin';
-        emp.worldX = moved.x;
-        emp.worldY = moved.y;
-        if (moved.arrived) {
+        const remOrigin = Math.hypot(originCoords.x - steered.x, originCoords.y - steered.y);
+        state.forklift.visualState = remOrigin < 0.85 ? 'ALIGN' : 'APPROACH';
+        emp.worldX = steered.x;
+        emp.worldY = steered.y;
+        emp.facingAngle = steered.headingAngle;
+        if (steered.arrived) {
           task.status = 'loading';
           task.stageElapsedMin = 0;
           task.stageDurationMin = profile.loadDurationMin;
           state.forklift.phase = 'loading';
+          state.forklift.visualState = 'LOAD';
+          state.forklift.speed = 0;
           emp.logisticsActionLabel = `Carregando ${getMaterialLabel(task.material)} em ${getZoneLabel(task.origin)}`;
         }
       } else {
         const linked = emp.linkedWorkerId ? workerCoordsByLinkedId?.[emp.linkedWorkerId] : undefined;
         const curX = linked?.x ?? emp.worldX ?? originCoords.x;
         const curY = linked?.y ?? emp.worldY ?? originCoords.y;
-        const moved = movePointToward(curX, curY, originCoords.x, originCoords.y, profile.moveSpeed * dt);
-        emp.worldX = moved.x;
-        emp.worldY = moved.y;
-        if (Math.hypot(moved.dx, moved.dy) > 0.01) {
-          emp.facingAngle = Math.atan2(moved.dy, moved.dx);
-          emp.walkCycle = ((emp.walkCycle ?? 0) + profile.moveSpeed * dt * 3.8) % (Math.PI * 20);
-        }
+        const walked = stepCorridorWalker({
+          x: curX,
+          y: curY,
+          targetX: originCoords.x,
+          targetY: originCoords.y,
+          facingAngle: emp.facingAngle ?? 0,
+          walkCycle: emp.walkCycle ?? 0,
+          maxSpeed: profile.moveSpeed,
+          dt,
+        });
+        emp.worldX = walked.x;
+        emp.worldY = walked.y;
+        emp.facingAngle = walked.facingAngle;
+        emp.walkCycle = walked.walkCycle;
         emp.logisticsTargetX = originCoords.x;
         emp.logisticsTargetY = originCoords.y;
-        if (moved.arrived) {
+        if (walked.arrived) {
           task.status = 'loading';
           task.stageElapsedMin = 0;
           task.stageDurationMin = profile.loadDurationMin;
@@ -910,7 +949,18 @@ export function stepPhysicalLogistics(
       const ratio = Math.min(1, task.stageElapsedMin / Math.max(0.2, task.stageDurationMin));
       if (task.mode === 'forklift') {
         state.forklift.phase = 'loading';
-        state.forklift.forkZ = 0.08 + Math.sin(ratio * Math.PI * 0.5) * 0.24;
+        state.forklift.speed = 0;
+        // Sub-fases reais: ALIGN -> LOAD (encaixe do garfo) -> LIFT (elevação da carga)
+        if (ratio < 0.25) {
+          state.forklift.visualState = 'ALIGN';
+          state.forklift.forkZ = 0.08;
+        } else if (ratio < 0.58) {
+          state.forklift.visualState = 'LOAD';
+          state.forklift.forkZ = 0.08 + ((ratio - 0.25) / 0.33) * 0.06;
+        } else {
+          state.forklift.visualState = 'LIFT';
+          state.forklift.forkZ = 0.14 + ((ratio - 0.58) / 0.42) * 0.24;
+        }
       }
       if (task.stageElapsedMin >= task.stageDurationMin) {
         const avail = getAvailableInZone(state.logisticsZones, task.origin, task.material);
@@ -940,49 +990,68 @@ export function stepPhysicalLogistics(
           state.forklift.carryingQuantity = take;
           state.forklift.carryingProductId = task.productId;
           state.forklift.phase = 'to_destination';
+          state.forklift.visualState = 'TRANSPORT';
           state.forklift.targetX = destCoords.x;
           state.forklift.targetY = destCoords.y;
-          state.forklift.forkZ = 0.26;
+          state.forklift.forkZ = 0.32;
         }
       }
     } else if (task.status === 'transporting') {
       if (task.mode === 'forklift') {
-        const moved = movePointToward(
-          state.forklift.x,
-          state.forklift.y,
-          destCoords.x,
-          destCoords.y,
-          profile.moveSpeed * dt
-        );
-        state.forklift.x = moved.x;
-        state.forklift.y = moved.y;
-        if (Math.abs(moved.dx) > 0.01) state.forklift.dirX = moved.dx >= 0 ? 1 : -1;
-        state.forklift.dirY = moved.dy;
-        state.forklift.forkZ = 0.24;
+        const steered = stepSteeredForklift({
+          x: state.forklift.x,
+          y: state.forklift.y,
+          targetX: destCoords.x,
+          targetY: destCoords.y,
+          headingAngle: state.forklift.headingAngle ?? 0,
+          speed: state.forklift.speed ?? 0,
+          wheelPhase: state.forklift.wheelPhase ?? 0,
+          maxSpeed: profile.moveSpeed,
+          dt,
+        });
+        state.forklift.x = steered.x;
+        state.forklift.y = steered.y;
+        state.forklift.headingAngle = steered.headingAngle;
+        state.forklift.speed = steered.speed;
+        state.forklift.wheelPhase = steered.wheelPhase;
+        state.forklift.dirX = Math.cos(steered.headingAngle) >= 0 ? 1 : -1;
+        state.forklift.dirY = Math.sin(steered.headingAngle);
+        state.forklift.forkZ = 0.28;
         state.forklift.phase = 'to_destination';
-        emp.worldX = moved.x;
-        emp.worldY = moved.y;
-        if (moved.arrived) {
+        state.forklift.visualState = 'TRANSPORT';
+        emp.worldX = steered.x;
+        emp.worldY = steered.y;
+        emp.facingAngle = steered.headingAngle;
+        if (steered.arrived) {
           task.status = 'unloading';
           task.stageElapsedMin = 0;
           task.stageDurationMin = profile.unloadDurationMin;
           state.forklift.phase = 'unloading';
+          state.forklift.visualState = 'LOWER';
+          state.forklift.speed = 0;
           emp.logisticsActionLabel = `Descarregando em ${getZoneLabel(task.destination)}`;
         }
       } else {
         const linked = emp.linkedWorkerId ? workerCoordsByLinkedId?.[emp.linkedWorkerId] : undefined;
         const curX = linked?.x ?? emp.worldX ?? destCoords.x;
         const curY = linked?.y ?? emp.worldY ?? destCoords.y;
-        const moved = movePointToward(curX, curY, destCoords.x, destCoords.y, profile.moveSpeed * dt);
-        emp.worldX = moved.x;
-        emp.worldY = moved.y;
-        if (Math.hypot(moved.dx, moved.dy) > 0.01) {
-          emp.facingAngle = Math.atan2(moved.dy, moved.dx);
-          emp.walkCycle = ((emp.walkCycle ?? 0) + profile.moveSpeed * dt * 3.8) % (Math.PI * 20);
-        }
+        const walked = stepCorridorWalker({
+          x: curX,
+          y: curY,
+          targetX: destCoords.x,
+          targetY: destCoords.y,
+          facingAngle: emp.facingAngle ?? 0,
+          walkCycle: emp.walkCycle ?? 0,
+          maxSpeed: profile.moveSpeed,
+          dt,
+        });
+        emp.worldX = walked.x;
+        emp.worldY = walked.y;
+        emp.facingAngle = walked.facingAngle;
+        emp.walkCycle = walked.walkCycle;
         emp.logisticsTargetX = destCoords.x;
         emp.logisticsTargetY = destCoords.y;
-        if (moved.arrived) {
+        if (walked.arrived) {
           task.status = 'unloading';
           task.stageElapsedMin = 0;
           task.stageDurationMin = profile.unloadDurationMin;
@@ -994,7 +1063,18 @@ export function stepPhysicalLogistics(
       const ratio = Math.min(1, task.stageElapsedMin / Math.max(0.2, task.stageDurationMin));
       if (task.mode === 'forklift') {
         state.forklift.phase = 'unloading';
-        state.forklift.forkZ = Math.max(0.08, 0.26 * (1 - ratio));
+        state.forklift.speed = 0;
+        // Sub-fases reais: LOWER (baixa o garfo) -> UNLOAD (libera palete) -> RETURN (recuo)
+        if (ratio < 0.45) {
+          state.forklift.visualState = 'LOWER';
+          state.forklift.forkZ = Math.max(0.08, 0.28 * (1 - ratio / 0.45));
+        } else if (ratio < 0.8) {
+          state.forklift.visualState = 'UNLOAD';
+          state.forklift.forkZ = 0.08;
+        } else {
+          state.forklift.visualState = 'RETURN';
+          state.forklift.forkZ = 0.08;
+        }
       }
       if (task.stageElapsedMin >= task.stageDurationMin) {
         // Entrega física real no destino
@@ -1072,10 +1152,13 @@ export function stepPhysicalLogistics(
     }
   } else if (state.forklift.phase !== 'idle') {
     state.forklift.phase = 'idle';
+    state.forklift.visualState = 'IDLE';
+    state.forklift.speed = 0;
     state.forklift.operatorEmployeeId = null;
     state.forklift.operatorName = null;
     state.forklift.carryingMaterial = null;
     state.forklift.carryingQuantity = 0;
   }
+  void shortestAngleDiff;
 }
 

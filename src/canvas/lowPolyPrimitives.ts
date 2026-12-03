@@ -158,3 +158,58 @@ export function drawIsoText(
   ctx.fillText(text, 0, 0);
   ctx.restore();
 }
+
+/**
+ * Desenha uma caixa isométrica rotacionada no plano XY ao redor do centro `(cx, cy)`
+ * com comprimento `len` ao longo de `angleRad`, largura `width` e altura `dz`.
+ */
+export function drawOrientedIsoBox(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  cx: number,
+  cy: number,
+  wz: number,
+  len: number,
+  width: number,
+  dz: number,
+  angleRad: number,
+  colors: BoxColors
+): void {
+  const cos = Math.cos(angleRad);
+  const sin = Math.sin(angleRad);
+  const hl = len * 0.5;
+  const hw = width * 0.5;
+
+  const corners: Array<[number, number]> = [
+    [cx - cos * hl + sin * hw, cy - sin * hl - cos * hw], // 0: back-left
+    [cx + cos * hl + sin * hw, cy + sin * hl - cos * hw], // 1: front-left
+    [cx + cos * hl - sin * hw, cy + sin * hl + cos * hw], // 2: front-right
+    [cx - cos * hl - sin * hw, cy - sin * hl + cos * hw], // 3: back-right
+  ];
+
+  const bot = corners.map(([x, y]) => worldToScreen(cam, x, y, wz));
+  const top = corners.map(([x, y]) => worldToScreen(cam, x, y, wz + dz));
+
+  // Ordena as 4 faces laterais pela profundidade média em tela (y crescente = mais próximo da câmera)
+  const sideFaces: Array<{ idxA: number; idxB: number; avgY: number; color: string }> = [
+    { idxA: 0, idxB: 1, avgY: (bot[0].y + bot[1].y) * 0.5, color: colors.left },
+    { idxA: 1, idxB: 2, avgY: (bot[1].y + bot[2].y) * 0.5, color: colors.right },
+    { idxA: 2, idxB: 3, avgY: (bot[2].y + bot[3].y) * 0.5, color: colors.left },
+    { idxA: 3, idxB: 0, avgY: (bot[3].y + bot[0].y) * 0.5, color: colors.right },
+  ].sort((a, b) => a.avgY - b.avgY);
+
+  const stroke = colors.stroke;
+  // Desenha apenas as 2 faces mais voltadas para a câmera
+  for (let i = 2; i < 4; i++) {
+    const f = sideFaces[i];
+    fillPolygon(
+      ctx,
+      [top[f.idxA], top[f.idxB], bot[f.idxB], bot[f.idxA]],
+      f.color,
+      stroke,
+      0.7
+    );
+  }
+  fillPolygon(ctx, [top[0], top[1], top[2], top[3]], colors.top, stroke, 0.7);
+}
+

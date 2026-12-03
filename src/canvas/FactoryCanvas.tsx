@@ -4,6 +4,7 @@ import { SimulationEngine } from '../engine/simulation';
 import { GamePhase, MachineId } from '../engine/types';
 import { createResponsiveCamera } from './isoMath';
 import { hitTestPickTargets } from './picking';
+import { ENVIRONMENT_META, FactoryEnvironmentId } from './environments';
 import {
   getEntityKey,
   PickTarget,
@@ -17,6 +18,7 @@ interface FactoryCanvasProps {
   selectedEntity: SelectedEntity | null;
   observingMachineId: MachineId | null;
   recenterNonce: number;
+  activeEnvironment?: FactoryEnvironmentId;
   onSelectEntity: (entity: SelectedEntity | null) => void;
   onCameraMoved?: (isOffset: boolean) => void;
 }
@@ -51,6 +53,10 @@ function targetToEntity(hit: PickTarget): SelectedEntity | null {
       return hit.auxMachineId
         ? { kind: 'aux_machine', auxMachineId: hit.auxMachineId }
         : null;
+    case 'portal':
+      return hit.portalId && hit.targetEnv
+        ? { kind: 'portal', portalId: hit.portalId, targetEnv: hit.targetEnv }
+        : null;
     case 'hall_slot':
       return hit.hallId !== undefined &&
         hit.wingIndex !== undefined &&
@@ -75,6 +81,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
   selectedEntity,
   observingMachineId,
   recenterNonce,
+  activeEnvironment = 'factory',
   onSelectEntity,
   onCameraMoved,
 }) => {
@@ -86,6 +93,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     phase,
     selectedEntity,
     observingMachineId,
+    activeEnvironment,
     onSelectEntity,
     onCameraMoved,
   });
@@ -93,6 +101,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     phase,
     selectedEntity,
     observingMachineId,
+    activeEnvironment,
     onSelectEntity,
     onCameraMoved,
   };
@@ -107,7 +116,20 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     pickTargets: [] as PickTarget[],
     sizeW: 1280,
     sizeH: 720,
+    transitionAlpha: 0,
   });
+
+  useEffect(() => {
+    const cam = cameraRef.current;
+    cam.panX = 0;
+    cam.panY = 0;
+    cam.zoom = 1;
+    const meta = ENVIRONMENT_META[activeEnvironment];
+    cam.focusWx = meta.focusWx - 0.85;
+    cam.focusWy = meta.focusWy + 0.55;
+    cam.transitionAlpha = 0.28;
+    propsRef.current.onCameraMoved?.(false);
+  }, [activeEnvironment]);
 
   useEffect(() => {
     if (recenterNonce === 0) return;
@@ -305,7 +327,10 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         phase: curPhase,
         selectedEntity: curSelected,
         observingMachineId: obsId,
+        activeEnvironment: rawEnv,
       } = propsRef.current;
+      const curEnv: FactoryEnvironmentId =
+        curPhase === 'title' ? 'factory' : rawEnv;
 
       if (curPhase === 'title') {
         engine.stepAmbientPreview(clampedDt);
@@ -334,6 +359,14 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         targetWx = 4.6 + Math.sin(realTimeSec * 0.25) * 0.32;
         targetWy = 5.4 + Math.cos(realTimeSec * 0.2) * 0.22;
         effectiveZoom = 1.08;
+      } else if (curEnv !== 'factory') {
+        const envMeta = ENVIRONMENT_META[curEnv];
+        targetWx = envMeta.focusWx;
+        targetWy = envMeta.focusWy;
+        if (camState.panX === 0 && camState.panY === 0 && camState.zoom === 1) {
+          const isNarrow = camState.sizeW < 540;
+          effectiveZoom = envMeta.defaultZoom * (isNarrow ? 0.78 : 1);
+        }
       } else if (obsId) {
         targetWx = MACHINE_FOCUS[obsId].wx;
         targetWy = MACHINE_FOCUS[obsId].wy;
@@ -384,8 +417,20 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           observingMachineId: obsId,
           isTitleScreen: curPhase === 'title',
           realTimeSec,
+          activeEnvironment: curEnv,
         }
       );
+
+      if (camState.transitionAlpha > 0.005) {
+        ctx.save();
+        ctx.fillStyle = `rgba(11, 16, 24, ${camState.transitionAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, camState.sizeW, camState.sizeH);
+        ctx.restore();
+        camState.transitionAlpha = Math.max(
+          0,
+          camState.transitionAlpha - clampedDt * 2.4
+        );
+      }
 
       scheduleNext();
     };
