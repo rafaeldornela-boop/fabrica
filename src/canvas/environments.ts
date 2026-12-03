@@ -1,6 +1,6 @@
 import { FacilityType } from '../engine/types';
 
-export type FactoryEnvironmentId = 'factory' | 'warehouse' | 'dispatch' | 'support';
+export type FactoryEnvironmentId = 'factory' | 'warehouse' | 'dispatch' | 'workshop' | 'support';
 
 export interface EnvironmentMeta {
   id: FactoryEnvironmentId;
@@ -16,6 +16,7 @@ export const ENVIRONMENT_ORDER: FactoryEnvironmentId[] = [
   'factory',
   'warehouse',
   'dispatch',
+  'workshop',
   'support',
 ];
 
@@ -46,6 +47,15 @@ export const ENVIRONMENT_META: Record<FactoryEnvironmentId, EnvironmentMeta> = {
     focusWx: 6.1,
     focusWy: 5.4,
     defaultZoom: 1.0,
+  },
+  workshop: {
+    id: 'workshop',
+    label: 'Oficina de Manutenção',
+    shortLabel: 'Oficina',
+    subtitle: 'Bancadas técnicas, ferramentas especiais, peças de reposição e mecânicos',
+    focusWx: 5.2,
+    focusWy: 4.6,
+    defaultZoom: 1.05,
   },
   support: {
     id: 'support',
@@ -91,6 +101,20 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     label: 'ALMOXARIFADO →',
     accent: '#d6b078',
   },
+  // Fábrica -> Oficina de Manutenção (porta técnica na parede norte junto à bancada)
+  {
+    id: 'portal-factory-workshop',
+    sourceEnv: 'factory',
+    targetEnv: 'workshop',
+    x: 9.65,
+    y: 0.04,
+    w: 1.65,
+    d: 0.38,
+    h: 1.82,
+    orientation: 'north_wall',
+    label: 'OFICINA →',
+    accent: '#4ab2d4',
+  },
   // Fábrica -> Expedição & Docas (portão seccional largo no corredor leste-sul)
   {
     id: 'portal-factory-dispatch',
@@ -117,6 +141,20 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.72,
     orientation: 'south_arch',
     label: 'ESCRITÓRIOS & APOIO →',
+    accent: '#60a5fa',
+  },
+  // Oficina -> Fábrica
+  {
+    id: 'portal-workshop-factory',
+    sourceEnv: 'workshop',
+    targetEnv: 'factory',
+    x: 4.1,
+    y: 8.65,
+    w: 2.1,
+    d: 0.45,
+    h: 1.75,
+    orientation: 'south_arch',
+    label: '← VOLTAR À FÁBRICA',
     accent: '#60a5fa',
   },
   // Almoxarifado -> Fábrica

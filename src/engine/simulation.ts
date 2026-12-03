@@ -1328,6 +1328,9 @@ export class SimulationEngine {
       case 'tech_research':
         executed = this.startEquipmentTechResearch(act.techId);
         break;
+      case 'special_tool':
+        executed = this.buySpecialTool(act.toolId);
+        break;
       case 'hire_key_role':
         executed = this.hireEmployee(act.role, act.shift);
         break;

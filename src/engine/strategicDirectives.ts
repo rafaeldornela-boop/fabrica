@@ -18,6 +18,7 @@ import {
   STAFF_ROLE_DEFINITIONS,
   TRAINING_COURSES,
 } from './factoryManagement';
+import { getSpecialToolDefinition } from './maintenanceSystem';
 import {
   CompanyDirectiveId,
   EmployeeRole,
@@ -460,6 +461,35 @@ export function evaluateManagerProposal(
         ifRefused: `${troubledLead.name} permanece no cargo e os desvios de gestão podem continuar gerando atrasos e atritos.`,
         action: { kind: 'replace_manager', employeeId: troubledLead.id, role: troubledLead.role },
         targetEntity: { kind: 'employee', employeeId: troubledLead.id },
+      });
+    }
+  }
+
+  // 1b. Ferramenta especial exigida por chamado técnico bloqueado
+  const blockedToolTicket = state.maintenanceTickets.find(
+    (t) =>
+      t.stage === 'awaiting_qualification' &&
+      t.requiredToolId &&
+      !state.ownedSpecialTools.includes(t.requiredToolId)
+  );
+  if (blockedToolTicket?.requiredToolId) {
+    const tool = getSpecialToolDefinition(blockedToolTicket.requiredToolId);
+    const key = `special_tool:${tool.id}`;
+    if (cash >= tool.cost + 600 && canOfferProposalKey(state, key, absNow)) {
+      const proposer = pickProposer(state, ['mechanic', 'supervisor', 'manager'], 'Manutenção');
+      return createProposalObject(state, absNow, {
+        key,
+        kind: 'special_tool',
+        title: `Adquirir ${tool.name}`,
+        proposer,
+        what: `Comprar ${tool.name} para a oficina de manutenção (${formatBRL(tool.cost)}).`,
+        why: `O chamado ${blockedToolTicket.id} (${blockedToolTicket.targetCode}) está parado aguardando essa ferramenta para diagnóstico e reparo interno.`,
+        cost: tool.cost,
+        financialImpact: `Investimento único de ${formatBRL(tool.cost)} (saldo previsto: ${formatBRL(cash - tool.cost)}).`,
+        benefits: `${tool.description} Evita depender de terceirização em falhas futuras do mesmo porte.`,
+        risks: 'Imobiliza parte do caixa imediato em equipamento da oficina.',
+        ifRefused: 'O chamado segue bloqueado para atendimento interno até acionar terceirizada ou comprar a ferramenta depois.',
+        action: { kind: 'special_tool', toolId: tool.id, ticketId: blockedToolTicket.id },
       });
     }
   }

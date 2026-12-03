@@ -48,6 +48,7 @@ import {
   renderDispatchEnvironment,
   renderSupportEnvironment,
   renderWarehouseEnvironment,
+  renderWorkshopEnvironment,
   SecondaryRenderHelpers,
 } from './secondaryEnvironments';
 
@@ -223,7 +224,12 @@ export function renderFactoryDiorama(
   ctx.fillRect(0, 0, width, height);
 
   const activeEnv = uiState.activeEnvironment ?? 'factory';
-  if (activeEnv === 'warehouse' || activeEnv === 'dispatch' || activeEnv === 'support') {
+  if (
+    activeEnv === 'warehouse' ||
+    activeEnv === 'dispatch' ||
+    activeEnv === 'workshop' ||
+    activeEnv === 'support'
+  ) {
     const absNow = engine.management.totalElapsedMin + engine.clock.elapsedMin;
     const secondaryHelpers: SecondaryRenderHelpers = {
       drawEmployee: (c, cm, emp, x, y, nowMin, eng) =>
@@ -236,45 +242,20 @@ export function renderFactoryDiorama(
         computeWorldBounds(cm, x0, y0, x1, y1, zMax),
       getProductPalette: (prodId, defective) => getProductPalette(prodId, defective),
     };
+    const secState = {
+      selectedEntityKey: getEntityKey(uiState.selectedEntity),
+      hoveredEntityKey: uiState.hoveredEntityKey,
+      realTimeSec: uiState.realTimeSec,
+      isTitleScreen: uiState.isTitleScreen,
+    };
     const secondaryTargets =
       activeEnv === 'warehouse'
-        ? renderWarehouseEnvironment(
-            ctx,
-            cam,
-            engine,
-            {
-              selectedEntityKey: getEntityKey(uiState.selectedEntity),
-              hoveredEntityKey: uiState.hoveredEntityKey,
-              realTimeSec: uiState.realTimeSec,
-              isTitleScreen: uiState.isTitleScreen,
-            },
-            secondaryHelpers
-          )
+        ? renderWarehouseEnvironment(ctx, cam, engine, secState, secondaryHelpers)
         : activeEnv === 'dispatch'
-          ? renderDispatchEnvironment(
-              ctx,
-              cam,
-              engine,
-              {
-                selectedEntityKey: getEntityKey(uiState.selectedEntity),
-                hoveredEntityKey: uiState.hoveredEntityKey,
-                realTimeSec: uiState.realTimeSec,
-                isTitleScreen: uiState.isTitleScreen,
-              },
-              secondaryHelpers
-            )
-          : renderSupportEnvironment(
-              ctx,
-              cam,
-              engine,
-              {
-                selectedEntityKey: getEntityKey(uiState.selectedEntity),
-                hoveredEntityKey: uiState.hoveredEntityKey,
-                realTimeSec: uiState.realTimeSec,
-                isTitleScreen: uiState.isTitleScreen,
-              },
-              secondaryHelpers
-            );
+          ? renderDispatchEnvironment(ctx, cam, engine, secState, secondaryHelpers)
+          : activeEnv === 'workshop'
+            ? renderWorkshopEnvironment(ctx, cam, engine, secState, secondaryHelpers)
+            : renderSupportEnvironment(ctx, cam, engine, secState, secondaryHelpers);
     void absNow;
     return secondaryTargets as PickTarget[];
   }

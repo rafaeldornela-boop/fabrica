@@ -1396,10 +1396,18 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
             const logTargets = Array.from(
               new Set(management.maintenanceLogs.map((l) => l.targetCode))
             );
+            const wearLabel = (wearPct: number) =>
+              wearPct >= 75
+                ? { text: 'Crítico', cls: 'bg-[#381d1d] text-[#fca5a5]' }
+                : wearPct >= 52
+                  ? { text: 'Desgaste elevado', cls: 'bg-[#332713] text-[#fde68a]' }
+                  : wearPct >= 28
+                    ? { text: 'Desgaste moderado', cls: 'bg-[#1c2a3a] text-[#93c5fd]' }
+                    : { text: 'Conservação boa', cls: 'bg-[#1a3a2f] text-[#70d4a6]' };
 
             return (
               <>
-                {/* 1. CENTRAL DE CHAMADOS E FILA DE PRIORIDADE */}
+                {/* 1. DECISÕES E BLOQUEIOS DE MANUTENÇÃO */}
                 <section
                   data-testid="maintenance-calls-queue"
                   className="rounded-lg border border-[#4ab2d4]/28 bg-[#16202f] p-3 space-y-2.5"
@@ -1407,86 +1415,20 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-semibold text-[#eef3f8]">
-                        Central de Chamados
+                        Ocorrências e Autorizações Técnicas
                       </h3>
                       <p className="text-[11px] text-[#94a6ba]">
-                        Emergências têm prioridade e interrompem preventivas em andamento.
+                        A equipe atende e prioriza a fila automaticamente; apenas bloqueios ou terceirizações pedem aval da diretoria.
                       </p>
                     </div>
                     <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0e1622] text-[#4ab2d4]">
-                      {openMaintenanceTickets.length} abertos
+                      {openMaintenanceTickets.length} em andamento
                     </span>
                   </div>
 
-                  {/* Abrir novo chamado manual */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <select
-                      aria-label="Equipamento do chamado"
-                      value={callTarget}
-                      onChange={(e) => setCallTarget(e.target.value)}
-                      className="min-h-[42px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-2.5 text-xs text-[#e6edf5]"
-                    >
-                      <option value="press">Prensa P-01</option>
-                      <option value="assembly">Montagem M-02</option>
-                      <option value="packaging">Embalagem E-03</option>
-                      {management.installedAuxMachines.map((aux) => (
-                        <option key={aux.id} value={aux.id}>
-                          {aux.code} · {getAuxMachineDefinition(aux.type).shortName}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label="Prioridade do chamado"
-                      value={callPriority}
-                      onChange={(e) =>
-                        setCallPriority(e.target.value as MaintenancePriority)
-                      }
-                      className="min-h-[42px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-2.5 text-xs text-[#e6edf5]"
-                    >
-                      <option value="emergency">Emergência (alta)</option>
-                      <option value="corrective">Corretiva (normal)</option>
-                      <option value="preventive">Preventiva (baixa)</option>
-                    </select>
-                    <button
-                      type="button"
-                      data-testid="create-maintenance-call-btn"
-                      onClick={() => {
-                        if (
-                          callTarget === 'press' ||
-                          callTarget === 'assembly' ||
-                          callTarget === 'packaging'
-                        ) {
-                          onCreateMaintenanceCall({
-                            machineId: callTarget,
-                            priority: callPriority,
-                            stopMachine: callPriority === 'emergency',
-                          });
-                        } else {
-                          onCreateMaintenanceCall({
-                            auxMachineId: callTarget,
-                            priority: callPriority,
-                            stopMachine: callPriority === 'emergency',
-                          });
-                        }
-                      }}
-                      className="min-h-[42px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer"
-                    >
-                      Abrir chamado
-                    </button>
-                  </div>
-
-                  {verifyFeedback && (
-                    <div
-                      data-testid="maintenance-verify-feedback"
-                      className="rounded-md border border-[#eba030]/45 bg-[#241c12] px-3 py-2 text-xs text-[#fde68a]"
-                    >
-                      {verifyFeedback}
-                    </div>
-                  )}
-
                   {openMaintenanceTickets.length === 0 ? (
                     <div className="rounded-md bg-[#101722] px-3 py-2.5 text-xs text-[#8fa1b5]">
-                      Nenhum chamado aberto na fila neste turno.
+                      Nenhum chamado pendente. A equipe técnica atua autonomamente no chão de fábrica.
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -1496,19 +1438,25 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               (e) => e.id === ticket.assignedMechanicId
                             )
                           : undefined;
-                        const cKey =
-                          ticket.callerEmployeeId ??
-                          `${ticket.source}:${ticket.callerName}`;
-                        const credRecord = management.callerCredibility[cKey];
-                        const credNote = credRecord
-                          ? formatCallerCredibilityNote(credRecord)
-                          : null;
+                        const outsourceCost =
+                          ticket.requiredToolId ||
+                          ticket.requiredCertification ||
+                          ticket.targetKind === 'aux'
+                            ? 1150
+                            : 650;
+                        const needsDirectorAction =
+                          ticket.stage === 'awaiting_parts' ||
+                          ticket.stage === 'awaiting_qualification';
 
                         return (
                           <article
                             key={ticket.id}
                             data-testid={`queue-ticket-${ticket.id}`}
-                            className="rounded-lg border border-[#94a3b8]/16 bg-[#101722] p-2.5 space-y-2"
+                            className={`rounded-lg border p-2.5 space-y-2 ${
+                              needsDirectorAction
+                                ? 'border-[#eba030]/45 bg-[#191612]'
+                                : 'border-[#94a3b8]/16 bg-[#101722]'
+                            }`}
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
@@ -1530,7 +1478,10 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                   <span>
                                     Origem: {getCallSourceLabel(ticket.source)} ({ticket.callerName})
                                   </span>
-                                  {credNote && <span>· {credNote}</span>}
+                                  <span>
+                                    · Responsável:{' '}
+                                    {assignedEmp ? assignedEmp.name : 'Fila automática'}
+                                  </span>
                                   {ticket.diagnosedFault && ticket.diagnosedFault !== 'false_alarm' && (
                                     <span className="text-[#e7b45e]">
                                       · Diagnóstico: {getFaultDisplayName(ticket.diagnosedFault)}
@@ -1538,21 +1489,21 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                   )}
                                 </div>
                               </div>
-                              <select
-                                aria-label={`Prioridade do chamado ${ticket.id}`}
-                                value={ticket.priority}
-                                onChange={(e) =>
-                                  onReprioritizeTicket(
-                                    ticket.id,
-                                    e.target.value as MaintenancePriority
-                                  )
-                                }
-                                className="shrink-0 min-h-[34px] rounded border border-[#94a3b8]/22 bg-[#16202f] px-2 text-[11px] font-semibold text-[#e6edf5]"
+                              <span
+                                className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  ticket.priority === 'emergency'
+                                    ? 'bg-[#ef4444]/20 text-[#fca5a5]'
+                                    : ticket.priority === 'corrective'
+                                      ? 'bg-[#eba030]/20 text-[#fde68a]'
+                                      : 'bg-[#4ab2d4]/20 text-[#bde8f5]'
+                                }`}
                               >
-                                <option value="emergency">Emergência</option>
-                                <option value="corrective">Corretiva</option>
-                                <option value="preventive">Preventiva</option>
-                              </select>
+                                {ticket.priority === 'emergency'
+                                  ? 'Emergência'
+                                  : ticket.priority === 'corrective'
+                                    ? 'Corretiva'
+                                    : 'Preventiva'}
+                              </span>
                             </div>
 
                             {ticket.requiredParts.length > 0 && (
@@ -1577,24 +1528,8 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               </div>
                             )}
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                              <select
-                                aria-label={`Atribuir mecânico ao chamado ${ticket.id}`}
-                                value={ticket.assignedMechanicId ?? ''}
-                                onChange={(e) =>
-                                  onAssignTicket(ticket.id, e.target.value || null)
-                                }
-                                className="min-h-[38px] rounded border border-[#94a3b8]/20 bg-[#16202f] px-2 text-[11px] text-[#e6edf5]"
-                              >
-                                <option value="">Fila automática</option>
-                                {activeShiftMechanics.map((m) => (
-                                  <option key={m.id} value={m.id}>
-                                    {m.name} ({m.mechanicActionLabel || 'Livre'})
-                                  </option>
-                                ))}
-                              </select>
-
-                              <div className="flex flex-wrap gap-1.5">
+                            {needsDirectorAction && (
+                              <div className="flex flex-wrap gap-1.5 pt-0.5">
                                 {ticket.stage === 'awaiting_parts' &&
                                   ticket.requiredParts
                                     .filter(
@@ -1603,15 +1538,16 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                     )
                                     .map((r) => {
                                       const def = getSparePartDefinition(r.partId);
+                                      const packCost = def.unitCost * def.packQty;
                                       return (
                                         <button
                                           key={r.partId}
                                           type="button"
-                                          disabled={management.cash < def.unitCost}
+                                          disabled={management.cash < packCost}
                                           onClick={() => onBuySparePart(r.partId)}
                                           className="min-h-[38px] px-2.5 rounded bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-[11px] font-bold cursor-pointer"
                                         >
-                                          +{def.shortName} ({money(def.unitCost)})
+                                          Comprar {def.shortName} ×{def.packQty} ({money(packCost)})
                                         </button>
                                       );
                                     })}
@@ -1650,68 +1586,41 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                                 {ticket.stage !== 'outsourced_pending' && (
                                   <button
                                     type="button"
-                                    disabled={management.cash < 560}
+                                    disabled={management.cash < outsourceCost}
                                     onClick={() => onOutsourceTicket(ticket.id)}
                                     className="min-h-[38px] px-2.5 rounded border border-[#94a3b8]/22 bg-[#1a2433] hover:bg-[#253349] disabled:opacity-35 text-[#cbd5e1] text-[11px] font-semibold cursor-pointer"
                                   >
-                                    Terceirizada
-                                  </button>
-                                )}
-
-                                {assignedEmp && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const res = onVerifyMechanicService(ticket.id);
-                                      setVerifyFeedback(res.message);
-                                    }}
-                                    className="min-h-[38px] px-2.5 rounded bg-[#253245] hover:bg-[#31425b] text-[#e6edf5] text-[11px] font-semibold cursor-pointer"
-                                  >
-                                    Conferir
+                                    Terceirizada ({money(outsourceCost)})
                                   </button>
                                 )}
                               </div>
-                            </div>
+                            )}
                           </article>
                         );
                       })}
                     </div>
                   )}
-
-                  {recentFakeCandidates.length > 0 && (
-                    <div className="rounded-md border border-[#eba030]/30 bg-[#1d1812] p-2.5 space-y-1.5">
-                      <div className="text-[11px] font-semibold text-[#fde68a]">
-                        Serviços encerrados recentes aguardando conferência
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {recentFakeCandidates.map((t) => (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => {
-                              const res = onVerifyMechanicService(t.id);
-                              setVerifyFeedback(res.message);
-                            }}
-                            className="min-h-[36px] px-2.5 rounded bg-[#3b3021] hover:bg-[#4e3f2b] text-[#fde68a] text-[11px] font-semibold cursor-pointer"
-                          >
-                            Conferir {t.id} ({t.targetCode})
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </section>
 
-                {/* 2. EQUIPE TÉCNICA & FERRAMENTAS ESPECIAIS */}
+                {/* 2. CAPACIDADE TÉCNICA & INVESTIMENTO EM FERRAMENTAS */}
                 <section className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-[#eef3f8]">
-                      Equipe Técnica e Ferramentas
+                      Capacidade Técnica e Ferramentas
                     </h3>
-                    <span className="font-mono text-[11px] text-[#70d4a6]">
-                      {activeShiftMechanics.length} no turno ·{' '}
-                      {activeSupervisor ? `Sup.: ${activeSupervisor.name}` : 'Sem supervisor'}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-[#70d4a6]">
+                        {activeShiftMechanics.length} mecânico(s) ·{' '}
+                        {activeSupervisor ? `Sup.: ${activeSupervisor.name}` : 'Sem supervisor'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onOpenWarehouse}
+                        className="min-h-[32px] px-2.5 rounded-lg bg-[#1d393d] hover:bg-[#274d52] border border-[#2dd4bf]/35 text-[11px] font-bold text-[#ccfbf1] cursor-pointer"
+                      >
+                        Almoxarifado de peças
+                      </button>
+                    </div>
                   </div>
 
                   {allMechanics.length === 0 ? (
@@ -1739,27 +1648,13 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                               {mech.certifications.length} cursos
                             </div>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {mech.shift === management.activeShift && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const res = onVerifyMechanicService(mech.id);
-                                  setVerifyFeedback(res.message);
-                                }}
-                                className="min-h-[36px] px-2.5 rounded bg-[#243244] hover:bg-[#31445d] text-[#fde68a] text-[11px] font-semibold cursor-pointer"
-                              >
-                                Auditar
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onInspectEmployee(mech.id)}
-                              className="min-h-[36px] px-2.5 rounded bg-[#1d2b3c] hover:bg-[#283b52] text-[#4ab2d4] text-[11px] font-semibold cursor-pointer"
-                            >
-                              Ficha
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onInspectEmployee(mech.id)}
+                            className="shrink-0 min-h-[34px] px-2.5 rounded bg-[#1d2b3c] hover:bg-[#283b52] text-[#4ab2d4] text-[11px] font-semibold cursor-pointer"
+                          >
+                            Ficha
+                          </button>
                         </div>
                       ))}
                     </div>
@@ -1767,7 +1662,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
 
                   <div className="pt-1 space-y-1.5">
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8d9cb0]">
-                      Ferramentas Especiais
+                      Ferramentas Especiais (Investimento)
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {SPECIAL_TOOLS_CATALOG.map((tool) => {
@@ -1787,7 +1682,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                             </div>
                             {owned ? (
                               <span className="shrink-0 px-2 py-1 rounded bg-[#1a3a2f] text-[#70d4a6] text-[11px] font-bold">
-                                Disponível
+                                Na oficina
                               </span>
                             ) : (
                               <button
@@ -1806,100 +1701,11 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   </div>
                 </section>
 
-                {/* 3. ALMOXARIFADO DE PEÇAS DE REPOSIÇÃO */}
-                <section
-                  data-testid="spare-parts-warehouse"
-                  className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-[#eef3f8]">
-                        Almoxarifado de Peças
-                      </h3>
-                      <span className="text-[11px] text-[#94a6ba]">
-                        Pedidos entram em trânsito e passam por recebimento e conferência
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={onRequestWarehouseInventoryAudit}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-[#1b2938] hover:bg-[#24364a] border border-[#94a3b8]/20 text-[11px] font-semibold text-[#cbd5e1] cursor-pointer"
-                      >
-                        Inventário físico
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onOpenWarehouse}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-[#1d393d] hover:bg-[#274d52] border border-[#2dd4bf]/35 text-[11px] font-bold text-[#ccfbf1] cursor-pointer"
-                      >
-                        Abrir Almoxarifado
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {SPARE_PARTS_CATALOG.map((part) => {
-                      const whItem = management.warehouse?.items[part.id];
-                      const stockQty = whItem?.available ?? (management.spareParts[part.id] ?? 0);
-                      const inTransit = whItem?.inTransit ?? 0;
-                      const inspecting = whItem?.inspecting ?? 0;
-                      const reserved = whItem?.reserved ?? 0;
-                      const lowStock = stockQty <= 1;
-                      return (
-                        <div
-                          key={part.id}
-                          data-testid={`spare-part-card-${part.id}`}
-                          className="rounded-md border border-[#94a3b8]/14 bg-[#101722] p-2.5 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs font-semibold text-[#e6edf5] truncate">
-                                {part.name}
-                              </span>
-                              <span
-                                className={`font-mono text-[11px] font-bold px-1.5 py-0.5 rounded ${
-                                  lowStock
-                                    ? 'bg-[#381d1d] text-[#fca5a5]'
-                                    : 'bg-[#1a2938] text-[#70d4a6]'
-                                }`}
-                              >
-                                {stockQty} disp.
-                              </span>
-                              {reserved > 0 && (
-                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#18293a] text-[#7dd3fc]">
-                                  {reserved} res.
-                                </span>
-                              )}
-                              {inTransit + inspecting > 0 && (
-                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#2d2415] text-[#fde68a]">
-                                  {inTransit + inspecting} chegando
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-[#8fa1b5] truncate">
-                              {part.description}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            data-testid={`buy-part-${part.id}`}
-                            disabled={management.cash < part.unitCost * part.packQty}
-                            onClick={() => onBuySparePart(part.id)}
-                            className="shrink-0 min-h-[40px] px-2.5 rounded-lg bg-[#29394d] hover:bg-[#364b65] disabled:opacity-35 text-[#f3f6fa] text-[11px] font-bold cursor-pointer"
-                          >
-                            +{part.packQty} · {money(part.unitCost * part.packQty)}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* 4. MANUTENÇÃO NOTURNA */}
+                {/* 3. MANUTENÇÃO NOTURNA & POLÍTICA DE PARADA */}
                 <section className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-[#eef3f8]">
-                      Manutenção noturna
+                      Planejamento de Manutenção Noturna
                     </h3>
                     <span className="font-mono tabular-nums text-xs text-[#eba030]">
                       Janela: {Math.floor(nightWindow / 60)}h
@@ -1923,7 +1729,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                       className="min-h-[44px] rounded-lg border border-[#94a3b8]/20 bg-[#101722] px-3 text-xs text-[#e6edf5]"
                     >
                       <option value="internal">Equipe interna</option>
-                      <option value="outsourced">Terceirizada</option>
+                      <option value="outsourced">Terceirizada (R$ 980)</option>
                     </select>
                     <select
                       value={maintenanceFallback}
@@ -1957,12 +1763,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                       management.cash <
                         (maintenanceProvider === 'outsourced'
                           ? 980
-                          : management.employees.some(
-                                (emp) =>
-                                  emp.active &&
-                                  emp.shift === management.activeShift &&
-                                  emp.role === 'mechanic'
-                              )
+                          : activeShiftMechanics.length > 0
                             ? 340
                             : 620)
                     }
@@ -1970,7 +1771,13 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   >
                     {nightWindow <= 0
                       ? 'Sem janela noturna (3 turnos)'
-                      : 'Agendar manutenção noturna'}
+                      : `Agendar manutenção noturna (${money(
+                          maintenanceProvider === 'outsourced'
+                            ? 980
+                            : activeShiftMechanics.length > 0
+                              ? 340
+                              : 620
+                        )})`}
                   </button>
                   {management.pendingNightMaintenance.length > 0 && (
                     <div className="space-y-1">
@@ -1992,31 +1799,24 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   )}
                 </section>
 
-                {/* 5. ESTADO DOS EQUIPAMENTOS */}
+                {/* 4. CONDIÇÃO GERAL DOS EQUIPAMENTOS (QUALITATIVA) */}
                 <section className="space-y-2">
                   {(['press', 'assembly', 'packaging'] as const).map((machineId) => {
                     const machine = machines[machineId];
                     const model = getMachineModel(machine.modelId);
+                    const badge = wearLabel(machine.wear);
                     return (
                       <div
                         key={machineId}
-                        className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3"
+                        className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] px-3 py-2.5 flex items-center justify-between gap-2"
                       >
-                        <div className="flex justify-between text-xs text-[#e6edf5]">
-                          <strong>
-                            {machine.name} ·{' '}
-                            <span className="text-[#9aa8bb] font-normal">{model.shortName}</span>
-                          </strong>
-                          <span className="font-mono tabular-nums text-[#e7b45e]">
-                            {Math.round(machine.wear)}% desgaste
-                          </span>
+                        <div className="text-xs text-[#e6edf5] truncate">
+                          <strong>{machine.name}</strong> ·{' '}
+                          <span className="text-[#9aa8bb]">{model.shortName}</span>
                         </div>
-                        <div className="mt-1.5 h-1.5 rounded bg-[#0c121b] overflow-hidden">
-                          <div
-                            className="h-full bg-[#e7b45e]"
-                            style={{ width: `${Math.max(0, Math.min(100, machine.wear))}%` }}
-                          />
-                        </div>
+                        <span className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-semibold ${badge.cls}`}>
+                          {badge.text}
+                        </span>
                       </div>
                     );
                   })}
@@ -2024,7 +1824,9 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   {management.installedAuxMachines.map((aux) => {
                     const def = getAuxMachineDefinition(aux.type);
                     const wear = Math.max(0, Math.min(100, 100 - aux.condition));
+                    const badge = wearLabel(wear);
                     const busy = aux.installRemainingMin > 0 || aux.downtimeRemainingMin > 0;
+                    const hasMech = activeShiftMechanics.length > 0;
                     return (
                       <div
                         key={aux.id}
@@ -2034,31 +1836,30 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                           <strong className="truncate">
                             {aux.code} · {def.shortName}
                           </strong>
-                          <span className="font-mono tabular-nums text-[#4ab2d4]">
+                          <span className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-semibold ${badge.cls}`}>
                             {aux.installRemainingMin > 0
                               ? `Inst. ${Math.ceil(aux.installRemainingMin)}m`
                               : aux.downtimeRemainingMin > 0
                                 ? `Manut. ${Math.ceil(aux.downtimeRemainingMin)}m`
-                                : `${Math.round(wear)}% desgaste`}
+                                : badge.text}
                           </span>
                         </div>
-                        <div className="h-1.5 rounded bg-[#0c121b] overflow-hidden">
-                          <div className="h-full bg-[#4ab2d4]" style={{ width: `${wear}%` }} />
-                        </div>
-                        <button
-                          type="button"
-                          disabled={busy || management.cash < def.maintenanceCost}
-                          onClick={() => onMaintainAuxMachine(aux.id)}
-                          className="w-full min-h-[42px] rounded-lg bg-[#26374a] hover:bg-[#344b64] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
-                        >
-                          Manutenção · {money(def.maintenanceCost)} · {def.maintenanceMinutes}m
-                        </button>
+                        {!hasMech && (
+                          <button
+                            type="button"
+                            disabled={busy || management.cash < def.maintenanceCost}
+                            onClick={() => onMaintainAuxMachine(aux.id)}
+                            className="w-full min-h-[40px] rounded-lg bg-[#26374a] hover:bg-[#344b64] disabled:opacity-30 text-xs font-bold text-white cursor-pointer"
+                          >
+                            Manutenção externa · {money(def.maintenanceCost)} · {def.maintenanceMinutes}m
+                          </button>
+                        )}
                       </div>
                     );
                   })}
                 </section>
 
-                {/* 6. HISTÓRICO GERAL DE MANUTENÇÃO */}
+                {/* 5. HISTÓRICO GERAL DE MANUTENÇÃO */}
                 <section
                   data-testid="maintenance-service-logs"
                   className="rounded-lg border border-[#94a3b8]/14 bg-[#182231] p-3 space-y-2.5"

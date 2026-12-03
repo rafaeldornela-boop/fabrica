@@ -1302,15 +1302,16 @@ const MachineSheetBody: React.FC<{
                       .filter((r) => (snapshot.management.spareParts[r.partId] ?? 0) < r.qty)
                       .map((r) => {
                         const def = getSparePartDefinition(r.partId);
+                        const packCost = def.unitCost * def.packQty;
                         return (
                           <button
                             key={r.partId}
                             type="button"
-                            disabled={snapshot.management.cash < def.unitCost}
+                            disabled={snapshot.management.cash < packCost}
                             onClick={() => onBuySparePart(r.partId)}
                             className="min-h-[40px] px-2.5 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer"
                           >
-                            Comprar {def.shortName} ({money(def.unitCost)})
+                            Comprar {def.shortName} ×{def.packQty} ({money(packCost)})
                           </button>
                         );
                       })}
@@ -1327,32 +1328,41 @@ const MachineSheetBody: React.FC<{
                   </div>
                 )}
 
-                {activeTicket.stage === 'awaiting_qualification' && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {activeTicket.requiredToolId &&
-                      !snapshot.management.ownedSpecialTools.includes(activeTicket.requiredToolId) && (() => {
-                        const tool = getSpecialToolDefinition(activeTicket.requiredToolId);
-                        return (
-                          <button
-                            type="button"
-                            disabled={snapshot.management.cash < tool.cost}
-                            onClick={() => onBuySpecialTool(tool.id)}
-                            className="min-h-[40px] px-2.5 rounded-lg bg-[#4ab2d4] hover:bg-[#66c2e0] disabled:opacity-35 text-[#0c151c] text-xs font-bold cursor-pointer"
-                          >
-                            Comprar {tool.name} ({money(tool.cost)})
-                          </button>
-                        );
-                      })()}
-                    <button
-                      type="button"
-                      data-testid="machine-outsource-btn"
-                      onClick={() => onOutsourceTicket(activeTicket.id)}
-                      className="min-h-[40px] px-2.5 rounded-lg bg-[#3b2f1d] hover:bg-[#4e3e26] border border-[#eba030]/40 text-[#fde68a] text-xs font-bold cursor-pointer"
-                    >
-                      Acionar terceirizada
-                    </button>
-                  </div>
-                )}
+                {activeTicket.stage === 'awaiting_qualification' && (() => {
+                  const outsourceCost =
+                    activeTicket.requiredToolId ||
+                    activeTicket.requiredCertification ||
+                    activeTicket.targetKind === 'aux'
+                      ? 1150
+                      : 650;
+                  return (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {activeTicket.requiredToolId &&
+                        !snapshot.management.ownedSpecialTools.includes(activeTicket.requiredToolId) && (() => {
+                          const tool = getSpecialToolDefinition(activeTicket.requiredToolId);
+                          return (
+                            <button
+                              type="button"
+                              disabled={snapshot.management.cash < tool.cost}
+                              onClick={() => onBuySpecialTool(tool.id)}
+                              className="min-h-[40px] px-2.5 rounded-lg bg-[#4ab2d4] hover:bg-[#66c2e0] disabled:opacity-35 text-[#0c151c] text-xs font-bold cursor-pointer"
+                            >
+                              Comprar {tool.name} ({money(tool.cost)})
+                            </button>
+                          );
+                        })()}
+                      <button
+                        type="button"
+                        data-testid="machine-outsource-btn"
+                        disabled={snapshot.management.cash < outsourceCost}
+                        onClick={() => onOutsourceTicket(activeTicket.id)}
+                        className="min-h-[40px] px-2.5 rounded-lg bg-[#3b2f1d] hover:bg-[#4e3e26] disabled:opacity-35 border border-[#eba030]/40 text-[#fde68a] text-xs font-bold cursor-pointer"
+                      >
+                        Terceirizada ({money(outsourceCost)})
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {activeMechanic && (
@@ -1773,11 +1783,12 @@ const AuxMachineSheetBody: React.FC<{
     : aux.status === 'RUNNING'
       ? 'text-[#42ba84]'
       : 'text-[#f87171]';
+  const hasMechanicOnDuty = snapshot.management.mechanicsOnDuty > 0;
   const canMaintain =
     !isInstalling &&
     !isMaintaining &&
     !activeTicket &&
-    snapshot.management.cash >= def.maintenanceCost;
+    (hasMechanicOnDuty || snapshot.management.cash >= def.maintenanceCost);
 
   const locationLabel = `Ala ${aux.wingIndex + 1} · ${formatGridCoord(aux.gridX, aux.gridY)} · ${aux.footprintW}×${aux.footprintH}`;
 
@@ -1823,14 +1834,16 @@ const AuxMachineSheetBody: React.FC<{
                   .filter((r) => (snapshot.management.spareParts[r.partId] ?? 0) < r.qty)
                   .map((r) => {
                     const p = getSparePartDefinition(r.partId);
+                    const packCost = p.unitCost * p.packQty;
                     return (
                       <button
                         key={r.partId}
                         type="button"
+                        disabled={snapshot.management.cash < packCost}
                         onClick={() => onBuySparePart(r.partId)}
-                        className="min-h-[40px] px-2.5 rounded-lg bg-[#eba030] text-[#111722] text-xs font-bold cursor-pointer"
+                        className="min-h-[40px] px-2.5 rounded-lg bg-[#eba030] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer"
                       >
-                        Comprar {p.shortName} ({money(p.unitCost)})
+                        Comprar {p.shortName} ×{p.packQty} ({money(packCost)})
                       </button>
                     );
                   })}
@@ -1853,8 +1866,9 @@ const AuxMachineSheetBody: React.FC<{
                     return (
                       <button
                         type="button"
+                        disabled={snapshot.management.cash < tool.cost}
                         onClick={() => onBuySpecialTool(tool.id)}
-                        className="min-h-[40px] px-2.5 rounded-lg bg-[#4ab2d4] text-[#0c151c] text-xs font-bold cursor-pointer"
+                        className="min-h-[40px] px-2.5 rounded-lg bg-[#4ab2d4] disabled:opacity-35 text-[#0c151c] text-xs font-bold cursor-pointer"
                       >
                         Comprar {tool.name} ({money(tool.cost)})
                       </button>
@@ -1862,10 +1876,11 @@ const AuxMachineSheetBody: React.FC<{
                   })()}
                 <button
                   type="button"
+                  disabled={snapshot.management.cash < 1150}
                   onClick={() => onOutsourceTicket(activeTicket.id)}
-                  className="min-h-[40px] px-2.5 rounded-lg bg-[#3b2f1d] text-[#fde68a] text-xs font-bold cursor-pointer"
+                  className="min-h-[40px] px-2.5 rounded-lg bg-[#3b2f1d] disabled:opacity-35 text-[#fde68a] text-xs font-bold cursor-pointer"
                 >
-                  Acionar terceirizada
+                  Terceirizada ({money(1150)})
                 </button>
               </div>
             )}
@@ -1881,7 +1896,9 @@ const AuxMachineSheetBody: React.FC<{
           >
             <WrenchIcon className="w-4 h-4" />
             <span>
-              Manutenção · {money(def.maintenanceCost)} · {def.maintenanceMinutes}m
+              {hasMechanicOnDuty
+                ? 'Chamar mecânico (interno)'
+                : `Manutenção externa · ${money(def.maintenanceCost)} · ${def.maintenanceMinutes}m`}
             </span>
           </button>
           <button

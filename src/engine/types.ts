@@ -1496,7 +1496,8 @@ export type ManagerProposalKind =
   | 'tech_research'
   | 'financing'
   | 'replace_manager'
-  | 'hire_key_role';
+  | 'hire_key_role'
+  | 'special_tool';
 
 export type ManagerProposalStatus = 'pending' | 'approved' | 'rejected' | 'postponed';
 
@@ -1516,7 +1517,8 @@ export type ManagerProposalAction =
       days: number;
     }
   | { kind: 'replace_manager'; employeeId: string; role: EmployeeRole }
-  | { kind: 'hire_key_role'; role: EmployeeRole; shift: 1 | 2 | 3 };
+  | { kind: 'hire_key_role'; role: EmployeeRole; shift: 1 | 2 | 3 }
+  | { kind: 'special_tool'; toolId: SpecialToolId; ticketId: string };
 
 export interface ManagerProposal {
   id: string;

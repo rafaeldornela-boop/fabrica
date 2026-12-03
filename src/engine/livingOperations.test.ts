@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ENVIRONMENT_ORDER, ENVIRONMENT_PORTALS } from '../canvas/environments';
 import { getPlayerAttentionItems } from './automationHierarchy';
 import { getShiftRoutinePhase } from './clock';
+import { getSparePartDefinition, getSpecialToolDefinition } from './maintenanceSystem';
 import { SimulationEngine } from './simulation';
+import { evaluateManagerProposal } from './strategicDirectives';
 import { evolveConditionStep, generateSpontaneousBubble } from './workers';
 
 test('1. getShiftRoutinePhase tracks start, production, staggered breaks, handover, and closing', () => {
@@ -213,3 +216,122 @@ test('4. Cost directive increases workload stress compared to balanced operation
   assert.ok(condB.stress > condA.stress, 'cost focus should raise worker stress over time');
   assert.ok(condB.discomfort > condA.discomfort, 'cost focus should raise worker discomfort over time');
 });
+
+test('5. Blocked awaiting_qualification ticket proposes special_tool purchase and approval resumes ticket', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 10000;
+  engine.hireEmployee('mechanic', 1);
+  const mech = engine.management.employees.find((e) => e.role === 'mechanic')!;
+  const toolDef = getSpecialToolDefinition('vibration_analyzer');
+
+  engine.management.maintenanceTickets.push({
+    id: 'tk-tool-prop',
+    targetKind: 'main',
+    machineId: 'packaging',
+    targetCode: 'E-03',
+    targetName: 'Empacotadora E-03',
+    source: 'operator',
+    callerName: 'Tiago',
+    priority: 'corrective',
+    isMachineStopped: true,
+    isFalseAlarm: false,
+    trueFault: 'packaging_bearing',
+    wrongDiagnosis: false,
+    isRework: false,
+    assignedMechanicId: mech.id,
+    stage: 'awaiting_qualification',
+    visibleAction: 'Requer Analisador de vibração portátil',
+    stageElapsedMin: 0,
+    stageDurationMin: 12,
+    repairSteps: ['Trocar rolamento'],
+    repairStepIndex: 0,
+    requiredParts: [{ partId: 'bearing', qty: 1 }],
+    partsConsumed: [],
+    requiredToolId: 'vibration_analyzer',
+    workaroundAvailable: false,
+    workaroundApproved: false,
+    isFakingWork: false,
+    fakingMinutesAccum: 0,
+    fakeCompleted: false,
+    supervisorChecked: false,
+    supervisorFlagged: false,
+    createdAtMin: 10,
+    startedAtMin: 11,
+    completedAtMin: null,
+    outsourcedRemainingMin: 0,
+    notes: [],
+  });
+
+  const prop = evaluateManagerProposal(engine.management, engine.machines, 20, 20);
+  assert.ok(prop && prop.kind === 'special_tool', 'should propose special_tool when ticket awaits tool');
+  (engine.management.proposals ??= []).push(prop);
+  const cashBefore = engine.management.cash;
+  const res = engine.resolveProposal(prop.id, 'approve');
+  assert.equal(res.ok, true);
+  assert.equal(engine.management.ownedSpecialTools.includes('vibration_analyzer'), true);
+  assert.equal(engine.management.cash, cashBefore - toolDef.cost);
+  assert.equal(engine.management.maintenanceTickets[0].stage, 'fetching_parts');
+});
+
+test('6. Spare part purchase charges full pack cost and outsourcing reflects complexity cost', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 5000;
+  const belt = getSparePartDefinition('belt');
+  const cashBefore = engine.management.cash;
+  assert.equal(engine.buySparePart('belt'), true);
+  assert.equal(engine.management.cash, cashBefore - belt.unitCost * belt.packQty);
+
+  engine.management.maintenanceTickets.push({
+    id: 'tk-out-complex',
+    targetKind: 'main',
+    machineId: 'press',
+    targetCode: 'P-01',
+    targetName: 'Prensa P-01',
+    source: 'operator',
+    callerName: 'Marcos',
+    priority: 'emergency',
+    isMachineStopped: true,
+    isFalseAlarm: false,
+    trueFault: 'press_misalignment',
+    wrongDiagnosis: false,
+    isRework: false,
+    assignedMechanicId: null,
+    stage: 'awaiting_qualification',
+    visibleAction: 'Requer scanner',
+    stageElapsedMin: 0,
+    stageDurationMin: 15,
+    repairSteps: ['Alinhar'],
+    repairStepIndex: 0,
+    requiredParts: [],
+    partsConsumed: [],
+    requiredToolId: 'cnc_diagnostic_scanner',
+    workaroundAvailable: false,
+    workaroundApproved: false,
+    isFakingWork: false,
+    fakingMinutesAccum: 0,
+    fakeCompleted: false,
+    supervisorChecked: false,
+    supervisorFlagged: false,
+    createdAtMin: 5,
+    startedAtMin: null,
+    completedAtMin: null,
+    outsourcedRemainingMin: 0,
+    notes: [],
+  });
+  const beforeOut = engine.management.cash;
+  assert.equal(engine.dispatchOutsourcedMaintenance('tk-out-complex'), true);
+  assert.equal(engine.management.cash, beforeOut - 1150);
+});
+
+test('7. Physical workshop environment is registered with bidirectional portals', () => {
+  assert.equal(ENVIRONMENT_ORDER.includes('workshop'), true);
+  assert.equal(
+    ENVIRONMENT_PORTALS.some((p) => p.sourceEnv === 'factory' && p.targetEnv === 'workshop'),
+    true
+  );
+  assert.equal(
+    ENVIRONMENT_PORTALS.some((p) => p.sourceEnv === 'workshop' && p.targetEnv === 'factory'),
+    true
+  );
+});
+

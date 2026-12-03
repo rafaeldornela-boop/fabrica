@@ -1220,3 +1220,176 @@ export function renderSupportEnvironment(
 
   return pickTargets;
 }
+
+/**
+ * 4. OFICINA DE MANUTENÇÃO FÍSICA
+ * Bancada técnica, ferramentas especiais visíveis, estante de peças de reposição e mecânicos.
+ */
+export function renderWorkshopEnvironment(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  engine: SimulationEngine,
+  uiState: {
+    selectedEntityKey: string | null;
+    hoveredEntityKey: string | null;
+    realTimeSec: number;
+    isTitleScreen: boolean;
+  },
+  helpers: SecondaryRenderHelpers
+): SecondaryPickTarget[] {
+  const pickTargets: SecondaryPickTarget[] = [];
+  const w = 10.4;
+  const d = 9.2;
+
+  // Laje e paredes da oficina
+  const s0 = worldToScreen(cam, 0.2, 0.2, -0.58);
+  const s1 = worldToScreen(cam, w + 0.25, 0.2, -0.58);
+  const s2 = worldToScreen(cam, w + 0.25, d + 0.25, -0.58);
+  const s3 = worldToScreen(cam, 0.2, d + 0.25, -0.58);
+  fillPolygon(ctx, [s0, s1, s2, s3], 'rgba(3, 6, 12, 0.55)');
+
+  drawIsoBox(ctx, cam, 0, 0, -0.45, w, d, 0.45, {
+    top: '#2b3646',
+    right: '#1c2430',
+    left: '#141a24',
+    stroke: 'rgba(255,255,255,0.05)',
+  });
+
+  // Faixa de segurança da baia de reparo
+  drawIsoFloorRect(ctx, cam, 2.0, 2.2, 6.2, 4.6, 0.008, 'rgba(74, 178, 212, 0.08)', 'rgba(74, 178, 212, 0.35)');
+  drawIsoText(ctx, cam, 5.1, 4.5, 'OFICINA & BANCADA TÉCNICA', 'rgba(186, 230, 253, 0.65)', 10);
+
+  // Paredes norte e oeste
+  drawIsoBox(ctx, cam, 0, 0, 0, w, 0.22, 2.15, {
+    top: '#475970',
+    right: '#354559',
+    left: '#283647',
+  });
+  drawIsoBox(ctx, cam, 0, 0.22, 0, 0.22, d - 0.22, 2.15, {
+    top: '#425267',
+    right: '#304052',
+    left: '#232f3d',
+  });
+
+  const drawables: Array<{ depth: number; draw: () => void }> = [];
+
+  // Bancada principal de diagnóstico e painel de Ferramentas Especiais
+  drawables.push({
+    depth: 4.5,
+    draw: () => {
+      drawShadowEllipse(ctx, cam, 3.6, 1.4, 2.2, 0.9, 0.24);
+      drawIsoBox(ctx, cam, 1.8, 0.85, 0, 3.6, 1.05, 0.78, {
+        top: '#94a3b8',
+        right: '#64748b',
+        left: '#475569',
+      });
+      // Morsa azul e módulo de teste elétrico
+      drawIsoBox(ctx, cam, 2.1, 1.1, 0.78, 0.42, 0.32, 0.22, {
+        top: '#38bdf8',
+        right: '#0284c7',
+        left: '#0369a1',
+      });
+      // Ferramentas especiais adquiridas visíveis sobre o painel/bancada
+      const owned = engine.management.ownedSpecialTools;
+      const toolSlots: Array<{ id: string; x: number; color: string }> = [
+        { id: 'torque_wrench', x: 2.85, color: '#eba030' },
+        { id: 'vibration_analyzer', x: 3.45, color: '#4ab2d4' },
+        { id: 'cnc_diagnostic_scanner', x: 4.05, color: '#42ba84' },
+        { id: 'thermal_camera', x: 4.65, color: '#f87171' },
+      ];
+      for (const slot of toolSlots) {
+        const has = owned.includes(slot.id as never);
+        drawIsoBox(ctx, cam, slot.x, 1.12, 0.78, 0.36, 0.28, has ? 0.22 : 0.04, {
+          top: has ? slot.color : '#1e293b',
+          right: has ? slot.color : '#0f172a',
+          left: '#0f172a',
+        });
+      }
+      drawIsoText(
+        ctx,
+        cam,
+        3.6,
+        2.15,
+        `FERRAMENTAS (${owned.length}/4)`,
+        '#bae6fd',
+        9
+      );
+    },
+  });
+
+  // Estante física de peças de reposição (proporcional ao saldo real em spareParts)
+  drawables.push({
+    depth: 9.2,
+    draw: () => {
+      drawShadowEllipse(ctx, cam, 7.6, 1.6, 2.0, 1.0, 0.24);
+      drawIsoBox(ctx, cam, 6.4, 0.85, 0, 2.6, 0.95, 1.65, {
+        top: '#52657c',
+        right: '#38485c',
+        left: '#273445',
+      });
+      const totalParts = Object.values(engine.management.spareParts).reduce((s, q) => s + q, 0);
+      const boxes = Math.min(8, Math.max(1, Math.ceil(totalParts / 3)));
+      for (let i = 0; i < boxes; i++) {
+        const bx = 6.55 + (i % 4) * 0.56;
+        const bz = 0.28 + Math.floor(i / 4) * 0.62;
+        drawIsoBox(ctx, cam, bx, 1.02, bz, 0.44, 0.48, 0.36, {
+          top: '#eab347',
+          right: '#c08420',
+          left: '#8a5f17',
+        });
+      }
+      const box = helpers.computeBounds(cam, 6.2, 0.7, 9.2, 2.0, 1.7);
+      pickTargets.push({ kind: 'raw_stock', bounds: box });
+      drawIsoText(ctx, cam, 7.7, 2.15, `PEÇAS (${totalParts})`, '#fde68a', 9);
+    },
+  });
+
+  // Mecânicos fisicamente presentes na oficina (quando livres ou na bancada)
+  const absNow = engine.management.totalElapsedMin + engine.clock.elapsedMin;
+  const mechanics = engine.management.employees.filter(
+    (e) =>
+      e.active &&
+      !e.onDayOff &&
+      e.shift === engine.management.activeShift &&
+      e.role === 'mechanic'
+  );
+  mechanics.forEach((mech, idx) => {
+    const mx = 3.2 + idx * 1.45 + Math.sin(uiState.realTimeSec * 0.7 + idx) * 0.25;
+    const my = 3.65 + (idx % 2) * 0.55;
+    drawables.push({
+      depth: mx + my + 0.5,
+      draw: () => {
+        const bounds = helpers.drawEmployee(ctx, cam, mech, mx, my, absNow, engine);
+        pickTargets.push({ kind: 'employee', employeeId: mech.id, bounds });
+      },
+    });
+  });
+
+  // Portal de retorno à fábrica
+  ENVIRONMENT_PORTALS.filter((p) => p.sourceEnv === 'workshop').forEach((portal) => {
+    drawables.push({
+      depth: portal.x + portal.y + portal.d + 2,
+      draw: () => {
+        const bounds = helpers.drawPortal(
+          ctx,
+          cam,
+          portal,
+          uiState.hoveredEntityKey,
+          uiState.realTimeSec
+        );
+        pickTargets.push({
+          kind: 'portal',
+          portalId: portal.id,
+          targetEnv: portal.targetEnv,
+          bounds,
+        });
+      },
+    });
+  });
+
+  drawables.sort((a, b) => a.depth - b.depth);
+  drawables.forEach((d) => d.draw());
+
+  return pickTargets;
+}
+
