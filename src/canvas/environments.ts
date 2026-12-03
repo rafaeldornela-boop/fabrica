@@ -26,9 +26,9 @@ export const ENVIRONMENT_META: Record<FactoryEnvironmentId, EnvironmentMeta> = {
     label: 'Fábrica Principal',
     shortLabel: 'Fábrica',
     subtitle: 'Galpões produtivos, linha principal, manutenção e expansão',
-    focusWx: 6.2,
-    focusWy: 5.05,
-    defaultZoom: 0.98,
+    focusWx: 5.85,
+    focusWy: 5.15,
+    defaultZoom: 1.0,
   },
   warehouse: {
     id: 'warehouse',
@@ -37,7 +37,7 @@ export const ENVIRONMENT_META: Record<FactoryEnvironmentId, EnvironmentMeta> = {
     subtitle: 'Estantes de estoque, recebimento de insumos e separação física',
     focusWx: 5.6,
     focusWy: 4.9,
-    defaultZoom: 1.04,
+    defaultZoom: 0.88,
   },
   dispatch: {
     id: 'dispatch',
@@ -46,7 +46,7 @@ export const ENVIRONMENT_META: Record<FactoryEnvironmentId, EnvironmentMeta> = {
     subtitle: 'Armazenagem de acabados, paletização, doca e carregamento do caminhão',
     focusWx: 6.1,
     focusWy: 5.4,
-    defaultZoom: 1.0,
+    defaultZoom: 0.84,
   },
   workshop: {
     id: 'workshop',
@@ -55,7 +55,7 @@ export const ENVIRONMENT_META: Record<FactoryEnvironmentId, EnvironmentMeta> = {
     subtitle: 'Bancadas técnicas, ferramentas especiais, peças de reposição e mecânicos',
     focusWx: 5.2,
     focusWy: 4.6,
-    defaultZoom: 1.05,
+    defaultZoom: 0.9,
   },
   support: {
     id: 'support',
@@ -64,7 +64,7 @@ export const ENVIRONMENT_META: Record<FactoryEnvironmentId, EnvironmentMeta> = {
     subtitle: 'Escritórios, RH, Qualidade, P&D, Treinamento, Vestiário e Refeitório',
     focusWx: 6.2,
     focusWy: 5.1,
-    defaultZoom: 0.96,
+    defaultZoom: 0.82,
   },
 };
 
@@ -99,7 +99,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.85,
     orientation: 'west_wall',
     label: 'ALMOXARIFADO →',
-    accent: '#d6b078',
+    accent: '#d97706',
   },
   // Fábrica -> Oficina de Manutenção (porta técnica na parede norte junto à bancada)
   {
@@ -113,7 +113,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.82,
     orientation: 'north_wall',
     label: 'OFICINA →',
-    accent: '#4ab2d4',
+    accent: '#0284c7',
   },
   // Fábrica -> Expedição & Docas (portão seccional largo no corredor leste-sul)
   {
@@ -127,7 +127,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 2.05,
     orientation: 'east_wall',
     label: 'EXPEDIÇÃO & DOCAS →',
-    accent: '#eba030',
+    accent: '#d97706',
   },
   // Fábrica -> Setores Administrativos & Apoio (corredor envidraçado ao sul)
   {
@@ -141,7 +141,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.72,
     orientation: 'south_arch',
     label: 'ESCRITÓRIOS & APOIO →',
-    accent: '#60a5fa',
+    accent: '#2563eb',
   },
   // Oficina -> Fábrica
   {
@@ -155,7 +155,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.75,
     orientation: 'south_arch',
     label: '← VOLTAR À FÁBRICA',
-    accent: '#60a5fa',
+    accent: '#2563eb',
   },
   // Almoxarifado -> Fábrica
   {
@@ -169,7 +169,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.95,
     orientation: 'east_wall',
     label: '← VOLTAR À FÁBRICA',
-    accent: '#60a5fa',
+    accent: '#2563eb',
   },
   // Almoxarifado -> Expedição
   {
@@ -183,7 +183,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.75,
     orientation: 'south_arch',
     label: 'DOCA DE CARGA →',
-    accent: '#eba030',
+    accent: '#d97706',
   },
   // Expedição -> Fábrica
   {
@@ -197,7 +197,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 2.0,
     orientation: 'west_wall',
     label: '← LINHA DE PRODUÇÃO',
-    accent: '#42ba84',
+    accent: '#16a34a',
   },
   // Expedição -> Almoxarifado
   {
@@ -211,7 +211,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.85,
     orientation: 'west_wall',
     label: '← ALMOXARIFADO',
-    accent: '#d6b078',
+    accent: '#d97706',
   },
   // Setores -> Fábrica
   {
@@ -225,7 +225,7 @@ export const ENVIRONMENT_PORTALS: EnvironmentPortalSpec[] = [
     h: 1.95,
     orientation: 'north_wall',
     label: '← ACESSO AO CHÃO DE FÁBRICA',
-    accent: '#eba030',
+    accent: '#d97706',
   },
 ];
 
@@ -271,8 +271,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.55,
     d: 3.55,
     doorSide: 'south',
-    floorColor: '#29384d',
-    accent: '#8db9e6',
+    floorColor: '#dbe7f3',
+    accent: '#2563eb',
     title: 'ADMINISTRAÇÃO',
   },
   {
@@ -283,8 +283,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.35,
     d: 3.55,
     doorSide: 'south',
-    floorColor: '#2c394f',
-    accent: '#93c5fd',
+    floorColor: '#e2e8f5',
+    accent: '#3b82f6',
     title: 'RECURSOS HUMANOS',
   },
   {
@@ -295,8 +295,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.35,
     d: 3.55,
     doorSide: 'south',
-    floorColor: '#312f48',
-    accent: '#c4b5fd',
+    floorColor: '#ebe5f5',
+    accent: '#7c3aed',
     title: 'COMERCIAL / VENDAS',
   },
   {
@@ -307,8 +307,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.15,
     d: 3.55,
     doorSide: 'south',
-    floorColor: '#382c42',
-    accent: '#f0abfc',
+    floorColor: '#f3e5f0',
+    accent: '#c026d3',
     title: 'MARKETING',
   },
   {
@@ -319,8 +319,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.6,
     d: 3.55,
     doorSide: 'south',
-    floorColor: '#243c4a',
-    accent: '#67e8f9',
+    floorColor: '#daf0f4',
+    accent: '#0891b2',
     title: 'PESQUISAS',
   },
 
@@ -333,8 +333,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.3,
     d: 3.55,
     doorSide: 'north',
-    floorColor: '#273545',
-    accent: '#90c2db',
+    floorColor: '#dfe8ef',
+    accent: '#0284c7',
     title: 'VESTIÁRIO',
   },
   {
@@ -345,8 +345,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 3.1,
     d: 3.55,
     doorSide: 'north',
-    floorColor: '#3d3328',
-    accent: '#eab863',
+    floorColor: '#f5ead7',
+    accent: '#d97706',
     title: 'REFEITÓRIO',
   },
   {
@@ -357,8 +357,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.1,
     d: 1.72,
     doorSide: 'north',
-    floorColor: '#253d37',
-    accent: '#82cba7',
+    floorColor: '#dff1ea',
+    accent: '#059669',
     title: 'DESCANSO',
   },
   {
@@ -369,8 +369,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.1,
     d: 1.68,
     doorSide: 'corridor',
-    floorColor: '#274736',
-    accent: '#86efac',
+    floorColor: '#ddf2e2',
+    accent: '#16a34a',
     title: 'LAZER',
   },
   {
@@ -381,8 +381,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.25,
     d: 3.55,
     doorSide: 'north',
-    floorColor: '#233f39',
-    accent: '#6ee7b7',
+    floorColor: '#dcf0ea',
+    accent: '#0d9488',
     title: 'QUALIDADE',
   },
   {
@@ -393,8 +393,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.25,
     d: 1.75,
     doorSide: 'north',
-    floorColor: '#29354a',
-    accent: '#a78bfa',
+    floorColor: '#e5e3f5',
+    accent: '#6d28d9',
     title: 'LAB P&D',
   },
   {
@@ -405,8 +405,8 @@ export const SUPPORT_ROOM_SPECS: SupportRoomSpec[] = [
     w: 2.25,
     d: 1.68,
     doorSide: 'corridor',
-    floorColor: '#3c3426',
-    accent: '#f2cb79',
+    floorColor: '#f5ecd8',
+    accent: '#ca8a04',
     title: 'TREINAMENTO',
   },
 ];

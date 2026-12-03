@@ -34,11 +34,13 @@ export interface SecondaryPickTarget {
     | 'raw_stock'
     | 'dispatch_stock'
     | 'vehicle'
-    | 'portal';
+    | 'portal'
+    | 'expansion_plot';
   employeeId?: string;
   facilityId?: string;
   targetEnv?: FactoryEnvironmentId;
   portalId?: string;
+  direction?: 'east' | 'north' | 'west';
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
@@ -95,18 +97,18 @@ function drawRoomShell(
   const s1 = worldToScreen(cam, w + 0.3, 0.2, -0.58);
   const s2 = worldToScreen(cam, w + 0.3, d + 0.3, -0.58);
   const s3 = worldToScreen(cam, 0.2, d + 0.3, -0.58);
-  fillPolygon(ctx, [s0, s1, s2, s3], 'rgba(3, 6, 12, 0.56)');
+  fillPolygon(ctx, [s0, s1, s2, s3], 'rgba(15, 23, 42, 0.16)');
 
-  // Laje e piso
+  // Laje e piso claro iluminado
   drawIsoBox(ctx, cam, 0, 0, -0.45, w, d, 0.45, {
     top: floorTop,
-    right: '#1e2633',
-    left: '#151c26',
-    stroke: 'rgba(255,255,255,0.05)',
+    right: '#9aa8b8',
+    left: '#7d8c9e',
+    stroke: 'rgba(15,23,42,0.07)',
   });
 
   // Juntas de piso
-  ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+  ctx.strokeStyle = 'rgba(30,41,59,0.08)';
   ctx.lineWidth = 1;
   for (let gx = 1.2; gx < w; gx += 1.4) {
     const a = worldToScreen(cam, gx, 0, 0.004);
@@ -125,23 +127,23 @@ function drawRoomShell(
     ctx.stroke();
   }
 
-  // Paredes traseiras cutaway (oeste + norte)
+  // Paredes traseiras cutaway (oeste + norte) claras e luminosas
   drawIsoBox(ctx, cam, -0.22, 0, 0, 0.22, d, wallHeight, {
-    top: '#47556b',
-    right: '#344053',
-    left: '#252e3c',
+    top: '#e5ebf2',
+    right: '#c6d1de',
+    left: '#a7b6c7',
   });
   drawIsoBox(ctx, cam, 0, -0.22, 0, w, 0.22, wallHeight, {
-    top: '#47556b',
-    right: '#2c3747',
-    left: '#273140',
+    top: '#e5ebf2',
+    right: '#b9c6d4',
+    left: '#ced8e4',
   });
   // Janelas clerestório no alto
   for (let wx = 1.4; wx < w - 2.2; wx += 3.2) {
     drawIsoBox(ctx, cam, wx, -0.04, wallHeight - 0.95, 2.2, 0.06, 0.56, {
-      top: '#9bcce8',
-      right: '#6ea4c4',
-      left: '#84bada',
+      top: '#bae6fd',
+      right: '#7dd3fc',
+      left: '#93c5fd',
     });
   }
 }
@@ -211,7 +213,7 @@ export function renderWarehouseEnvironment(
   const w = hasExpandedWh ? 12.2 : 11.1;
   const d = 9.7;
 
-  drawRoomShell(ctx, cam, w, d, '#2a3443', 2.55);
+  drawRoomShell(ctx, cam, w, d, '#d0d8e1', 2.55);
 
   // Corredores logísticos internos com faixas amarelas
   drawIsoFloorRect(
@@ -222,9 +224,9 @@ export function renderWarehouseEnvironment(
     w - 0.9,
     1.1,
     0.008,
-    'rgba(18, 25, 36, 0.45)',
-    'rgba(235, 160, 48, 0.4)',
-    1.2
+    'rgba(71, 85, 105, 0.14)',
+    'rgba(217, 119, 6, 0.6)',
+    1.3
   );
   drawIsoFloorRect(
     ctx,
@@ -234,20 +236,20 @@ export function renderWarehouseEnvironment(
     1.05,
     d - 1.1,
     0.008,
-    'rgba(18, 25, 36, 0.38)',
-    'rgba(235, 160, 48, 0.3)',
-    1.0
+    'rgba(71, 85, 105, 0.12)',
+    'rgba(217, 119, 6, 0.45)',
+    1.1
   );
 
   // Subzonas demarcadas no piso
-  drawIsoFloorRect(ctx, cam, 0.55, 6.1, 2.85, 2.95, 0.01, 'rgba(235, 160, 48, 0.08)', 'rgba(235, 160, 48, 0.48)', 1.2);
-  drawIsoText(ctx, cam, 1.98, 8.8, 'RECEBIMENTO', 'rgba(235, 160, 48, 0.85)', 8);
+  drawIsoFloorRect(ctx, cam, 0.55, 6.1, 2.85, 2.95, 0.01, 'rgba(245, 158, 11, 0.12)', 'rgba(217, 119, 6, 0.55)', 1.2);
+  drawIsoText(ctx, cam, 1.98, 8.8, 'RECEBIMENTO', 'rgba(180, 83, 9, 0.92)', 8);
 
-  drawIsoFloorRect(ctx, cam, 7.2, 6.1, 3.2, 2.95, 0.01, 'rgba(56, 189, 248, 0.08)', 'rgba(56, 189, 248, 0.48)', 1.2);
-  drawIsoText(ctx, cam, 8.8, 8.8, 'SEPARAÇÃO', 'rgba(125, 211, 252, 0.85)', 8);
+  drawIsoFloorRect(ctx, cam, 7.2, 6.1, 3.2, 2.95, 0.01, 'rgba(14, 165, 233, 0.1)', 'rgba(2, 132, 199, 0.5)', 1.2);
+  drawIsoText(ctx, cam, 8.8, 8.8, 'SEPARAÇÃO', 'rgba(3, 105, 161, 0.92)', 8);
 
-  drawIsoFloorRect(ctx, cam, 5.1, 0.6, 5.4, 3.35, 0.01, 'rgba(148, 163, 184, 0.06)', 'rgba(148, 163, 184, 0.32)', 1.1);
-  drawIsoText(ctx, cam, 7.8, 3.82, 'ESTOQUE EM ESTANTES', 'rgba(203, 213, 225, 0.72)', 7.6);
+  drawIsoFloorRect(ctx, cam, 5.1, 0.6, 5.4, 3.35, 0.01, 'rgba(100, 116, 139, 0.09)', 'rgba(100, 116, 139, 0.42)', 1.1);
+  drawIsoText(ctx, cam, 7.8, 3.82, 'ESTOQUE EM ESTANTES', 'rgba(51, 65, 85, 0.85)', 7.6);
 
   const drawables: Array<{ depth: number; draw: () => void }> = [];
 
@@ -650,32 +652,32 @@ export function renderDispatchEnvironment(
   const w = 13.4;
   const d = 10.2;
 
-  // Pátio externo asfaltado + galpão de expedição à esquerda (x: 0..7.5)
-  drawRoomShell(ctx, cam, 7.6, 9.4, '#2d3847', 2.55);
+  // Pátio externo asfaltado claro + galpão de expedição à esquerda (x: 0..7.5)
+  drawRoomShell(ctx, cam, 7.6, 9.4, '#d4dce4', 2.55);
 
   // Pátio de manobras e estrada de saída (x: 7.6..13.4)
   drawIsoBox(ctx, cam, 7.6, 0, -0.45, 5.8, d, 0.36, {
-    top: '#202630',
-    right: '#171c24',
-    left: '#10141b',
+    top: '#586475',
+    right: '#3f4959',
+    left: '#313a47',
   });
   // Faixas amarelas da baia da doca
-  drawIsoFloorRect(ctx, cam, 8.2, 3.6, 4.9, 2.2, -0.08, 'rgba(235, 160, 48, 0.07)', 'rgba(235, 160, 48, 0.55)', 1.5);
-  drawIsoText(ctx, cam, 10.65, 6.25, 'SAÍDA LOGÍSTICA →', 'rgba(235, 160, 48, 0.7)', 8.2);
+  drawIsoFloorRect(ctx, cam, 8.2, 3.6, 4.9, 2.2, -0.08, 'rgba(245, 158, 11, 0.14)', 'rgba(245, 158, 11, 0.72)', 1.6);
+  drawIsoText(ctx, cam, 10.65, 6.25, 'SAÍDA LOGÍSTICA →', 'rgba(253, 224, 71, 0.92)', 8.2);
 
   // Fluxo visual: Embalagem -> Armazenagem -> Separação -> Doca -> Caminhão
-  drawIsoFloorRect(ctx, cam, 0.7, 2.6, 1.9, 2.5, 0.01, 'rgba(66, 186, 132, 0.08)', 'rgba(66, 186, 132, 0.45)', 1.1);
-  drawIsoText(ctx, cam, 1.65, 4.92, 'SAÍDA LINHA', 'rgba(110, 231, 183, 0.85)', 7);
+  drawIsoFloorRect(ctx, cam, 0.7, 2.6, 1.9, 2.5, 0.01, 'rgba(16, 185, 129, 0.12)', 'rgba(5, 150, 105, 0.55)', 1.2);
+  drawIsoText(ctx, cam, 1.65, 4.92, 'SAÍDA LINHA', 'rgba(6, 95, 70, 0.9)', 7);
 
-  drawIsoFloorRect(ctx, cam, 2.9, 1.4, 2.4, 3.7, 0.01, 'rgba(148, 163, 184, 0.07)', 'rgba(148, 163, 184, 0.38)', 1.1);
-  drawIsoText(ctx, cam, 4.1, 4.92, 'ACABADOS', 'rgba(203, 213, 225, 0.78)', 7.2);
+  drawIsoFloorRect(ctx, cam, 2.9, 1.4, 2.4, 3.7, 0.01, 'rgba(100, 116, 139, 0.1)', 'rgba(100, 116, 139, 0.45)', 1.2);
+  drawIsoText(ctx, cam, 4.1, 4.92, 'ACABADOS', 'rgba(51, 65, 85, 0.88)', 7.2);
 
-  drawIsoFloorRect(ctx, cam, 5.5, 2.8, 1.9, 3.5, 0.01, 'rgba(235, 160, 48, 0.09)', 'rgba(235, 160, 48, 0.55)', 1.2);
-  drawIsoText(ctx, cam, 6.45, 6.1, 'CARREGAMENTO', 'rgba(235, 160, 48, 0.9)', 7.2);
+  drawIsoFloorRect(ctx, cam, 5.5, 2.8, 1.9, 3.5, 0.01, 'rgba(245, 158, 11, 0.14)', 'rgba(217, 119, 6, 0.65)', 1.2);
+  drawIsoText(ctx, cam, 6.45, 6.1, 'CARREGAMENTO', 'rgba(180, 83, 9, 0.95)', 7.2);
 
   // Setas pintadas no piso indicando o fluxo físico real
   [2.65, 5.25].forEach((ax) => {
-    drawIsoText(ctx, cam, ax, 3.9, '→', '#eba030', 11);
+    drawIsoText(ctx, cam, ax, 3.9, '→', '#d97706', 11);
   });
 
   const drawables: Array<{ depth: number; draw: () => void }> = [];
@@ -1045,11 +1047,11 @@ export function renderSupportEnvironment(
   const w = 13.8;
   const d = 9.9;
 
-  drawRoomShell(ctx, cam, w, d, '#252f3d', 2.25);
+  drawRoomShell(ctx, cam, w, d, '#cdd7e0', 2.25);
 
   // Corredor central envidraçado ligando todos os setores
-  drawIsoFloorRect(ctx, cam, 0.35, 4.35, w - 0.7, 1.22, 0.008, '#1b2432', 'rgba(148, 163, 184, 0.25)', 1.2);
-  drawIsoText(ctx, cam, w * 0.5, 4.96, 'CORREDOR CENTRAL DE SETORES', 'rgba(148, 163, 184, 0.52)', 7.4);
+  drawIsoFloorRect(ctx, cam, 0.35, 4.35, w - 0.7, 1.22, 0.008, '#bcc8d4', 'rgba(71, 85, 105, 0.35)', 1.2);
+  drawIsoText(ctx, cam, w * 0.5, 4.96, 'CORREDOR CENTRAL DE SETORES', 'rgba(30, 41, 59, 0.72)', 7.4);
 
   const facilities = engine.management.facilities;
   const byType = new Map<string, FacilityState>();
@@ -1076,20 +1078,20 @@ export function renderSupportEnvironment(
       0.012,
       operational
         ? isSelected
-          ? 'rgba(248,250,252,0.14)'
+          ? 'rgba(255, 255, 255, 0.92)'
           : room.floorColor
         : underConstruction
-          ? 'rgba(235, 160, 48, 0.08)'
-          : 'rgba(15, 23, 34, 0.28)',
+          ? 'rgba(245, 158, 11, 0.16)'
+          : 'rgba(148, 163, 184, 0.25)',
       isSelected
-        ? '#f8fafc'
+        ? '#0f172a'
         : isHovered
-          ? '#cbd5e1'
+          ? '#334155'
           : operational
             ? `${room.accent}99`
             : underConstruction
-              ? 'rgba(235, 160, 48, 0.65)'
-              : 'rgba(148, 163, 184, 0.2)',
+              ? 'rgba(217, 119, 6, 0.75)'
+              : 'rgba(100, 116, 139, 0.35)',
       isSelected ? 2.2 : 1.1
     );
 
@@ -1099,23 +1101,23 @@ export function renderSupportEnvironment(
         if (operational) {
           // Divisória traseira da sala com faixa de vidro
           drawIsoBox(ctx, cam, room.x, room.y, 0.01, room.w, 0.09, 1.35, {
-            top: '#475569',
-            right: '#334155',
-            left: '#1e293b',
+            top: '#e2e8f0',
+            right: '#cbd5e1',
+            left: '#94a3b8',
           });
           drawIsoBox(ctx, cam, room.x, room.y, 0.01, 0.09, room.d, 1.35, {
-            top: '#475569',
-            right: '#334155',
-            left: '#1e293b',
+            top: '#e2e8f0',
+            right: '#cbd5e1',
+            left: '#94a3b8',
           });
           drawRoomFurniture(ctx, cam, room);
           drawIsoText(ctx, cam, room.x + room.w * 0.5, room.y + room.d - 0.22, room.title, room.accent, 6.8);
         } else if (underConstruction && fac) {
           // Divisória sendo erguida em obra
           drawIsoBox(ctx, cam, room.x + 0.1, room.y + 0.1, 0.02, room.w - 0.2, 0.12, 0.85, {
-            top: '#788496',
-            right: '#596575',
-            left: '#414b59',
+            top: '#cbd5e1',
+            right: '#94a3b8',
+            left: '#64748b',
           });
           helpers.drawBadge(
             ctx,
@@ -1124,7 +1126,7 @@ export function renderSupportEnvironment(
             room.y + room.d * 0.5,
             0.9,
             `${room.title} · ${Math.ceil(fac.constructionRemainingMin)}m`,
-            '#eba030',
+            '#f59e0b',
             '#111722'
           );
         } else {
@@ -1134,7 +1136,7 @@ export function renderSupportEnvironment(
             room.x + room.w * 0.5,
             room.y + room.d * 0.5,
             `${room.title} (disponível)`,
-            'rgba(148, 163, 184, 0.4)',
+            'rgba(71, 85, 105, 0.7)',
             6.3
           );
         }
@@ -1241,35 +1243,12 @@ export function renderWorkshopEnvironment(
   const w = 10.4;
   const d = 9.2;
 
-  // Laje e paredes da oficina
-  const s0 = worldToScreen(cam, 0.2, 0.2, -0.58);
-  const s1 = worldToScreen(cam, w + 0.25, 0.2, -0.58);
-  const s2 = worldToScreen(cam, w + 0.25, d + 0.25, -0.58);
-  const s3 = worldToScreen(cam, 0.2, d + 0.25, -0.58);
-  fillPolygon(ctx, [s0, s1, s2, s3], 'rgba(3, 6, 12, 0.55)');
-
-  drawIsoBox(ctx, cam, 0, 0, -0.45, w, d, 0.45, {
-    top: '#2b3646',
-    right: '#1c2430',
-    left: '#141a24',
-    stroke: 'rgba(255,255,255,0.05)',
-  });
+  // Laje e paredes claras da oficina
+  drawRoomShell(ctx, cam, w, d, '#d6dde5', 2.2);
 
   // Faixa de segurança da baia de reparo
-  drawIsoFloorRect(ctx, cam, 2.0, 2.2, 6.2, 4.6, 0.008, 'rgba(74, 178, 212, 0.08)', 'rgba(74, 178, 212, 0.35)');
-  drawIsoText(ctx, cam, 5.1, 4.5, 'OFICINA & BANCADA TÉCNICA', 'rgba(186, 230, 253, 0.65)', 10);
-
-  // Paredes norte e oeste
-  drawIsoBox(ctx, cam, 0, 0, 0, w, 0.22, 2.15, {
-    top: '#475970',
-    right: '#354559',
-    left: '#283647',
-  });
-  drawIsoBox(ctx, cam, 0, 0.22, 0, 0.22, d - 0.22, 2.15, {
-    top: '#425267',
-    right: '#304052',
-    left: '#232f3d',
-  });
+  drawIsoFloorRect(ctx, cam, 2.0, 2.2, 6.2, 4.6, 0.008, 'rgba(14, 165, 233, 0.1)', 'rgba(2, 132, 199, 0.5)');
+  drawIsoText(ctx, cam, 5.1, 4.5, 'OFICINA & BANCADA TÉCNICA', 'rgba(3, 105, 161, 0.88)', 10);
 
   const drawables: Array<{ depth: number; draw: () => void }> = [];
 
@@ -1277,7 +1256,7 @@ export function renderWorkshopEnvironment(
   drawables.push({
     depth: 4.5,
     draw: () => {
-      drawShadowEllipse(ctx, cam, 3.6, 1.4, 2.2, 0.9, 0.24);
+      drawShadowEllipse(ctx, cam, 3.6, 1.4, 2.2, 0.9, 0.2);
       drawIsoBox(ctx, cam, 1.8, 0.85, 0, 3.6, 1.05, 0.78, {
         top: '#94a3b8',
         right: '#64748b',
@@ -1300,9 +1279,9 @@ export function renderWorkshopEnvironment(
       for (const slot of toolSlots) {
         const has = owned.includes(slot.id as never);
         drawIsoBox(ctx, cam, slot.x, 1.12, 0.78, 0.36, 0.28, has ? 0.22 : 0.04, {
-          top: has ? slot.color : '#1e293b',
-          right: has ? slot.color : '#0f172a',
-          left: '#0f172a',
+          top: has ? slot.color : '#cbd5e1',
+          right: has ? slot.color : '#94a3b8',
+          left: '#64748b',
         });
       }
       drawIsoText(
@@ -1311,7 +1290,7 @@ export function renderWorkshopEnvironment(
         3.6,
         2.15,
         `FERRAMENTAS (${owned.length}/4)`,
-        '#bae6fd',
+        '#0369a1',
         9
       );
     },
@@ -1321,11 +1300,11 @@ export function renderWorkshopEnvironment(
   drawables.push({
     depth: 9.2,
     draw: () => {
-      drawShadowEllipse(ctx, cam, 7.6, 1.6, 2.0, 1.0, 0.24);
+      drawShadowEllipse(ctx, cam, 7.6, 1.6, 2.0, 1.0, 0.2);
       drawIsoBox(ctx, cam, 6.4, 0.85, 0, 2.6, 0.95, 1.65, {
-        top: '#52657c',
-        right: '#38485c',
-        left: '#273445',
+        top: '#64748b',
+        right: '#475569',
+        left: '#334155',
       });
       const totalParts = Object.values(engine.management.spareParts).reduce((s, q) => s + q, 0);
       const boxes = Math.min(8, Math.max(1, Math.ceil(totalParts / 3)));
@@ -1340,7 +1319,7 @@ export function renderWorkshopEnvironment(
       }
       const box = helpers.computeBounds(cam, 6.2, 0.7, 9.2, 2.0, 1.7);
       pickTargets.push({ kind: 'raw_stock', bounds: box });
-      drawIsoText(ctx, cam, 7.7, 2.15, `PEÇAS (${totalParts})`, '#fde68a', 9);
+      drawIsoText(ctx, cam, 7.7, 2.15, `PEÇAS (${totalParts})`, '#b45309', 9);
     },
   });
 

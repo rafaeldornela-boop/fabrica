@@ -799,27 +799,46 @@ export function generateSpontaneousBubble(params: {
   }
 
   const randomEveryday = [
-    'Esqueci minha marmita aberta na bolsa...',
-    'Hoje o ônibus atrasou vinte minutos.',
-    'Será que ainda tem café coado?',
-    'Meu joelho sempre avisa quando chove.',
-    'Essa botina tá apertando o dedinho.',
-    'Ontem dormi vendo o jogo no sofá.',
-    'Perdi minha caneta azul de novo...',
-    'Quase tropecei no pallet entrando hoje.',
-    'Sexta tem pastel bom ali na esquina.',
-    'Tô com aquela música presa na cabeça.',
+    'Esqueci o feijão da marmita no ônibus...',
+    'Quem mexeu no meu café? Tava pelando!',
+    'O chefe tá olhando, finge que tá correndo!',
+    'Essa empilhadeira passou raspando meu tênis!',
+    'Se a P-01 espirrar eu corro direto pro pátio.',
+    'Sexta tem pastel bom na barraquinha da esquina!',
+    'Meu joelho esquerdo já previu chuva às 14h.',
+    'Acho que esse relógio tá andando pra trás.',
+    'Café da garrafa azul hoje tá parecendo diesel.',
+    'Botina nova apertando o dedinho desde cedo...',
+    'Sonhei que eu tava apertando parafuso de madrugada.',
+    'Boato que hoje tem bolo de cenoura no refeitório!',
+    'Cadê minha chave 13? Tava na mão agora há pouco!',
+    'Essa música do rádio grudou que não sai mais...',
+    'Se eu sumir, tô só conferindo o estoque ali atrás.',
+    'Alguém roubou o controle do ventilador de novo!',
+    'Perdi minha caneta azul pela terceira vez hoje.',
+    'Dormi vendo replay do jogo no sofá ontem.',
+    'Será que ainda sobrou café sem açúcar?',
+    'A fila do vestiário hoje parecia pedágio.',
+    'Quase abracei uma caixa achando que era colega.',
+    'Se cair um parafuso aqui vira peça de museu.',
+    'Minha coluna acabou de mandar um e-mail pro RH.',
+    'Pedi marmita média e veio tamanho empilhadeira.',
+    'Tô trabalhando no ritmo do pagode de sexta!',
+    'O ônibus veio tão devagar que deu pra ler um manual.',
+    'Juro que ouvi essa máquina suspirar agora.',
+    'Se der 16h e chover, eu viro gerente do guarda-chuva.',
   ];
 
-  // Assunto completamente aleatório aparece organicamente entre turnos de fala
-  if (seed % 5 === 0) {
-    return make(randomEveryday[seed % randomEveryday.length], 'chatter', false);
+  // Humor e vida cotidiana aparecem organicamente nos balões dos funcionários
+  const humorSlot = Math.floor(absNowMin * 1.7 + 0.01) + employee.id.charCodeAt(employee.id.length - 1) * 13 + employee.name.charCodeAt(0) * 7;
+  if (humorSlot % 4 === 0) {
+    return make(randomEveryday[humorSlot % randomEveryday.length], 'chatter', false);
   }
 
   // Exageros mesmo em condições leves
   if (
     (employee.personality === 'explosive' || employee.personality === 'grumpy' || employee.personality === 'talkative') &&
-    seed % 4 === 1
+    humorSlot % 3 === 1
   ) {
     const exaggerations = [
       'A fila da esteira já tá dando três voltas!',
@@ -827,7 +846,7 @@ export function generateSpontaneousBubble(params: {
       'Trabalhei por cinco pessoas hoje!',
       'Ficou uma eternidade esperando peça!',
     ];
-    return make(exaggerations[seed % exaggerations.length], 'complaint', true);
+    return make(exaggerations[humorSlot % exaggerations.length], 'complaint', true);
   }
 
   // Comportamento por todas as 16 personalidades
@@ -840,7 +859,7 @@ export function generateSpontaneousBubble(params: {
       `${peer.name} anda distraído hoje...`,
       `Falaram que ${peer.name} quase dormiu ali.`,
     ];
-    return make(gossips[seed % gossips.length], 'gossip', true, { aboutEmployeeId: peer.id });
+    return make(gossips[humorSlot % gossips.length], 'gossip', true, { aboutEmployeeId: peer.id });
   }
 
   if (employee.personality === 'liar') {
@@ -850,12 +869,12 @@ export function generateSpontaneousBubble(params: {
       'A máquina parada ali não é minha.',
       'Já conferi tudo faz meia hora.',
     ];
-    return make(lies[seed % lies.length], 'chatter', true);
+    return make(lies[humorSlot % lies.length], 'chatter', true);
   }
 
   if (employee.personality === 'sycophant') {
     return make(
-      seed % 2 === 0 ? 'Turno exemplar hoje, chefe!' : 'Sua gestão tá nota dez!',
+      humorSlot % 2 === 0 ? 'Turno exemplar hoje, chefe!' : 'Sua gestão tá nota dez!',
       'chatter',
       true
     );
@@ -863,7 +882,9 @@ export function generateSpontaneousBubble(params: {
 
   if (employee.personality === 'talkative' && peer) {
     return make(
-      seed % 2 === 0 ? `Ei ${peer.name}, viu o movimento?` : `Depois te conto aquela de ontem, ${peer.name}!`,
+      humorSlot % 2 === 0
+        ? `Ei ${peer.name}, viu o movimento?`
+        : `Depois te conto aquela de ontem, ${peer.name}!`,
       'chatter',
       false,
       { aboutEmployeeId: peer.id }
@@ -872,7 +893,7 @@ export function generateSpontaneousBubble(params: {
 
   if (employee.personality === 'competitive') {
     return make(
-      seed % 2 === 0 ? 'Quero liderar a produção hoje!' : 'Ninguém me passa nesse turno!',
+      humorSlot % 2 === 0 ? 'Quero liderar a produção hoje!' : 'Ninguém me passa nesse turno!',
       'chatter',
       false
     );
@@ -884,7 +905,7 @@ export function generateSpontaneousBubble(params: {
 
   if (employee.personality === 'distracted') {
     return make(
-      seed % 2 === 0 ? 'Opa... perdi a conta desse ciclo.' : 'Ué, onde eu deixei a chave?',
+      humorSlot % 2 === 0 ? 'Opa... perdi a conta desse ciclo.' : 'Ué, onde eu deixei a chave?',
       'chatter',
       false
     );
@@ -892,7 +913,7 @@ export function generateSpontaneousBubble(params: {
 
   if (employee.personality === 'slacker') {
     return make(
-      seed % 2 === 0 ? 'Dando aquela esticada básica...' : 'Já já o relógio anda mais rápido.',
+      humorSlot % 2 === 0 ? 'Dando aquela esticada básica...' : 'Já já o relógio anda mais rápido.',
       'chatter',
       false
     );
@@ -908,7 +929,7 @@ export function generateSpontaneousBubble(params: {
 
   if (employee.personality === 'insecure') {
     return make(
-      seed % 2 === 0 ? 'Será que essa peça tá boa?' : 'Acho que escutei um estalo...',
+      humorSlot % 2 === 0 ? 'Será que essa peça tá boa?' : 'Acho que escutei um estalo...',
       'chatter',
       false
     );
@@ -923,7 +944,13 @@ export function generateSpontaneousBubble(params: {
   }
 
   if (employee.personality === 'calm') {
-    return make('Cada coisa no seu tempo aqui.', 'chatter', false);
+    return make(
+      humorSlot % 2 === 0
+        ? randomEveryday[(humorSlot + 7) % randomEveryday.length]
+        : 'Cada coisa no seu tempo aqui.',
+      'chatter',
+      false
+    );
   }
 
   if (employee.personality === 'sincere' || employee.personality === 'responsible' || employee.personality === 'dedicated') {
@@ -940,10 +967,10 @@ export function generateSpontaneousBubble(params: {
         false
       );
     }
-    return make('Linha firme, sigo acompanhando.', 'chatter', false);
+    return make(randomEveryday[(humorSlot + 3) % randomEveryday.length], 'chatter', false);
   }
 
-  return make('Tudo certo por aqui.', 'chatter', false);
+  return make(randomEveryday[(humorSlot + 5) % randomEveryday.length], 'chatter', false);
 }
 
 export function createInitialWorkers(): Record<WorkerId, WorkerState> {
@@ -1408,14 +1435,14 @@ export function updateWorkers(
       } else {
         const roleSpot =
           emp.role === 'mechanic'
-            ? { x: 5.05, y: 3.1 }
+            ? { x: 9.45, y: 3.85 }
             : emp.role === 'supervisor'
-              ? { x: 5.2, y: 5.35 }
+              ? { x: 5.15, y: 5.46 }
               : emp.role === 'quality'
-                ? { x: 9.8, y: 7.6 }
+                ? { x: 9.45, y: 7.45 }
                 : emp.role === 'cleaner'
                   ? { x: 4.35, y: 6.45 }
-                  : { x: 5.3, y: 7.1 };
+                  : { x: 5.15, y: 7.1 };
         worker.behavior = (emp.breakBehavior as WorkerBehavior) ?? 'working';
         worker.targetX = roleSpot.x;
         worker.targetY = roleSpot.y;
@@ -1462,18 +1489,18 @@ export function updateWorkers(
           if (incident.misalignment < 12 && !fault) {
             worker.concernLevel = 0.05;
             return slot === 3
-              ? { behavior: 'checking_belt', x: 4.35, y: 3.85, duration: 3.2 }
+              ? { behavior: 'checking_belt', x: 4.35, y: 4.05, duration: 3.2 }
               : { behavior: 'working', x: station.x, y: station.y, duration: 5.5 };
           }
           if (incident.misalignment < 40 && !fault) {
             worker.concernLevel = 0.48;
             return slot !== 0
-              ? { behavior: 'checking_belt', x: 4.45, y: 3.8, duration: 4.8 }
+              ? { behavior: 'checking_belt', x: 4.45, y: 4.05, duration: 4.8 }
               : { behavior: 'working', x: station.x, y: station.y - 0.05, duration: 3.2 };
           }
           worker.concernLevel = fault ? 0.78 : 0.9;
           return slot !== 0
-            ? { behavior: 'checking_belt', x: 4.55, y: 3.78, duration: 5.2 }
+            ? { behavior: 'checking_belt', x: 4.55, y: 4.05, duration: 5.2 }
             : { behavior: 'working', x: station.x - 0.05, y: station.y - 0.12, duration: 2.4 };
         }
 
@@ -1491,7 +1518,7 @@ export function updateWorkers(
           if ((!hasDefectsArriving || incident.stage <= 1) && airLeak < 10 && !fault) {
             worker.concernLevel = 0.05;
             return slot === 3
-              ? { behavior: 'checking_belt', x: 6.45, y: 3.85, duration: 3.0 }
+              ? { behavior: 'checking_belt', x: 6.75, y: 4.35, duration: 3.0 }
               : { behavior: 'working', x: station.x, y: station.y, duration: 5.5 };
           }
           worker.concernLevel = Math.max(
@@ -1500,13 +1527,13 @@ export function updateWorkers(
             incident.stage >= 3 ? 0.85 : hasDefectsArriving ? 0.52 : 0
           );
           if ((airLeak >= 24 || fault) && slot === 1) {
-            return { behavior: 'looking_upstream', x: 7.85, y: 3.0, duration: 3.8 };
+            return { behavior: 'looking_upstream', x: 6.75, y: 4.35, duration: 3.8 };
           }
           if (slot === 0 || slot === 2) {
-            return { behavior: 'inspecting_scrap', x: 6.2, y: 4.95, duration: 4.4 };
+            return { behavior: 'inspecting_scrap', x: 6.65, y: 4.85, duration: 4.4 };
           }
           if (slot === 1) {
-            return { behavior: 'looking_upstream', x: 6.35, y: 3.9, duration: 3.5 };
+            return { behavior: 'looking_upstream', x: 6.75, y: 4.35, duration: 3.5 };
           }
           return { behavior: 'working', x: station.x + 0.05, y: station.y, duration: 3.8 };
         }
@@ -1528,7 +1555,7 @@ export function updateWorkers(
           worker.concernLevel = 0.68;
           return slot % 2 === 0
             ? { behavior: 'checking_clipboard', x: 10.0, y: 8.7, duration: 4.5 }
-            : { behavior: 'looking_upstream', x: 6.75, y: 6.0, duration: 4.0 };
+            : { behavior: 'looking_upstream', x: 6.75, y: 5.95, duration: 4.0 };
         }
         worker.concernLevel = Math.max(
           fault ? 0.72 : 0,
@@ -1537,7 +1564,7 @@ export function updateWorkers(
           tapeLow ? 0.58 : 0
         );
         if (tapeLow && slot === 1) return { behavior: 'checking_clipboard', x: 10.05, y: 8.7, duration: 4.0 };
-        if ((bearing >= 38 || fault) && slot === 2) return { behavior: 'checking_belt', x: 7.2, y: 7.0, duration: 3.5 };
+        if ((bearing >= 38 || fault) && slot === 2) return { behavior: 'checking_belt', x: 6.35, y: 6.95, duration: 3.5 };
         return slot === 3
           ? { behavior: 'checking_clipboard', x: 10.05, y: 8.7, duration: 4.0 }
           : { behavior: 'working', x: station.x, y: station.y, duration: 5.2 };
@@ -1611,13 +1638,13 @@ function updateSingleWorker(
       worker.behavior = 'repairing';
       if (machine.id === 'press') {
         worker.targetX = 2.95;
-        worker.targetY = 4.05;
+        worker.targetY = 4.18;
       } else if (machine.id === 'assembly') {
-        worker.targetX = 7.1;
-        worker.targetY = 4.05;
+        worker.targetX = 6.95;
+        worker.targetY = 4.28;
       } else {
         worker.targetX = 7.9;
-        worker.targetY = 8.4;
+        worker.targetY = 8.50;
       }
     } else {
       worker.behaviorTimerMin -= gameDt * (0.78 + worker.initiative * 0.42) * attentionFactor;

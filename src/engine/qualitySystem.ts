@@ -81,7 +81,7 @@ export interface QAWaypoint {
 }
 
 export const QA_PATROL_ROUTE: QAWaypoint[] = [
-  { area: 'packaging', label: 'Embalagem E-03', machineId: 'packaging', x: 7.75, y: 8.15 },
+  { area: 'packaging', label: 'Embalagem E-03', machineId: 'packaging', x: 7.75, y: 8.55 },
   { area: 'expedition', label: 'Expedição', x: LOGISTICS_ZONE_COORDS.expedition.x - 0.35, y: LOGISTICS_ZONE_COORDS.expedition.y + 0.15 },
   { area: 'assembly', label: 'Montagem M-02', machineId: 'assembly', x: 6.85, y: 4.55 },
   { area: 'press', label: 'Prensa P-01', machineId: 'press', x: 3.35, y: 4.42 },

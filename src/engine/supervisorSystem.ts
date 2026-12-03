@@ -93,7 +93,7 @@ interface PatrolWaypoint {
 const SUPERVISOR_PATROL_ROUTE: PatrolWaypoint[] = [
   { kind: 'machine', id: 'press', label: 'Prensa P-01', x: 3.15, y: 4.55 },
   { kind: 'machine', id: 'assembly', label: 'Montagem M-02', x: 6.65, y: 4.5 },
-  { kind: 'machine', id: 'packaging', label: 'Embalagem E-03', x: 7.55, y: 8.25 },
+  { kind: 'machine', id: 'packaging', label: 'Embalagem E-03', x: 7.55, y: 8.55 },
   { kind: 'expedition', id: 'expedition', label: 'Expedição', x: 9.75, y: 7.45 },
   { kind: 'dock', id: 'receiving_dock', label: 'Doca de carga', x: 9.15, y: 9.15 },
   { kind: 'warehouse', id: 'general_warehouse', label: 'Almoxarifado', x: 1.9, y: 3.45 },

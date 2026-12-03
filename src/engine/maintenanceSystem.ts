@@ -279,11 +279,11 @@ export function getMaintenanceTargetCoords(
     case 'press':
       return { x: 3.55, y: 4.35 };
     case 'assembly':
-      return { x: 8.05, y: 4.25 };
+      return { x: 8.62, y: 3.35 };
     case 'packaging':
-      return { x: 8.85, y: 8.35 };
+      return { x: 8.85, y: 8.45 };
     default:
-      return { x: 5.5, y: 4.5 };
+      return { x: 5.15, y: 5.46 };
   }
 }
 

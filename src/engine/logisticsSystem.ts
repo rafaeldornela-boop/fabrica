@@ -25,9 +25,9 @@ import {
 export const LOGISTICS_ZONE_COORDS: Record<LogisticsZoneId, { x: number; y: number }> = {
   receiving_dock: { x: 9.55, y: 9.35 },
   general_warehouse: { x: 1.48, y: 3.15 },
-  production_line: { x: 2.22, y: 3.75 },
+  production_line: { x: 1.65, y: 3.65 },
   intermediate_buffer: { x: 5.5, y: 5.15 },
-  production_output: { x: 8.85, y: 7.45 },
+  production_output: { x: 9.28, y: 7.45 },
   expedition: { x: 10.22, y: 7.45 },
   truck: { x: 9.95, y: 9.58 },
 };

@@ -30,13 +30,13 @@ export function createResponsiveCamera(
   const baseScale = isPortrait
     ? Math.min(usableW / 468, usableH / 555)
     : Math.min(usableW / 622, usableH / 445);
-  const minScale = isPortrait ? 0.77 : 0.68;
-  const maxScale = isPortrait ? 1.75 : 1.58;
+  const minScale = isPortrait ? 0.80 : 0.74;
+  const maxScale = isPortrait ? 1.85 : 1.75;
   const scale = Math.max(minScale, Math.min(maxScale, baseScale)) * zoomMultiplier;
 
-  const unitW = 66 * scale;
-  const unitH = 33 * scale;
-  const unitZ = 35 * scale;
+  const unitW = 96 * scale;
+  const unitH = 48 * scale;
+  const unitZ = 52 * scale;
 
   const centerOffsetIsoX = (focusWx - focusWy) * (unitW * 0.5);
   const centerOffsetIsoY = (focusWx + focusWy) * (unitH * 0.5);

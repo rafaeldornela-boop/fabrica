@@ -4506,14 +4506,14 @@ export class SimulationEngine {
     if (emp.breakBehavior === 'slacking' || emp.breakBehavior === 'loitering') return { x: 5.55, y: 7.35 };
     if (emp.breakBehavior === 'wandering') {
       const phase = (Math.floor(this.clock.elapsedMin / 3) + index) % 3;
-      return phase === 0 ? { x: 4.8, y: 5.5 } : phase === 1 ? { x: 7.8, y: 6.2 } : { x: 3.6, y: 6.5 };
+      return phase === 0 ? { x: 4.8, y: 5.5 } : phase === 1 ? { x: 6.65, y: 5.75 } : { x: 3.6, y: 6.5 };
     }
     if (emp.breakBehavior === 'seeking_colleague' || emp.breakBehavior === 'chatting') {
       const target = this.management.employees.find((p) => p.id === emp.colleagueTargetId && p.active);
       if (target) {
         const tx = target.linkedWorkerId ? this.workers[target.linkedWorkerId].x : (target.worldX ?? 5.4);
         const ty = target.linkedWorkerId ? this.workers[target.linkedWorkerId].y : (target.worldY ?? 7.1);
-        return { x: Math.max(1.2, tx - 0.5), y: ty + 0.12 };
+        return { x: Math.max(1.48, tx - 0.5), y: ty + 0.12 };
       }
       return { x: 5.4, y: 7.25 };
     }
@@ -4538,7 +4538,7 @@ export class SimulationEngine {
         if (emp.supervisorState) {
           return { x: emp.supervisorState.targetX, y: emp.supervisorState.targetY };
         }
-        return { x: 5.2 + (index % 2) * 0.4, y: 5.35 };
+        return { x: 5.15 + (index % 2) * 0.4, y: 5.46 };
       }
       case 'cleaner': return { x: 4.35 + (index % 2) * 0.5, y: 6.45 };
       case 'quality': {
@@ -4560,7 +4560,7 @@ export class SimulationEngine {
       case 'researcher':
       case 'engineer': return { x: 6.2 + (index % 2) * 0.35, y: 0.72 };
       case 'trainer': return { x: 1.85, y: 7.82 };
-      default: return { x: 5.6 + (index % 3) * 0.45, y: 5.6 };
+      default: return { x: 5.15 + (index % 3) * 0.45, y: 5.46 };
     }
   }
 
@@ -4596,14 +4596,14 @@ export class SimulationEngine {
       const dist = Math.hypot(dx, dy);
       const moveSpeed =
         emp.role === 'mechanic'
-          ? 1.95
+          ? 2.35
           : emp.role === 'supervisor'
-            ? 1.85
+            ? 1.95
             : emp.role === 'storekeeper'
-              ? 1.78
+              ? 1.85
               : emp.role === 'quality'
-                ? 1.75
-                : 1.55;
+                ? 1.8
+                : 1.58;
       if (dist > 0.04) {
         const walked = stepCorridorWalker({
           x: emp.worldX,
@@ -4663,38 +4663,48 @@ export class SimulationEngine {
   private updateEmployeeBubbles(absNow: number): void {
     const activeShift = this.management.activeShift;
     const shiftStaff = this.management.employees.filter((emp) => emp.active);
-    shiftStaff.forEach((emp, idx) => {
+    let visibleBubblesCount = 0;
+
+    shiftStaff.forEach((emp) => {
       if (emp.activeBubble && absNow >= emp.activeBubble.expiresAtMin) {
         emp.activeBubble = null;
         if (emp.linkedWorkerId && this.workers[emp.linkedWorkerId]) {
           this.workers[emp.linkedWorkerId].activeBubble = null;
         }
+      } else if (emp.activeBubble && emp.shift === activeShift && !emp.onDayOff) {
+        visibleBubblesCount += 1;
       }
+    });
+
+    shiftStaff.forEach((emp, idx) => {
       if (emp.shift !== activeShift || emp.onDayOff) return;
       if (emp.nextBubbleAtMin === undefined) {
-        emp.nextBubbleAtMin = absNow + 14 + ((idx * 11 + emp.name.charCodeAt(0) * 5) % 24);
+        emp.nextBubbleAtMin = absNow + 1.5 + ((idx * 3.5 + emp.name.charCodeAt(0) * 2) % 7);
       }
       if (!emp.activeBubble && absNow >= emp.nextBubbleAtMin) {
-        const bubble = generateSpontaneousBubble({
-          employee: emp,
-          allEmployees: this.management.employees,
-          machines: this.machines,
-          incident: this.incident,
-          issues: this.factoryIssues,
-          absNowMin: absNow,
-          management: this.management,
-          elapsedMin: this.clock.elapsedMin,
-        });
-        if (bubble) {
-          emp.activeBubble = bubble;
-          emp.lastDialogue = `"${bubble.text}"`;
-          if (emp.linkedWorkerId && this.workers[emp.linkedWorkerId]) {
-            this.workers[emp.linkedWorkerId].activeBubble = { ...bubble };
-            this.workers[emp.linkedWorkerId].lastDialogue = emp.lastDialogue;
+        if (visibleBubblesCount < 3) {
+          const bubble = generateSpontaneousBubble({
+            employee: emp,
+            allEmployees: this.management.employees,
+            machines: this.machines,
+            incident: this.incident,
+            issues: this.factoryIssues,
+            absNowMin: absNow,
+            management: this.management,
+            elapsedMin: this.clock.elapsedMin,
+          });
+          if (bubble) {
+            emp.activeBubble = bubble;
+            emp.lastDialogue = `"${bubble.text}"`;
+            visibleBubblesCount += 1;
+            if (emp.linkedWorkerId && this.workers[emp.linkedWorkerId]) {
+              this.workers[emp.linkedWorkerId].activeBubble = { ...bubble };
+              this.workers[emp.linkedWorkerId].lastDialogue = emp.lastDialogue;
+            }
           }
         }
-        const jitter = (emp.id.charCodeAt(emp.id.length - 1) * 13 + idx * 7 + Math.floor(absNow)) % 26;
-        emp.nextBubbleAtMin = absNow + 28 + jitter;
+        const jitter = (emp.id.charCodeAt(emp.id.length - 1) * 5 + idx * 3 + Math.floor(absNow)) % 10;
+        emp.nextBubbleAtMin = absNow + 9 + jitter;
       }
     });
   }

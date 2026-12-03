@@ -63,37 +63,37 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
     >
       <div className="flex items-center justify-between gap-2">
         {/* Esquerda: Relógio contínuo compacto + rotina do turno + 1x/3x */}
-        <div className="pointer-events-auto flex items-center gap-2 bg-[#111722]/94 border border-[#94a3b8]/18 rounded-lg px-2.5 py-1 shadow-[0_4px_16px_rgba(0,0,0,0.36)]">
+        <div className="pointer-events-auto flex items-center gap-2 bg-white/88 backdrop-blur-md border border-slate-900/12 rounded-xl px-2.5 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)]">
           <div className="flex flex-col min-w-[66px]">
             <div className="flex items-baseline gap-1.5">
               <span
                 data-testid="shift-clock"
-                className="font-mono tabular-nums text-[17px] sm:text-xl font-bold leading-none text-[#f3f6fa]"
+                className="font-mono tabular-nums text-[17px] sm:text-xl font-bold leading-none text-slate-900"
               >
                 {formatShiftTime(elapsedMin)}
               </span>
-              <span className="hidden sm:inline text-[10px] font-medium text-[#94a3b8] whitespace-nowrap">
+              <span className="hidden sm:inline text-[10px] font-semibold text-slate-500 whitespace-nowrap">
                 {shiftCount > 1 ? `T${currentShift} · ` : ''}
                 {routinePhase.label}
               </span>
               {shiftCount > 1 && (
-                <span className="sm:hidden font-mono tabular-nums text-[10px] text-[#8d9cb0]">
+                <span className="sm:hidden font-mono tabular-nums text-[10px] text-slate-500">
                   T{currentShift}
                 </span>
               )}
             </div>
-            <div className="mt-1 h-[3px] w-full bg-[#243042] rounded-xs overflow-hidden">
+            <div className="mt-1 h-[3px] w-full bg-slate-200 rounded-xs overflow-hidden">
               <div
-                className="h-full bg-[#eba030] origin-left"
+                className="h-full bg-amber-500 origin-left"
                 style={{ transform: `scaleX(${shiftPercent / 100})` }}
               />
             </div>
           </div>
 
-          <div className="h-6 w-px bg-[#94a3b8]/18" aria-hidden="true" />
+          <div className="h-6 w-px bg-slate-900/12" aria-hidden="true" />
 
           <div
-            className="flex items-center gap-0.5 bg-[#192230] p-0.5 rounded-md border border-[#94a3b8]/15"
+            className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg border border-slate-900/10"
             role="group"
             aria-label="Velocidade do relógio"
           >
@@ -104,10 +104,10 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
                 e.currentTarget.blur();
               }}
               aria-pressed={speed === 1}
-              className={`min-h-[38px] min-w-[38px] px-2 text-xs font-mono font-bold rounded-sm transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] min-w-[36px] px-2 text-xs font-mono font-bold rounded-md transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                 speed === 1
-                  ? 'bg-[#eba030] text-[#111722]'
-                  : 'text-[#a8b6c7] hover:text-[#f3f6fa]'
+                  ? 'bg-amber-500 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               1x
@@ -119,10 +119,10 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
                 e.currentTarget.blur();
               }}
               aria-pressed={speed === 3}
-              className={`min-h-[38px] min-w-[38px] px-2 text-xs font-mono font-bold rounded-sm transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] min-w-[36px] px-2 text-xs font-mono font-bold rounded-md transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                 speed === 3
-                  ? 'bg-[#eba030] text-[#111722]'
-                  : 'text-[#a8b6c7] hover:text-[#f3f6fa]'
+                  ? 'bg-amber-500 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               3x
@@ -131,33 +131,33 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
         </div>
 
         {/* Direita: Indicador numérico compacto de pedido + áudio */}
-        <div className="pointer-events-auto flex items-center gap-1.5 bg-[#111722]/94 border border-[#94a3b8]/18 rounded-lg px-2 py-1 shadow-[0_4px_16px_rgba(0,0,0,0.36)]">
+        <div className="pointer-events-auto flex items-center gap-1 bg-white/88 backdrop-blur-md border border-slate-900/12 rounded-xl px-2 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)]">
           {activeOrder && (
             <button
               type="button"
               onClick={onTapOrderSummary}
               aria-label={`Pedidos do turno: ${orderDelivered} de ${orderTarget}`}
-              className="min-h-[38px] px-2 flex items-center gap-1.5 rounded-md hover:bg-[#1c2636] transition-colors cursor-pointer"
+              className="min-h-[36px] px-2 flex items-center gap-1.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
             >
               <PackageIcon
                 className={`w-4 h-4 shrink-0 ${
                   orderLate
-                    ? 'text-[#f87171]'
+                    ? 'text-red-500'
                     : orderNear
-                      ? 'text-[#eba030]'
-                      : 'text-[#42ba84]'
+                      ? 'text-amber-600'
+                      : 'text-emerald-600'
                 }`}
               />
-              <span className="font-mono tabular-nums text-xs font-bold text-[#e6edf5] whitespace-nowrap">
+              <span className="font-mono tabular-nums text-xs font-bold text-slate-800 whitespace-nowrap">
                 {orderDelivered}/{orderTarget}
               </span>
               <span
-                className={`hidden sm:inline font-mono tabular-nums text-[11px] whitespace-nowrap ${
+                className={`hidden sm:inline font-mono tabular-nums text-[11px] font-medium whitespace-nowrap ${
                   orderLate
-                    ? 'text-[#f87171]'
+                    ? 'text-red-600'
                     : orderNear
-                      ? 'text-[#eba030]'
-                      : 'text-[#8d9cb0]'
+                      ? 'text-amber-600'
+                      : 'text-slate-500'
                 }`}
               >
                 · {formatShiftTime(activeOrder.deadlineMin)}
@@ -174,7 +174,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
             }}
             aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
             title={muted ? 'Ativar áudio (M)' : 'Silenciar áudio (M)'}
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-md text-[#a8b6c7] hover:text-[#f3f6fa] hover:bg-[#1c2636] transition-colors cursor-pointer shrink-0"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
           >
             {muted ? (
               <VolumeOffIcon className="w-4 h-4" />

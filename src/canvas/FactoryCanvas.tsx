@@ -57,6 +57,8 @@ function targetToEntity(hit: PickTarget): SelectedEntity | null {
       return hit.portalId && hit.targetEnv
         ? { kind: 'portal', portalId: hit.portalId, targetEnv: hit.targetEnv }
         : null;
+    case 'expansion_plot':
+      return { kind: 'expansion_plot', direction: hit.direction };
     case 'hall_slot':
       return hit.hallId !== undefined &&
         hit.wingIndex !== undefined &&
@@ -187,6 +189,15 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       return { x: clientX - rect.left, y: clientY - rect.top };
     };
 
+    const clampPan = (nx: number, ny: number) => {
+      const extraSpan = engine.management.expansionLevel * 760;
+      cameraRef.current.panX = Math.max(-2400 - extraSpan, Math.min(1900 + extraSpan * 0.65, nx));
+      cameraRef.current.panY = Math.max(
+        -1450 - extraSpan * 0.55,
+        Math.min(1350 + extraSpan * 0.55, ny)
+      );
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (propsRef.current.phase !== 'playing') return;
       canvas.setPointerCapture(e.pointerId);
@@ -218,14 +229,9 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
             isDragging = true;
           }
           if (isDragging) {
-            const extraSpan = engine.management.expansionLevel * 440;
-            cameraRef.current.panX = Math.max(
-              -1280 - extraSpan,
-              Math.min(920 + extraSpan * 0.45, cameraRef.current.panX + (pos.x - prev.x))
-            );
-            cameraRef.current.panY = Math.max(
-              -720 - extraSpan * 0.45,
-              Math.min(620 + extraSpan * 0.35, cameraRef.current.panY + (pos.y - prev.y))
+            clampPan(
+              cameraRef.current.panX + (pos.x - prev.x),
+              cameraRef.current.panY + (pos.y - prev.y)
             );
             propsRef.current.onCameraMoved?.(true);
           }
@@ -235,8 +241,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           if (lastPinchDist && dist > 10) {
             const factor = dist / lastPinchDist;
             cameraRef.current.zoom = Math.max(
-              0.5,
-              Math.min(2.5, cameraRef.current.zoom * factor)
+              0.45,
+              Math.min(2.35, cameraRef.current.zoom * factor)
             );
             propsRef.current.onCameraMoved?.(true);
           }
@@ -282,10 +288,29 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.09 : 0.92;
       cameraRef.current.zoom = Math.max(
-        0.5,
-        Math.min(2.5, cameraRef.current.zoom * factor)
+        0.45,
+        Math.min(2.35, cameraRef.current.zoom * factor)
       );
       propsRef.current.onCameraMoved?.(true);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (propsRef.current.phase !== 'playing') return;
+      const activeEl = document.activeElement;
+      if (activeEl && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)) {
+        return;
+      }
+      const step = 80;
+      let dx = 0;
+      let dy = 0;
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') dx = step;
+      else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') dx = -step;
+      else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') dy = step;
+      else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') dy = -step;
+      if (dx !== 0 || dy !== 0) {
+        clampPan(cameraRef.current.panX + dx, cameraRef.current.panY + dy);
+        propsRef.current.onCameraMoved?.(true);
+      }
     };
 
     const clearPointers = () => {
@@ -300,6 +325,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', onPointerUp);
     canvas.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('blur', clearPointers);
 
     // Loop de renderização desacoplado de React com cadência estável (~30fps)
@@ -351,42 +377,30 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
 
       const expLevel = engine.management.expansionLevel;
       const campusWidth = getCampusWidth(expLevel);
-      let targetWx = expLevel === 0 ? DEFAULT_FOCUS.wx : campusWidth * 0.44;
+      let targetWx = expLevel === 0 ? DEFAULT_FOCUS.wx : campusWidth * 0.36;
       let targetWy = expLevel === 0 ? DEFAULT_FOCUS.wy : 5.25;
       let effectiveZoom = camState.zoom;
 
       if (curPhase === 'title') {
         targetWx = 4.6 + Math.sin(realTimeSec * 0.25) * 0.32;
         targetWy = 5.4 + Math.cos(realTimeSec * 0.2) * 0.22;
-        effectiveZoom = 1.08;
+        effectiveZoom = 1.04;
       } else if (curEnv !== 'factory') {
         const envMeta = ENVIRONMENT_META[curEnv];
         targetWx = envMeta.focusWx;
         targetWy = envMeta.focusWy;
         if (camState.panX === 0 && camState.panY === 0 && camState.zoom === 1) {
           const isNarrow = camState.sizeW < 540;
-          effectiveZoom = envMeta.defaultZoom * (isNarrow ? 0.78 : 1);
+          effectiveZoom = envMeta.defaultZoom * (isNarrow ? 0.8 : 1);
         }
       } else if (obsId) {
         targetWx = MACHINE_FOCUS[obsId].wx;
         targetWy = MACHINE_FOCUS[obsId].wy;
-        effectiveZoom = Math.max(camState.zoom, 1.32);
+        effectiveZoom = Math.max(camState.zoom, 1.25);
       } else if (camState.panX === 0 && camState.panY === 0 && camState.zoom === 1) {
         const isNarrow = camState.sizeW < 540;
-        effectiveZoom =
-          expLevel === 0
-            ? 1
-            : expLevel === 1
-              ? isNarrow
-                ? 0.66
-                : 0.78
-              : expLevel === 2
-                ? isNarrow
-                  ? 0.5
-                  : 0.62
-                : isNarrow
-                  ? 0.42
-                  : 0.52;
+        // Mantém os componentes grandes e táteis em qualquer nível de expansão, convidando a arrastar a câmera
+        effectiveZoom = isNarrow ? 0.84 : 1.0;
       }
 
       const lerpAlpha = 1 - Math.exp(-clampedDt * 5.2);
@@ -423,7 +437,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
 
       if (camState.transitionAlpha > 0.005) {
         ctx.save();
-        ctx.fillStyle = `rgba(11, 16, 24, ${camState.transitionAlpha.toFixed(3)})`;
+        ctx.fillStyle = `rgba(232, 241, 244, ${camState.transitionAlpha.toFixed(3)})`;
         ctx.fillRect(0, 0, camState.sizeW, camState.sizeH);
         ctx.restore();
         camState.transitionAlpha = Math.max(
@@ -448,14 +462,15 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('blur', clearPointers);
     };
   }, [engine]);
 
   const adjustZoom = (factor: number) => {
     cameraRef.current.zoom = Math.max(
-      0.5,
-      Math.min(2.5, cameraRef.current.zoom * factor)
+      0.45,
+      Math.min(2.35, cameraRef.current.zoom * factor)
     );
     propsRef.current.onCameraMoved?.(
       cameraRef.current.panX !== 0 ||
@@ -478,7 +493,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       />
       {phase === 'playing' && (
         <div
-          className={`fixed left-2.5 sm:left-4 bottom-[68px] sm:bottom-[72px] z-20 flex flex-col gap-1.5 ${
+          className={`fixed left-2.5 sm:left-4 bottom-[72px] sm:bottom-[76px] z-20 flex flex-col gap-1.5 ${
             selectedEntity ? 'hidden md:flex' : 'flex'
           }`}
           aria-label="Controles de aproximação da câmera"
@@ -486,10 +501,10 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           <button
             type="button"
             data-testid="zoom-in-btn"
-            onClick={() => adjustZoom(1.22)}
+            onClick={() => adjustZoom(1.2)}
             aria-label="Aproximar câmera"
             title="Aproximar câmera"
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-[#111722]/92 border border-[#94a3b8]/22 text-[#dbe4ee] hover:text-white hover:bg-[#1d2738] flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(0,0,0,0.36)] cursor-pointer"
+            className="min-h-[42px] min-w-[42px] rounded-xl bg-white/90 backdrop-blur-md border border-slate-900/12 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
           >
             +
           </button>
@@ -499,7 +514,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
             onClick={() => adjustZoom(0.82)}
             aria-label="Afastar câmera"
             title="Afastar câmera"
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-[#111722]/92 border border-[#94a3b8]/22 text-[#dbe4ee] hover:text-white hover:bg-[#1d2738] flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(0,0,0,0.36)] cursor-pointer"
+            className="min-h-[42px] min-w-[42px] rounded-xl bg-white/90 backdrop-blur-md border border-slate-900/12 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
           >
             −
           </button>

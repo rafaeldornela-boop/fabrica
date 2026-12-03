@@ -8,7 +8,15 @@ import {
 import { SelectedEntity } from './canvas/factoryRenderer';
 import { ContextualSheet, ManagementTabId } from './components/ContextualSheet';
 import { DirectivesSheet } from './components/DirectivesSheet';
-import { AlertTriangleIcon, EyeIcon, RecenterIcon, SlidersIcon } from './components/Icons';
+import {
+  AlertTriangleIcon,
+  BuildingIcon,
+  EyeIcon,
+  FileTextIcon,
+  RecenterIcon,
+  SlidersIcon,
+  WalletIcon,
+} from './components/Icons';
 import { ManagementPanel } from './components/ManagementPanel';
 import { ProposalModal } from './components/ProposalModal';
 import { ShiftReportModal } from './components/ShiftReportModal';
@@ -76,6 +84,7 @@ export default function App() {
   const [managementOpen, setManagementOpen] = useState(false);
   const [managementTab, setManagementTab] = useState<ManagementTabId>('structure');
   const [directivesOpen, setDirectivesOpen] = useState(false);
+  const [areaMenuOpen, setAreaMenuOpen] = useState(false);
   const [forcedProposalId, setForcedProposalId] = useState<string | null>(null);
   const [cameraMoved, setCameraMoved] = useState(false);
   const [recenterNonce, setRecenterNonce] = useState(0);
@@ -177,6 +186,7 @@ export default function App() {
     setDrawerInitialTool(null);
     setCameraMoved(false);
     setManagementOpen(false);
+    setAreaMenuOpen(false);
     setRecenterNonce((n) => n + 1);
     setSnapshot(engine.getSnapshot());
     setPhase('playing');
@@ -193,6 +203,7 @@ export default function App() {
     setDrawerInitialTool(null);
     setCameraMoved(false);
     setManagementOpen(false);
+    setAreaMenuOpen(false);
     setActiveEnvironment('factory');
     setRecenterNonce((n) => n + 1);
     setSnapshot(engine.getSnapshot());
@@ -202,6 +213,7 @@ export default function App() {
 
   const handleSelectEntity = useCallback(
     (entity: SelectedEntity | null) => {
+      setAreaMenuOpen(false);
       if (entity) {
         industrialAudio.playSelect();
         setDirectivesOpen(false);
@@ -209,6 +221,13 @@ export default function App() {
           setActiveEnvironment(entity.targetEnv);
           setSelectedEntity(null);
           setDrawerInitialTool(null);
+          return;
+        }
+        if (entity.kind === 'expansion_plot') {
+          setSelectedEntity(null);
+          setDrawerInitialTool(null);
+          setManagementTab('structure');
+          setManagementOpen(true);
           return;
         }
         if (entity.kind === 'employee') {
@@ -231,6 +250,7 @@ export default function App() {
     industrialAudio.playSelect();
     setSelectedEntity(null);
     setDirectivesOpen(false);
+    setAreaMenuOpen(false);
     setManagementTab(tab);
     setManagementOpen(true);
   }, []);
@@ -239,6 +259,7 @@ export default function App() {
     industrialAudio.playSelect();
     setSelectedEntity(null);
     setManagementOpen(false);
+    setAreaMenuOpen(false);
     setDirectivesOpen((open) => !open);
   }, []);
 
@@ -768,8 +789,8 @@ export default function App() {
     );
 
   return (
-    <main className="relative w-full h-full overflow-hidden bg-[#0e131b]">
-      {/* Canvas isométrico 2.5D ocupando quase toda a tela */}
+    <main className="relative w-full h-full overflow-hidden bg-[#c9dec8]">
+      {/* Canvas isométrico 2.5D ocupando toda a tela */}
       <FactoryCanvas
         engine={engine}
         phase={phase}
@@ -804,44 +825,30 @@ export default function App() {
             onTapOrderSummary={() => handleSelectEntity({ kind: 'dispatch_stock' })}
           />
 
-          {/* Navegação espacial entre planta principal e setores físicos */}
-          {!managementOpen && (
-            <nav
-              data-testid="env-nav"
-              aria-label="Navegação entre ambientes da empresa"
-              className={`fixed top-[60px] sm:top-[64px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 bg-[#111722]/92 border border-[#94a3b8]/18 rounded-xl p-1 shadow-[0_4px_16px_rgba(0,0,0,0.36)] max-w-[calc(100vw-20px)] ${
+          {/* Dentro de uma sala secundária: apenas um retorno discreto ao chão de fábrica (sem barra de menu fixa) */}
+          {!managementOpen && activeEnvironment !== 'factory' && (
+            <div
+              className={`fixed top-[60px] sm:top-[64px] left-1/2 -translate-x-1/2 z-20 ${
                 selectedEntity || directivesOpen ? 'hidden md:flex' : 'flex'
               }`}
             >
-              {ENVIRONMENT_ORDER.map((envId) => {
-                const meta = ENVIRONMENT_META[envId];
-                const isActive = activeEnvironment === envId;
-                return (
-                  <button
-                    key={envId}
-                    type="button"
-                    data-testid={`env-btn-${envId}`}
-                    onClick={() => {
-                      if (activeEnvironment !== envId) {
-                        industrialAudio.playSelect();
-                        setSelectedEntity(null);
-                        setDirectivesOpen(false);
-                        setActiveEnvironment(envId);
-                      }
-                    }}
-                    title={meta.subtitle}
-                    className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                      isActive
-                        ? 'bg-[#eba030] text-[#111722] shadow-[0_1px_6px_rgba(235,160,48,0.4)]'
-                        : 'text-[#cbd5e1] hover:text-white hover:bg-[#1d2738]'
-                    }`}
-                  >
-                    <span className="sm:hidden">{meta.shortLabel}</span>
-                    <span className="hidden sm:inline">{meta.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+              <button
+                type="button"
+                data-testid="back-to-factory-btn"
+                onClick={() => {
+                  industrialAudio.playSelect();
+                  setSelectedEntity(null);
+                  setDirectivesOpen(false);
+                  setActiveEnvironment('factory');
+                }}
+                className="min-h-[38px] px-3.5 rounded-xl bg-white/92 backdrop-blur-md border border-slate-900/15 text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <span>← Voltar à Fábrica</span>
+                <span className="text-slate-500 font-medium">
+                  · {ENVIRONMENT_META[activeEnvironment].shortLabel}
+                </span>
+              </button>
+            </div>
           )}
 
           {/* Controles flutuantes mínimos nos cantos inferiores (ocultos sob o bottom sheet no celular) */}
@@ -852,6 +859,59 @@ export default function App() {
                   selectedEntity || directivesOpen ? 'hidden md:flex' : 'flex'
                 }`}
               >
+                <div className="relative">
+                  <button
+                    type="button"
+                    data-testid="quick-areas-toggle"
+                    onClick={() => {
+                      industrialAudio.playSelect();
+                      setAreaMenuOpen((v) => !v);
+                    }}
+                    aria-label="Mapa dos setores da empresa"
+                    title="Mapa dos setores (ou clique nas portas da fábrica)"
+                    className={`min-h-[44px] min-w-[44px] rounded-xl backdrop-blur-md border flex items-center justify-center shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer transition-colors ${
+                      areaMenuOpen
+                        ? 'bg-amber-500 border-amber-600 text-white'
+                        : 'bg-white/90 hover:bg-white border-slate-900/12 text-slate-700 hover:text-slate-950'
+                    }`}
+                  >
+                    <BuildingIcon className="w-5 h-5" />
+                  </button>
+
+                  {areaMenuOpen && (
+                    <div
+                      data-testid="quick-areas-popover"
+                      className="absolute left-0 bottom-[52px] w-48 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-[0_12px_30px_rgba(15,23,42,0.18)] p-1.5 flex flex-col gap-1"
+                    >
+                      {ENVIRONMENT_ORDER.map((envId) => {
+                        const meta = ENVIRONMENT_META[envId];
+                        const isActive = activeEnvironment === envId;
+                        return (
+                          <button
+                            key={envId}
+                            type="button"
+                            data-testid={`env-btn-${envId}`}
+                            onClick={() => {
+                              industrialAudio.playSelect();
+                              setSelectedEntity(null);
+                              setDirectivesOpen(false);
+                              setAreaMenuOpen(false);
+                              setActiveEnvironment(envId);
+                            }}
+                            className={`text-left min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-amber-500 text-white'
+                                : 'text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {meta.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 {cameraMoved && (
                   <button
                     type="button"
@@ -859,7 +919,7 @@ export default function App() {
                     onClick={() => setRecenterNonce((n) => n + 1)}
                     aria-label="Centralizar fábrica"
                     title="Centralizar fábrica"
-                    className="min-h-[48px] min-w-[48px] rounded-xl bg-[#111722]/94 border border-[#94a3b8]/22 text-[#dbe4ee] hover:text-white hover:bg-[#1d2738] flex items-center justify-center shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                    className="min-h-[44px] min-w-[44px] rounded-xl bg-white/90 backdrop-blur-md border border-slate-900/12 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
                   >
                     <RecenterIcon className="w-5 h-5" />
                   </button>
@@ -874,9 +934,9 @@ export default function App() {
                         machineId: snapshot.activeInvestigation!.machineId,
                       })
                     }
-                    className="min-h-[48px] px-3 rounded-xl bg-[#1f1b13]/95 border border-[#eba030]/60 text-[#fde68a] flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                    className="min-h-[44px] px-2.5 rounded-xl bg-amber-50/95 backdrop-blur-md border border-amber-400 text-amber-900 flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
                   >
-                    <EyeIcon className="w-4 h-4 text-[#eba030] shrink-0" />
+                    <EyeIcon className="w-4 h-4 text-amber-600 shrink-0" />
                     <span className="font-mono tabular-nums text-xs font-bold">
                       {snapshot.machines[snapshot.activeInvestigation.machineId].code} ·{' '}
                       {Math.max(
@@ -898,15 +958,16 @@ export default function App() {
                     onClick={() => {
                       setSelectedEntity(null);
                       setDirectivesOpen(false);
+                      setAreaMenuOpen(false);
                       setForcedProposalId(allOpenProposals[0].id);
                     }}
-                    className="min-h-[44px] max-w-[240px] px-3 rounded-xl bg-[#272013]/95 border border-[#eba030]/75 text-[#fef3c7] hover:bg-[#352b19] flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                    aria-label={`Proposta pendente: ${allOpenProposals[0].title}`}
+                    title={`Proposta: ${allOpenProposals[0].title}`}
+                    className="min-h-[44px] px-2.5 rounded-xl bg-amber-50/95 backdrop-blur-md border border-amber-500 text-amber-950 hover:bg-amber-100 flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
                   >
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#eba030] text-[#111722] font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                    <FileTextIcon className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-amber-500 text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
                       {allOpenProposals.length}
-                    </span>
-                    <span className="text-xs font-bold truncate whitespace-nowrap">
-                      Proposta: {allOpenProposals[0].title}
                     </span>
                   </button>
                 )}
@@ -921,22 +982,23 @@ export default function App() {
                       onClick={() => handleSelectEntity(topAlert.targetEntity)}
                       aria-label={`Decisão pendente: ${topAlert.title}`}
                       title={`${topAlert.title} — ${topAlert.recommendedAction}`}
-                      className={`min-h-[44px] max-w-[230px] px-3 rounded-xl border flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer ${
+                      className={`min-h-[44px] px-2.5 rounded-xl backdrop-blur-md border flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer ${
                         isUrgent
-                          ? 'bg-[#281316]/95 border-[#ef4444]/65 text-[#fee2e2] hover:bg-[#381a1e]'
-                          : 'bg-[#261d10]/95 border-[#eba030]/65 text-[#fef3c7] hover:bg-[#332716]'
+                          ? 'bg-red-50/95 border-red-400 text-red-900 hover:bg-red-100'
+                          : 'bg-amber-50/95 border-amber-400 text-amber-900 hover:bg-amber-100'
                       }`}
                     >
                       <AlertTriangleIcon
                         className={`w-4 h-4 shrink-0 ${
-                          isUrgent ? 'text-[#f87171]' : 'text-[#eba030]'
+                          isUrgent ? 'text-red-500' : 'text-amber-600'
                         }`}
                       />
-                      <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#ef4444] text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                      <span
+                        className={`min-w-[18px] h-[18px] px-1 rounded-sm text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                          isUrgent ? 'bg-red-500' : 'bg-amber-500'
+                        }`}
+                      >
                         {attentionItems.length}
-                      </span>
-                      <span className="text-xs font-semibold truncate whitespace-nowrap">
-                        {topAlert.title}
                       </span>
                     </button>
                   );
@@ -953,14 +1015,21 @@ export default function App() {
                   data-testid="open-directives"
                   onClick={handleToggleDirectivesSheet}
                   aria-label="Abrir diretrizes estratégicas"
-                  className={`min-h-[48px] px-3.5 rounded-xl border text-xs font-bold shadow-[0_6px_22px_rgba(0,0,0,0.42)] flex items-center gap-2 cursor-pointer ${
+                  title="Diretrizes da empresa"
+                  className={`min-h-[44px] px-3 rounded-xl backdrop-blur-md border text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] flex items-center gap-1.5 cursor-pointer transition-colors ${
                     directivesOpen
-                      ? 'border-[#eba030] bg-[#2a2113]/95 text-[#fde68a]'
-                      : 'border-[#4ab2d4]/45 bg-[#111722]/95 text-[#bae6fd] hover:bg-[#1a2636]'
+                      ? 'border-amber-500 bg-amber-500 text-white'
+                      : 'border-slate-900/12 bg-white/90 text-slate-700 hover:bg-white hover:text-slate-950'
                   }`}
                 >
-                  <span>Diretrizes</span>
-                  <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#1f3448] text-[#7dd3fc] font-mono text-[10px] font-bold flex items-center justify-center">
+                  <SlidersIcon className="w-4 h-4" />
+                  <span
+                    className={`min-w-[18px] h-[18px] px-1 rounded-sm font-mono text-[10px] font-bold flex items-center justify-center ${
+                      directivesOpen
+                        ? 'bg-white/25 text-white'
+                        : 'bg-sky-100 text-sky-800'
+                    }`}
+                  >
                     {activeDirectives.length}
                   </span>
                 </button>
@@ -969,15 +1038,16 @@ export default function App() {
                   type="button"
                   data-testid="open-management"
                   onClick={() => handleOpenManagement('structure')}
-                  aria-label="Abrir gestão da fábrica"
-                  className="min-h-[48px] px-3.5 rounded-xl border border-[#eba030]/50 bg-[#111722]/95 text-[#f0c77f] text-xs font-bold shadow-[0_6px_22px_rgba(0,0,0,0.42)] hover:bg-[#1e2938] flex items-center gap-2 cursor-pointer"
+                  aria-label="Abrir gestão e finanças da fábrica"
+                  title="Escritório & Caixa"
+                  className="min-h-[44px] px-3 rounded-xl border border-slate-900/12 bg-white/92 backdrop-blur-md text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
-                  <SlidersIcon className="w-4 h-4 text-[#eba030]" />
+                  <WalletIcon className="w-4 h-4 text-amber-600" />
                   <span className="font-mono tabular-nums">
                     R$ {Math.round(snapshot.management.cash / 1000)}k
                   </span>
                   {managementAttentionCount > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#ef4444] text-white font-mono text-[10px] font-bold flex items-center justify-center">
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-red-500 text-white font-mono text-[10px] font-bold flex items-center justify-center">
                       {managementAttentionCount}
                     </span>
                   )}

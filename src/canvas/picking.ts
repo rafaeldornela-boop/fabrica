@@ -16,7 +16,8 @@ export interface PickTargetLike {
     | 'raw_stock'
     | 'dispatch_stock'
     | 'vehicle'
-    | 'portal';
+    | 'portal'
+    | 'expansion_plot';
   bounds: PickBounds;
 }
 
@@ -33,6 +34,7 @@ const KIND_PRIORITY_PENALTY: Record<PickTargetLike['kind'], number> = {
   portal: 15,
   raw_stock: 16,
   dispatch_stock: 16,
+  expansion_plot: 22,
   facility: 24,
   hall_slot: 46,
 };
@@ -68,8 +70,8 @@ function getExpandedBounds(
     minW = isTouchViewport ? 76 : 60;
     minH = isTouchViewport ? 76 : 60;
     extraPad = isTouchViewport ? 8 : 4;
-  } else if (target.kind === 'facility') {
-    minW = isTouchViewport ? 60 : 48;
+  } else if (target.kind === 'facility' || target.kind === 'expansion_plot') {
+    minW = isTouchViewport ? 64 : 52;
     minH = isTouchViewport ? 60 : 48;
     extraPad = isTouchViewport ? 6 : 2;
   }
