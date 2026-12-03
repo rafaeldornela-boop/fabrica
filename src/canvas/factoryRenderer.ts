@@ -107,6 +107,55 @@ let cachedBgWidth = 0;
 let cachedBgHeight = 0;
 let cachedBgGradient: CanvasGradient | null = null;
 
+const smokeSprites: HTMLImageElement[] = [];
+let smokeSpritesRequested = false;
+
+function ensureSmokeSprites(): HTMLImageElement[] {
+  if (!smokeSpritesRequested && typeof Image !== 'undefined') {
+    smokeSpritesRequested = true;
+    ['/sprites/smoke_puff_0.png', '/sprites/smoke_puff_1.png'].forEach((src) => {
+      const img = new Image();
+      img.src = src;
+      smokeSprites.push(img);
+    });
+  }
+  return smokeSprites;
+}
+
+function drawSteamPuff(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  wz: number,
+  phase: number,
+  sizePx = 24,
+  alpha = 0.24,
+  tintDark = false
+): void {
+  const sprites = ensureSmokeSprites();
+  const img = sprites[Math.floor(phase * 2) % Math.max(1, sprites.length)];
+  const rise = (phase % 1) * 0.72;
+  const driftX = Math.sin(phase * Math.PI * 2) * 0.08;
+  const p = worldToScreen(cam, wx + driftX, wy, wz + rise);
+  const fade = Math.sin((phase % 1) * Math.PI) * alpha;
+  if (fade <= 0.01) return;
+
+  ctx.save();
+  ctx.globalAlpha = fade;
+  const scale = (0.65 + (phase % 1) * 0.65) * cam.zoom;
+  const drawSize = sizePx * scale;
+  if (img && img.complete && img.naturalWidth > 0 && !tintDark) {
+    ctx.drawImage(img, p.x - drawSize * 0.5, p.y - drawSize * 0.5, drawSize, drawSize);
+  } else {
+    ctx.fillStyle = tintDark ? 'rgba(71, 85, 105, 0.85)' : 'rgba(226, 232, 240, 0.85)';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, drawSize * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function getProductPalette(productId: ProductId, defective: boolean) {
   if (defective) {
     return { top: '#c4c7cd', right: '#a67f66', left: '#85624d', boxTop: '#c9a476' };
@@ -160,8 +209,9 @@ export function renderFactoryDiorama(
   // 1. Laje industrial escalável, terrenos de expansão e avenida frontal
   drawDioramaBaseSlab(ctx, cam, engine, allHalls, uiState.realTimeSec);
 
-  // 2. Paredes cutaway industriais extensíveis + iluminação natural
-  drawCutawayWallsAndSunbeams(ctx, cam, expansionLevel, totalWidth);
+  // 2. Paredes cutaway industriais extensíveis + iluminação natural + infra industrial
+  const runningCount = Object.values(engine.machines).filter((m) => m.status === 'RUNNING').length;
+  drawCutawayWallsAndSunbeams(ctx, cam, expansionLevel, totalWidth, uiState.realTimeSec, runningCount);
 
   // 3. Marcações de setores, corredores, estoque MP, oficina de manutenção e expedição
   drawSectorFloorMarkings(ctx, cam, engine, uiState, totalWidth);
@@ -695,7 +745,9 @@ function drawCutawayWallsAndSunbeams(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
   expansionLevel: number,
-  totalWidth: number
+  totalWidth: number,
+  realTimeSec: number,
+  runningCount: number
 ): void {
   // Parede noroeste (wx = 0, wy = 0..10)
   drawIsoBox(ctx, cam, -0.22, 0, 0, 0.22, 10, 2.35, {
@@ -717,6 +769,18 @@ function drawCutawayWallsAndSunbeams(
     });
   });
 
+  // Tubulação industrial de ar comprimido/vapor na parede noroeste
+  drawIsoBox(ctx, cam, -0.01, 0.25, 0.96, 0.07, 9.4, 0.08, {
+    top: '#94a3b8',
+    right: '#64748b',
+    left: '#475569',
+  });
+  drawIsoBox(ctx, cam, -0.01, 0.25, 0.82, 0.06, 9.4, 0.06, {
+    top: '#eab308',
+    right: '#ca8a04',
+    left: '#a16207',
+  });
+
   // Parede nordeste contínua ao longo de todo o complexo industrial
   drawIsoBox(ctx, cam, 0, -0.22, 0, totalWidth, 0.22, 2.35, {
     top: '#47556b',
@@ -727,6 +791,18 @@ function drawCutawayWallsAndSunbeams(
     top: '#2a3341',
     right: '#1e2530',
     left: '#1a212b',
+  });
+
+  // Tubulação aérea contínua e eletrocalha na parede nordeste
+  drawIsoBox(ctx, cam, 0.2, -0.01, 1.02, Math.max(4, totalWidth - 0.4), 0.07, 0.08, {
+    top: '#94a3b8',
+    right: '#64748b',
+    left: '#475569',
+  });
+  drawIsoBox(ctx, cam, 0.2, -0.01, 0.88, Math.max(4, totalWidth - 0.4), 0.06, 0.06, {
+    top: '#38bdf8',
+    right: '#0284c7',
+    left: '#0369a1',
   });
 
   // Janelas clerestório nordeste (escalam automaticamente com qualquer número de alas)
@@ -743,6 +819,30 @@ function drawCutawayWallsAndSunbeams(
     });
   }
 
+  // Exaustores industriais giratórios na parede nordeste
+  const fanSpeed = 2.4 + runningCount * 1.8;
+  [0.75, 4.95, 9.2].forEach((fx, idx) => {
+    drawIsoBox(ctx, cam, fx, -0.03, 1.44, 0.56, 0.08, 0.56, {
+      top: '#475569',
+      right: '#334155',
+      left: '#1e293b',
+    });
+    const center = worldToScreen(cam, fx + 0.28, 0.02, 1.72);
+    const angle = realTimeSec * fanSpeed + idx * 1.1;
+    const r = 7 * cam.zoom;
+    ctx.save();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = Math.max(1.2, 1.8 * cam.zoom);
+    for (let b = 0; b < 3; b++) {
+      const a = angle + (b * Math.PI * 2) / 3;
+      ctx.beginPath();
+      ctx.moveTo(center.x, center.y);
+      ctx.lineTo(center.x + Math.cos(a) * r, center.y + Math.sin(a) * r * 0.72);
+      ctx.stroke();
+    }
+    ctx.restore();
+  });
+
   // Pilares metálicos estruturais ao longo da parede traseira
   const pillars = [0, 5.1, 9.7, 11.78];
   for (let wing = 1; wing <= expansionLevel; wing++) {
@@ -756,6 +856,26 @@ function drawCutawayWallsAndSunbeams(
       left: '#2d3746',
     });
   }
+
+  // Extintores de incêndio nos pilares principais + placas de segurança
+  [0.18, 5.28, 9.88].forEach((ex) => {
+    drawIsoCylinder(ctx, cam, ex, 0.14, 0.42, 0.085, 0.34, '#ef4444', '#b91c1c');
+    drawIsoBox(ctx, cam, ex - 0.04, 0.04, 0.94, 0.18, 0.04, 0.16, {
+      top: '#facc15',
+      right: '#eab308',
+      left: '#ca8a04',
+    });
+  });
+
+  // Luminárias industriais suspensas na parede nordeste com cone de luz suave
+  [2.9, 7.6].forEach((lx) => {
+    drawIsoBox(ctx, cam, lx, 0.08, 2.15, 0.38, 0.16, 0.09, {
+      top: '#64748b',
+      right: '#475569',
+      left: '#fef08a',
+    });
+    drawIsoFloorRect(ctx, cam, lx - 0.35, 0.35, 1.1, 1.2, 0.005, 'rgba(254, 240, 138, 0.032)');
+  });
 
   // Feixes suaves de luz natural
   drawIsoFloorRect(ctx, cam, 0.1, 1.5, 2.4, 2.8, 0.006, 'rgba(246, 211, 138, 0.045)');
@@ -1062,6 +1182,24 @@ function drawMaintenanceWorkshopProps(
   // Balizadores de separação entre Montagem e Manutenção
   [1.2, 2.6, 4.1].forEach((by) => {
     drawIsoCylinder(ctx, cam, 9.88, by, 0, 0.06, 0.46, '#eba030', '#a16207');
+  });
+  // Tambores industriais de lubrificante/fluido na oficina
+  drawIsoCylinder(ctx, cam, 11.42, 1.38, 0, 0.19, 0.52, '#3b82f6', '#1d4ed8');
+  drawIsoCylinder(ctx, cam, 11.45, 1.82, 0, 0.19, 0.52, '#f59e0b', '#b45309');
+  // Carrinho móvel de ferramentas
+  drawIsoBox(ctx, cam, 10.35, 1.45, 0.08, 0.52, 0.34, 0.42, {
+    top: '#dc2626',
+    right: '#b91c1c',
+    left: '#991b1b',
+  });
+  drawIsoBox(ctx, cam, 10.37, 1.47, 0.5, 0.48, 0.3, 0.04, {
+    top: '#94a3b8',
+    right: '#64748b',
+    left: '#475569',
+  });
+  // Grelhas de drenagem no corredor industrial
+  [4.8, 7.6].forEach((gx) => {
+    drawIsoFloorRect(ctx, cam, gx, 4.85, 0.65, 0.24, 0.008, '#1e293b', '#475569', 1);
   });
 }
 
@@ -2184,6 +2322,11 @@ function drawAnimatedForklift(
     });
     drawIsoCylinder(ctx, cam, x - 0.02, y + 0.01, 0.66, 0.085, 0.12, '#f1c29b', '#d9a47a');
     drawIsoCylinder(ctx, cam, x - 0.02, y + 0.01, 0.75, 0.095, 0.05, '#facc15', '#ca8a04');
+    // Giroflex âmbar de segurança no teto da empilhadeira em operação
+    const beaconActive = engine.management.forklift.phase !== 'idle';
+    if (beaconActive) {
+      drawIsoCylinder(ctx, cam, x - 0.14, y - 0.08, 0.74, 0.045, 0.07, '#fbbf24', '#d97706');
+    }
   }
 
   const mastX = dirX > 0 ? x + 0.34 : x - 0.42;
@@ -3083,6 +3226,22 @@ function drawPressMachine(
     heatWarmth ? '#e59a24' : tier === 3 ? '#38bdf8' : '#6b7e94',
     heatWarmth ? '#b87616' : tier === 3 ? '#0284c7' : '#4a5b6f'
   );
+
+  // Vapor pneumático sutil (ou fumaça escura em falha) sobre o cilindro da prensa
+  if (active || press.spontaneousFault) {
+    const puffPhase = (uiState.realTimeSec * (press.spontaneousFault ? 0.95 : 0.45)) % 1;
+    drawSteamPuff(
+      ctx,
+      cam,
+      2.8,
+      2.8,
+      2.86,
+      puffPhase,
+      press.spontaneousFault ? 28 : 20,
+      press.spontaneousFault ? 0.34 : 0.18,
+      Boolean(press.spontaneousFault)
+    );
+  }
 
   // Painel elétrico lateral
   drawIsoBox(ctx, cam, 2.02, 3.62, 0.15, 0.65, 0.25, 1.05, {
