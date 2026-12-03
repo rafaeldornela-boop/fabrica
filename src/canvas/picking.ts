@@ -54,12 +54,12 @@ function getExpandedBounds(
   let extraPad = 0;
 
   if (target.kind === 'worker' || target.kind === 'employee') {
-    minW = isTouchViewport ? 62 : 48;
-    minH = isTouchViewport ? 72 : 56;
-    extraPad = isTouchViewport ? 10 : 6;
+    minW = isTouchViewport ? 64 : 50;
+    minH = isTouchViewport ? 74 : 58;
+    extraPad = isTouchViewport ? 11 : 6;
   } else if (target.kind === 'machine' || target.kind === 'aux_machine') {
-    minW = isTouchViewport ? 90 : 72;
-    minH = isTouchViewport ? 90 : 72;
+    minW = isTouchViewport ? 92 : 76;
+    minH = isTouchViewport ? 92 : 76;
     extraPad = isTouchViewport ? 10 : 6;
   } else if (
     target.kind === 'vehicle' ||

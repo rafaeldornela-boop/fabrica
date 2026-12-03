@@ -63,7 +63,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
     >
       <div className="flex items-center justify-between gap-2">
         {/* Esquerda: Relógio contínuo compacto + rotina do turno + 1x/3x */}
-        <div className="pointer-events-auto flex items-center gap-2 bg-white/88 backdrop-blur-md border border-slate-900/12 rounded-xl px-2.5 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)]">
+        <div className="pointer-events-auto flex items-center gap-2 bg-white/95 border border-slate-900/14 rounded-xl px-2.5 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)]">
           <div className="flex flex-col min-w-[66px]">
             <div className="flex items-baseline gap-1.5">
               <span
@@ -131,7 +131,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
         </div>
 
         {/* Direita: Indicador numérico compacto de pedido + áudio */}
-        <div className="pointer-events-auto flex items-center gap-1 bg-white/88 backdrop-blur-md border border-slate-900/12 rounded-xl px-2 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)]">
+        <div className="pointer-events-auto flex items-center gap-1 bg-white/95 border border-slate-900/14 rounded-xl px-2 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)]">
           {activeOrder && (
             <button
               type="button"

@@ -72,3 +72,16 @@ test('near-center tie-breaking prefers closest target within same kind', () => {
   });
   assert.equal(pickedRight?.id, 'w-right');
 });
+
+test('touch viewport grants wider off-center margin for workers than desktop pointer', () => {
+  const emp: NamedTarget = {
+    id: 'emp-1',
+    kind: 'employee',
+    bounds: { minX: 192, minY: 180, maxX: 208, maxY: 220 }, // center (200, 200)
+  };
+
+  // At x=230 (30px right of center), touch hits via expanded 64px minW (cx ± 32) while desktop pointer misses
+  assert.equal(hitTestPickTargets([emp], 230, 200, { isTouchViewport: true })?.id, 'emp-1');
+  assert.equal(hitTestPickTargets([emp], 230, 200, { isTouchViewport: false }), null);
+});
+

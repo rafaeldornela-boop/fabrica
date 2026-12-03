@@ -40,7 +40,7 @@ export const ProposalModal: React.FC<ProposalModalProps> = ({
       aria-modal="true"
       aria-label={`Autorização da diretoria: ${proposal.title}`}
       data-testid="proposal-modal"
-      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-2 sm:p-4 bg-[#080c12]/65 backdrop-blur-[2px]"
+      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-2 sm:p-4 bg-[#080c12]/70"
     >
       <div className="w-full max-w-[520px] max-h-[88vh] rounded-2xl bg-[#121925] border border-[#eba030]/45 shadow-[0_20px_56px_rgba(0,0,0,0.68)] flex flex-col overflow-hidden">
         <header className="px-4 py-3 border-b border-[#94a3b8]/16 bg-[#172131] flex items-start justify-between gap-3 shrink-0">

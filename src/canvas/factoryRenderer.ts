@@ -3724,7 +3724,7 @@ function drawManagementEmployee(
   };
   const color = palette[employee.role] ?? palette.manager;
   if (isSelected) {
-    drawSelectionRing(ctx, cam, x, y, 0.54);
+    drawSelectionRing(ctx, cam, x, y, 0.58);
   }
 
   const hasHelmet = [
@@ -3767,7 +3767,7 @@ function drawManagementEmployee(
   const { stepBob: bob } = drawArticulatedCharacter(ctx, cam, {
     x,
     y,
-    scale: 0.94,
+    scale: 1.06,
     facingAngle: tracked.angle,
     walkPhase: walkCycle,
     isMoving: isRoleWalking,
@@ -4000,7 +4000,7 @@ function drawManagementEmployee(
     }
   }
 
-  return computeWorldBounds(cam, x - 0.38, y - 0.38, x + 0.4, y + 0.4, 1.38);
+  return computeWorldBounds(cam, x - 0.44, y - 0.44, x + 0.44, y + 0.44, 1.48);
 }
 
 function drawIndustrialRack(
@@ -4061,8 +4061,8 @@ function drawWarehouseBackRacks(
     .filter((i) => i.category === 'packaging' || i.category === 'consumable')
     .reduce((acc, i) => acc + i.physical, 0);
 
-  const partsSlots = Math.max(1, Math.min(6, Math.ceil(totalParts / 5)));
-  const suppliesSlots = Math.max(1, Math.min(6, Math.ceil(totalSupplies / 40)));
+  const partsSlots = totalParts <= 0 ? 0 : Math.max(1, Math.min(6, Math.ceil(totalParts / 5)));
+  const suppliesSlots = totalSupplies <= 0 ? 0 : Math.max(1, Math.min(6, Math.ceil(totalSupplies / 40)));
 
   drawShadowEllipse(ctx, cam, 0.68, 0.84, 1.05, 0.95, 0.22);
   drawIndustrialRack(ctx, cam, 0.24, 0.42, 0.88, 0.84, partsSlots, {
@@ -5451,7 +5451,7 @@ function drawWorker(
     (uiState.selectedEntity?.kind === 'employee' && uiState.selectedEntity.employeeId === emp.id) ||
     (uiState.selectedEntity?.kind === 'worker' && uiState.selectedEntity.workerId === w.id);
   if (isSelected) {
-    drawSelectionRing(ctx, cam, w.x, w.y, 0.56);
+    drawSelectionRing(ctx, cam, w.x, w.y, 0.6);
   }
 
   const vestColors: Record<WorkerId, { top: string; right: string; left: string }> = {
@@ -5479,7 +5479,7 @@ function drawWorker(
   const { stepBob: bob } = drawArticulatedCharacter(ctx, cam, {
     x: w.x,
     y: w.y,
-    scale: 1.06,
+    scale: 1.16,
     facingAngle: tracked.angle,
     walkPhase: w.walkCycle || timeSec * 5.2 + w.x,
     isMoving: tracked.isMoved,
@@ -5588,7 +5588,7 @@ function drawWorker(
     }
   }
 
-  return computeWorldBounds(cam, w.x - 0.42, w.y - 0.42, w.x + 0.42, w.y + 0.42, 1.42);
+  return computeWorldBounds(cam, w.x - 0.46, w.y - 0.46, w.x + 0.46, w.y + 0.46, 1.52);
 }
 
 function yOffset(y: number, dy: number): number {

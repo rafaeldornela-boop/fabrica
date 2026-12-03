@@ -196,7 +196,13 @@ export function buildFindingSnapshot(
       finding.details.unshift(`Sinal percebido no equipamento: ${faultObserveNote[fault.kind]}`);
     } else if (tool === 'inspect') {
       fault.discoveredByPlayer = true;
-      finding.details.unshift(`Medição detectou anomalia ativa (${faultLabel}, severidade ${Math.round(fault.severity * 100)}%).`);
+      const sevLabel =
+        fault.severity >= 0.7
+          ? 'severidade alta'
+          : fault.severity >= 0.4
+            ? 'severidade moderada'
+            : 'sinal inicial';
+      finding.details.unshift(`Medição detectou anomalia ativa (${faultLabel}, ${sevLabel}).`);
     } else if (tool === 'quality') {
       fault.discoveredByPlayer = true;
       finding.details.push(`Instabilidade de "${faultLabel}" está gerando variação intermitente nas últimas peças.`);
@@ -374,6 +380,13 @@ function buildPressFinding(
             ? 'Aquecendo'
             : 'Alta';
 
+      const consLabel =
+        m.conservation >= 78 ? 'Boa' : m.conservation >= 55 ? 'Regular' : 'Crítica';
+      const wearText =
+        m.wear >= 70 ? 'Desgaste elevado' : m.wear >= 38 ? 'Desgaste moderado' : 'Desgaste baixo';
+      const effText =
+        m.efficiency >= 82 ? 'Ritmo pleno' : m.efficiency >= 58 ? 'Ritmo reduzido' : 'Cadência comprometida';
+
       return {
         tool,
         machineId: 'press',
@@ -381,10 +394,10 @@ function buildPressFinding(
         title: 'Inspeção mecânica — Leituras da Prensa P-01',
         summary: `Vibração ${vibLabel.toLowerCase()} (${m.vibration.toFixed(1)} mm/s) e bloco térmico em ${Math.round(m.temperature)} °C.`,
         details: [
-          `Conservação: ${Math.round(m.conservation)}% · Desgaste acumulado: ${Math.round(m.wear)}%`,
+          `Estado mecânico: Conservação ${consLabel.toLowerCase()} · ${wearText}`,
           `Temperatura hidráulica: ${Math.round(m.temperature)} °C (${tempLabel})`,
           `Vibração da base: ${m.vibration.toFixed(1)} mm/s (${vibLabel})`,
-          `Eficiência operacional atual: ${Math.round(m.efficiency)}%`,
+          `Desempenho operacional: ${effText}`,
         ],
       };
     }
@@ -413,7 +426,7 @@ function buildPressFinding(
           summary:
             'Amostra de 8 chapas recém-prensadas: corte uniforme e dobra no esquadro (0/8 defeitos).',
           details: [
-            `Qualidade estimada do lote: ${Math.round(m.productionQuality)}%`,
+            'Lote dentro do padrão dimensional esperado.',
             'Sem rebarbas ou marcas irregulares nas abas.',
           ],
         };
@@ -427,7 +440,7 @@ function buildPressFinding(
           summary:
             'Das últimas 8 chapas conferidas, 1 a 2 mostram marca assimétrica apenas na borda esquerda.',
           details: [
-            `Qualidade estimada na saída: ${Math.round(m.productionQuality)}%`,
+            'Variação sutil percebida na amostragem do lote.',
             'Defeito sutil, passa fácil sem olhar contra a luz.',
           ],
         };
@@ -440,7 +453,7 @@ function buildPressFinding(
         summary:
           'Boa parte das chapas amostradas apresenta aba empenada ou esmagamento lateral à esquerda.',
         details: [
-          `Qualidade estimada na saída: ${Math.round(m.productionQuality)}%`,
+          'Lote apresentando desvios frequentes na conformação.',
           'Peças nesse estado dificultam o encaixe no setor seguinte.',
         ],
       };
@@ -547,7 +560,10 @@ function buildAssemblyFinding(
         ],
       };
 
-    case 'inspect':
+    case 'inspect': {
+      const consAsm = m.conservation >= 78 ? 'boa' : m.conservation >= 55 ? 'regular' : 'comprometida';
+      const wearAsm = m.wear >= 70 ? 'desgaste elevado' : m.wear >= 38 ? 'desgaste moderado' : 'desgaste baixo';
+      const paceAsm = m.efficiency >= 82 ? 'Ritmo estável na estação' : m.efficiency >= 58 ? 'Ritmo oscila por gargalo ou folga' : 'Operação lenta';
       return {
         tool,
         machineId: 'assembly',
@@ -555,11 +571,12 @@ function buildAssemblyFinding(
         title: 'Inspeção mecânica — Estação M-02',
         summary: `Temperatura (${Math.round(m.temperature)} °C) e vibração (${m.vibration.toFixed(1)} mm/s) dentro do esperado para os atuadores.`,
         details: [
-          `Conservação: ${Math.round(m.conservation)}% · Desgaste: ${Math.round(m.wear)}%`,
-          `Eficiência efetiva atual: ${Math.round(m.efficiency)}%`,
+          `Estado mecânico: Conservação ${consAsm} · ${wearAsm}`,
+          `Desempenho atual: ${paceAsm}`,
           'Nenhuma folga estrutural evidente nos guias pneumáticos.',
         ],
       };
+    }
 
     case 'history':
       return {
@@ -582,7 +599,7 @@ function buildAssemblyFinding(
           title: 'Amostragem de conjuntos — Sem folga',
           summary:
             'Conjuntos montados firmes e alinhados. Sem descartes relevantes na entrada.',
-          details: [`Qualidade da saída: ${Math.round(m.productionQuality)}%`],
+          details: ['Saída da montagem mantendo encaixe limpo.'],
         };
       }
       return {
@@ -594,7 +611,7 @@ function buildAssemblyFinding(
           'Conjuntos recentes apresentam folga na aba lateral devido à geometria irregular da chapa recebida.',
         details: [
           `Peças refugadas na entrada até agora: ${m.scrappedCount}.`,
-          `Parte dos defeitos sutis acaba passando montada (${Math.round(m.productionQuality)}% qualidade).`,
+          'Parte dos defeitos sutis acaba passando montada para a etapa seguinte.',
         ],
       };
 
@@ -663,7 +680,10 @@ function buildPackagingFinding(
         ],
       };
 
-    case 'inspect':
+    case 'inspect': {
+      const consPack = m.conservation >= 78 ? 'boa' : m.conservation >= 55 ? 'regular' : 'comprometida';
+      const wearPack = m.wear >= 70 ? 'desgaste elevado' : m.wear >= 38 ? 'desgaste moderado' : 'desgaste baixo';
+      const pacePack = m.efficiency >= 82 ? 'Ritmo regular na selagem' : 'Ritmo afetado por esperas de entrada';
       return {
         tool,
         machineId: 'packaging',
@@ -671,10 +691,11 @@ function buildPackagingFinding(
         title: 'Inspeção mecânica — Empacotadora E-03',
         summary: `Conjunto mecânico frio e estável (${Math.round(m.temperature)} °C · ${m.vibration.toFixed(1)} mm/s).`,
         details: [
-          `Conservação: ${Math.round(m.conservation)}% · Desgaste: ${Math.round(m.wear)}%`,
-          `Eficiência do turno: ${Math.round(m.efficiency)}% (afetada por eventuais esperas de entrada)`,
+          `Estado mecânico: Conservação ${consPack} · ${wearPack}`,
+          `Desempenho do turno: ${pacePack}`,
         ],
       };
+    }
 
     case 'history':
       return {
@@ -697,7 +718,7 @@ function buildPackagingFinding(
           title: 'Conferência de caixas — Sem avarias detectadas',
           summary:
             'Caixas fechadas e etiquetadas corretamente. Nenhuma peça deformada identificada na amostragem.',
-          details: [`Qualidade do lote embalado: ${Math.round(m.productionQuality)}%`],
+          details: ['Lote embalado segue dentro do padrão esperado.'],
         };
       }
       return {

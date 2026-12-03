@@ -500,6 +500,51 @@ export default function App() {
     [engine]
   );
 
+  const handleAssignEmployeeToMachine = useCallback(
+    (employeeId: string, machineId: MachineId | null) => {
+      industrialAudio.playSelect();
+      engine.assignEmployeeToMachine(employeeId, machineId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleChangeEmployeeRole = useCallback(
+    (employeeId: string, newRole: EmployeeRole) => {
+      industrialAudio.playSelect();
+      engine.changeEmployeeRole(employeeId, newRole);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleGrantEmployeeDayOff = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playSelect();
+      engine.grantEmployeeDayOff(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleCallEmployeeBack = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playIntervention();
+      engine.callEmployeeBack(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
+  const handleAskSupervisorToCallBack = useCallback(
+    (employeeId: string) => {
+      industrialAudio.playDialogueCue();
+      engine.askSupervisorToCallEmployeeBack(employeeId);
+      setSnapshot(engine.getSnapshot());
+    },
+    [engine]
+  );
+
   const handlePayBonus = useCallback(() => {
     engine.payTeamBonus();
     setSnapshot(engine.getSnapshot());
@@ -841,7 +886,7 @@ export default function App() {
                   setDirectivesOpen(false);
                   setActiveEnvironment('factory');
                 }}
-                className="min-h-[38px] px-3.5 rounded-xl bg-white/92 backdrop-blur-md border border-slate-900/15 text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-3.5 rounded-xl bg-white/95 border border-slate-900/15 text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-2 cursor-pointer whitespace-nowrap"
               >
                 <span>← Voltar à Fábrica</span>
                 <span className="text-slate-500 font-medium">
@@ -869,10 +914,10 @@ export default function App() {
                     }}
                     aria-label="Mapa dos setores da empresa"
                     title="Mapa dos setores (ou clique nas portas da fábrica)"
-                    className={`min-h-[44px] min-w-[44px] rounded-xl backdrop-blur-md border flex items-center justify-center shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer transition-colors ${
+                    className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer transition-colors ${
                       areaMenuOpen
                         ? 'bg-amber-500 border-amber-600 text-white'
-                        : 'bg-white/90 hover:bg-white border-slate-900/12 text-slate-700 hover:text-slate-950'
+                        : 'bg-white/95 hover:bg-white border-slate-900/15 text-slate-700 hover:text-slate-950'
                     }`}
                   >
                     <BuildingIcon className="w-5 h-5" />
@@ -881,7 +926,7 @@ export default function App() {
                   {areaMenuOpen && (
                     <div
                       data-testid="quick-areas-popover"
-                      className="absolute left-0 bottom-[52px] w-48 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-[0_12px_30px_rgba(15,23,42,0.18)] p-1.5 flex flex-col gap-1"
+                      className="absolute left-0 bottom-[52px] w-48 rounded-xl bg-white border border-slate-200 shadow-[0_12px_30px_rgba(15,23,42,0.18)] p-1.5 flex flex-col gap-1"
                     >
                       {ENVIRONMENT_ORDER.map((envId) => {
                         const meta = ENVIRONMENT_META[envId];
@@ -919,7 +964,7 @@ export default function App() {
                     onClick={() => setRecenterNonce((n) => n + 1)}
                     aria-label="Centralizar fábrica"
                     title="Centralizar fábrica"
-                    className="min-h-[44px] min-w-[44px] rounded-xl bg-white/90 backdrop-blur-md border border-slate-900/12 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
+                    className="min-h-[44px] min-w-[44px] rounded-xl bg-white/95 border border-slate-900/15 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
                   >
                     <RecenterIcon className="w-5 h-5" />
                   </button>
@@ -934,7 +979,7 @@ export default function App() {
                         machineId: snapshot.activeInvestigation!.machineId,
                       })
                     }
-                    className="min-h-[44px] px-2.5 rounded-xl bg-amber-50/95 backdrop-blur-md border border-amber-400 text-amber-900 flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
+                    className="min-h-[44px] px-2.5 rounded-xl bg-amber-50 border border-amber-400 text-amber-900 flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
                   >
                     <EyeIcon className="w-4 h-4 text-amber-600 shrink-0" />
                     <span className="font-mono tabular-nums text-xs font-bold">
@@ -963,7 +1008,7 @@ export default function App() {
                     }}
                     aria-label={`Proposta pendente: ${allOpenProposals[0].title}`}
                     title={`Proposta: ${allOpenProposals[0].title}`}
-                    className="min-h-[44px] px-2.5 rounded-xl bg-amber-50/95 backdrop-blur-md border border-amber-500 text-amber-950 hover:bg-amber-100 flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
+                    className="min-h-[44px] px-2.5 rounded-xl bg-amber-50 border border-amber-500 text-amber-950 hover:bg-amber-100 flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
                   >
                     <FileTextIcon className="w-4 h-4 text-amber-600 shrink-0" />
                     <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-amber-500 text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
@@ -982,10 +1027,10 @@ export default function App() {
                       onClick={() => handleSelectEntity(topAlert.targetEntity)}
                       aria-label={`Decisão pendente: ${topAlert.title}`}
                       title={`${topAlert.title} — ${topAlert.recommendedAction}`}
-                      className={`min-h-[44px] px-2.5 rounded-xl backdrop-blur-md border flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer ${
+                      className={`min-h-[44px] px-2.5 rounded-xl border flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer ${
                         isUrgent
-                          ? 'bg-red-50/95 border-red-400 text-red-900 hover:bg-red-100'
-                          : 'bg-amber-50/95 border-amber-400 text-amber-900 hover:bg-amber-100'
+                          ? 'bg-red-50 border-red-400 text-red-900 hover:bg-red-100'
+                          : 'bg-amber-50 border-amber-400 text-amber-900 hover:bg-amber-100'
                       }`}
                     >
                       <AlertTriangleIcon
@@ -1016,10 +1061,10 @@ export default function App() {
                   onClick={handleToggleDirectivesSheet}
                   aria-label="Abrir diretrizes estratégicas"
                   title="Diretrizes da empresa"
-                  className={`min-h-[44px] px-3 rounded-xl backdrop-blur-md border text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] flex items-center gap-1.5 cursor-pointer transition-colors ${
                     directivesOpen
                       ? 'border-amber-500 bg-amber-500 text-white'
-                      : 'border-slate-900/12 bg-white/90 text-slate-700 hover:bg-white hover:text-slate-950'
+                      : 'border-slate-900/15 bg-white/95 text-slate-700 hover:bg-white hover:text-slate-950'
                   }`}
                 >
                   <SlidersIcon className="w-4 h-4" />
@@ -1040,7 +1085,7 @@ export default function App() {
                   onClick={() => handleOpenManagement('structure')}
                   aria-label="Abrir gestão e finanças da fábrica"
                   title="Escritório & Caixa"
-                  className="min-h-[44px] px-3 rounded-xl border border-slate-900/12 bg-white/92 backdrop-blur-md text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className="min-h-[44px] px-3 rounded-xl border border-slate-900/15 bg-white/95 text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <WalletIcon className="w-4 h-4 text-amber-600" />
                   <span className="font-mono tabular-nums">
@@ -1084,6 +1129,11 @@ export default function App() {
               onGrantEmployeeRaise={handleGrantEmployeeRaise}
               onDeclineEmployeeRaise={handleDeclineEmployeeRaise}
               onPromoteEmployee={handlePromoteEmployee}
+              onAssignEmployeeToMachine={handleAssignEmployeeToMachine}
+              onChangeEmployeeRole={handleChangeEmployeeRole}
+              onGrantEmployeeDayOff={handleGrantEmployeeDayOff}
+              onCallEmployeeBack={handleCallEmployeeBack}
+              onAskSupervisorToCallBack={handleAskSupervisorToCallBack}
               onWarnEmployee={handleWarnEmployee}
               onDismissEmployee={handleDismissEmployee}
               onDispatchVehicle={handleDispatchVehicle}

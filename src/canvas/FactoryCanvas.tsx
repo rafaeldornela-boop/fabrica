@@ -391,7 +391,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         targetWy = envMeta.focusWy;
         if (camState.panX === 0 && camState.panY === 0 && camState.zoom === 1) {
           const isNarrow = camState.sizeW < 540;
-          effectiveZoom = envMeta.defaultZoom * (isNarrow ? 0.8 : 1);
+          effectiveZoom = envMeta.defaultZoom * (isNarrow ? 0.88 : 1.04);
         }
       } else if (obsId) {
         targetWx = MACHINE_FOCUS[obsId].wx;
@@ -399,8 +399,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         effectiveZoom = Math.max(camState.zoom, 1.25);
       } else if (camState.panX === 0 && camState.panY === 0 && camState.zoom === 1) {
         const isNarrow = camState.sizeW < 540;
-        // Mantém os componentes grandes e táteis em qualquer nível de expansão, convidando a arrastar a câmera
-        effectiveZoom = isNarrow ? 0.84 : 1.0;
+        // Mantém os componentes maiores e táteis sem cortar estações nas bordas
+        effectiveZoom = isNarrow ? 0.96 : 1.04;
       }
 
       const lerpAlpha = 1 - Math.exp(-clampedDt * 5.2);
@@ -504,7 +504,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
             onClick={() => adjustZoom(1.2)}
             aria-label="Aproximar câmera"
             title="Aproximar câmera"
-            className="min-h-[42px] min-w-[42px] rounded-xl bg-white/90 backdrop-blur-md border border-slate-900/12 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-white/95 border border-slate-900/15 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
           >
             +
           </button>
@@ -514,7 +514,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
             onClick={() => adjustZoom(0.82)}
             aria-label="Afastar câmera"
             title="Afastar câmera"
-            className="min-h-[42px] min-w-[42px] rounded-xl bg-white/90 backdrop-blur-md border border-slate-900/12 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-white/95 border border-slate-900/15 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
           >
             −
           </button>

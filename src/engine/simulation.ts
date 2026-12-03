@@ -1809,7 +1809,9 @@ export class SimulationEngine {
     const item = machine.commissioningChecklist.find((entry) => entry.id === itemId);
     if (!item) return;
 
+    const completedBy = this.getStationEmployeeName(machineId);
     item.done = true;
+    item.completedBy = completedBy;
     if (item.affects === 'wear' || item.affects === 'both') {
       machine.wear = Math.max(4, machine.wear - item.weight * 0.9);
       machine.conservation = Math.min(98, 100 - machine.wear * 0.88);
@@ -1830,9 +1832,9 @@ export class SimulationEngine {
     machine.maintenanceHistory.push({
       timestampLabel: `Hoje ${formatShiftTime(this.clock.elapsedMin)}`,
       dateLabel: this.getHistoryDateLabel(),
-      employee: this.getStationEmployeeName(machineId),
+      employee: completedBy,
       action: `Comissionamento: ${item.name}`,
-      result: `${affectsLabel} (peso ${item.weight})`,
+      result: affectsLabel,
       note: `Comissionamento concluído: ${item.name}. ${affectsLabel}.`,
       kind: 'intervention',
     });

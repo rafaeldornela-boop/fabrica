@@ -20,7 +20,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
       <div className="h-8" />
 
       {/* Bloco principal à esquerda (terço esquerdo em espaço calmo; cartão translúcido no mobile) */}
-      <div className="relative z-10 max-w-lg mx-4 sm:mx-0 px-5 sm:px-12 py-6 rounded-2xl sm:rounded-none bg-white/85 sm:bg-transparent backdrop-blur-md sm:backdrop-blur-none border border-slate-200/80 sm:border-transparent shadow-[0_14px_34px_rgba(15,23,42,0.12)] sm:shadow-none pointer-events-auto">
+      <div className="relative z-10 max-w-lg mx-4 sm:mx-0 px-5 sm:px-12 py-6 rounded-2xl sm:rounded-none bg-white/95 sm:bg-transparent border border-slate-200/80 sm:border-transparent shadow-[0_14px_34px_rgba(15,23,42,0.12)] sm:shadow-none pointer-events-auto">
         {/* Emblema SVG industrial sob medida + título */}
         <div className="mb-5">
           <svg
@@ -110,7 +110,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
 
       {/* Linha única e discreta de controles na margem inferior */}
       <div className="relative z-10 px-5 sm:px-12 pb-6">
-        <span className="inline-block rounded-lg bg-white/80 backdrop-blur-sm border border-slate-900/10 px-3 py-1.5 text-xs sm:text-[13px] font-medium text-slate-600 shadow-sm">
+        <span className="inline-block rounded-lg bg-white/95 border border-slate-900/12 px-3 py-1.5 text-xs sm:text-[13px] font-medium text-slate-600 shadow-sm">
           Toque na fábrica para interagir · Arraste ou use WASD/setas para explorar
         </span>
       </div>

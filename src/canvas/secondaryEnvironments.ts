@@ -276,7 +276,7 @@ export function renderWarehouseEnvironment(
       y: 0.75,
       w: 2.35,
       d: 1.05,
-      slots: Math.max(1, Math.min(9, Math.ceil(partsQty / 4))),
+      slots: partsQty <= 0 ? 0 : Math.max(1, Math.min(9, Math.ceil(partsQty / 4))),
       color: { top: '#60a5fa', right: '#3b82f6', left: '#1d4ed8' },
     },
     {
@@ -284,7 +284,7 @@ export function renderWarehouseEnvironment(
       y: 0.75,
       w: 2.35,
       d: 1.05,
-      slots: Math.max(1, Math.min(9, Math.ceil(packQty / 28))),
+      slots: packQty <= 0 ? 0 : Math.max(1, Math.min(9, Math.ceil(packQty / 28))),
       color: { top: '#d6aa63', right: '#b0803f', left: '#855c27' },
     },
     {
@@ -292,7 +292,7 @@ export function renderWarehouseEnvironment(
       y: 2.35,
       w: 2.35,
       d: 1.05,
-      slots: Math.max(1, Math.min(9, Math.ceil(rawQty / 22))),
+      slots: rawQty <= 0 ? 0 : Math.max(1, Math.min(9, Math.ceil(rawQty / 22))),
       color: { top: '#a4b2c4', right: '#6d7f94', left: '#4c5b6e' },
     },
     {
@@ -300,7 +300,7 @@ export function renderWarehouseEnvironment(
       y: 2.35,
       w: 2.35,
       d: 1.05,
-      slots: hasExpandedWh ? Math.max(2, Math.min(9, Math.ceil((rawQty + packQty) / 36))) : 3,
+      slots: rawQty + packQty <= 0 ? 0 : hasExpandedWh ? Math.max(2, Math.min(9, Math.ceil((rawQty + packQty) / 36))) : 3,
       color: { top: '#e2bc7d', right: '#b88c48', left: '#8f692e' },
     },
   ];
@@ -316,7 +316,7 @@ export function renderWarehouseEnvironment(
   });
 
   // Pallets de chapas metálicas no setor noroeste (matéria-prima pesada)
-  const rawPalletStacks = Math.max(1, Math.min(4, Math.ceil(rawQty / 45)));
+  const rawPalletStacks = rawQty <= 0 ? 0 : Math.max(1, Math.min(4, Math.ceil(rawQty / 45)));
   drawables.push({
     depth: 3.4,
     draw: () => {
@@ -329,7 +329,8 @@ export function renderWarehouseEnvironment(
           right: '#7f5930',
           left: '#614222',
         });
-        const layers = Math.max(1, Math.min(6, Math.ceil((rawQty - pIdx * 35) / 14)));
+        const remRaw = Math.max(0, rawQty - pIdx * 35);
+        const layers = remRaw <= 0 ? 0 : Math.max(1, Math.min(6, Math.ceil(remRaw / 14)));
         for (let l = 0; l < layers; l++) {
           drawIsoBox(ctx, cam, px + 0.08, py + 0.08, 0.14 + l * 0.08, 0.88, 0.88, 0.068, {
             top: '#a4b2c4',
@@ -419,7 +420,7 @@ export function renderWarehouseEnvironment(
               r.status === 'ready_for_pickup'
           ).length
         : 0;
-      for (let i = 0; i < Math.min(4, Math.max(1, activeReqs)); i++) {
+      for (let i = 0; i < Math.min(4, activeReqs); i++) {
         drawIsoBox(ctx, cam, 7.75 + i * 0.46, 7.65, 0, 0.38, 0.38, 0.34, {
           top: '#e2b26e',
           right: '#bd8a45',

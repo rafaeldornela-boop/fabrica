@@ -112,7 +112,7 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
                   {report.defectiveBoxes}
                 </div>
                 <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#8d9cb0]">
-                  {report.defectRatePercent}% da expedição
+                  {report.defectiveBoxes} de {report.totalProduced} caixas
                 </div>
               </div>
 

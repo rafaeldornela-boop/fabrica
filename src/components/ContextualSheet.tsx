@@ -19,6 +19,7 @@ import { canPromoteEmployee } from '../engine/employeeEngine';
 import {
   estimateLogisticsRoute,
   estimateSeverance,
+  isRoleAvailableForSwitch,
   LOGISTICS_STOPS,
   STAFF_ROLE_DEFINITIONS,
 } from '../engine/factoryManagement';
@@ -53,6 +54,7 @@ import {
 import {
   AuxMachineType,
   EmployeeBehavior,
+  EmployeeRole,
   InterventionType,
   InvestigationTool,
   MachineId,
@@ -116,6 +118,11 @@ interface ContextualSheetProps {
   onGrantEmployeeRaise: (employeeId: string) => void;
   onDeclineEmployeeRaise: (employeeId: string) => void;
   onPromoteEmployee: (employeeId: string) => void;
+  onAssignEmployeeToMachine: (employeeId: string, machineId: MachineId | null) => void;
+  onChangeEmployeeRole: (employeeId: string, newRole: EmployeeRole) => void;
+  onGrantEmployeeDayOff: (employeeId: string) => void;
+  onCallEmployeeBack: (employeeId: string) => void;
+  onAskSupervisorToCallBack: (employeeId: string) => void;
   onWarnEmployee: (employeeId: string) => void;
   onDismissEmployee: (employeeId: string, cause: 'without_cause' | 'just_cause') => void;
   onDispatchVehicle: () => void;
@@ -239,6 +246,11 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
   onGrantEmployeeRaise,
   onDeclineEmployeeRaise,
   onPromoteEmployee,
+  onAssignEmployeeToMachine,
+  onChangeEmployeeRole,
+  onGrantEmployeeDayOff,
+  onCallEmployeeBack,
+  onAskSupervisorToCallBack,
   onWarnEmployee,
   onDismissEmployee,
   onDispatchVehicle,
@@ -377,6 +389,11 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = ({
           onGrantEmployeeRaise={onGrantEmployeeRaise}
           onDeclineEmployeeRaise={onDeclineEmployeeRaise}
           onPromoteEmployee={onPromoteEmployee}
+          onAssignEmployeeToMachine={onAssignEmployeeToMachine}
+          onChangeEmployeeRole={onChangeEmployeeRole}
+          onGrantEmployeeDayOff={onGrantEmployeeDayOff}
+          onCallEmployeeBack={onCallEmployeeBack}
+          onAskSupervisorToCallBack={onAskSupervisorToCallBack}
           onWarnEmployee={onWarnEmployee}
           onDismissEmployee={(empId, cause) => {
             onDismissEmployee(empId, cause);
@@ -654,7 +671,6 @@ const MachineSheetBody: React.FC<{
   );
   const currentShiftTargetUnits = shiftOrders.reduce((sum, o) => sum + o.targetUnits, 0) || 68;
   const qualityPct = Math.round(machine.productionQuality);
-  const wearPct = Math.round(machine.wear);
 
   const comfortUpgrades = MACHINE_UPGRADE_CATALOG.filter((u) => u.category === 'comfort');
   const performanceUpgrades = MACHINE_UPGRADE_CATALOG.filter((u) => u.category === 'performance');
@@ -860,8 +876,12 @@ const MachineSheetBody: React.FC<{
                   </div>
                   <div className="rounded-lg bg-[#151d29] border border-[#94a3b8]/14 px-3 py-2">
                     <div className="text-[10px] text-[#8d9cb0]">Qualidade</div>
-                    <div className={`mt-0.5 text-sm font-mono font-bold ${machine.productionQuality >= 88 ? 'text-[#70d4a6]' : 'text-[#eba030]'}`}>
-                      {Math.round(machine.productionQuality)}%
+                    <div className={`mt-0.5 text-sm font-bold ${machine.productionQuality >= 88 ? 'text-[#70d4a6]' : machine.productionQuality >= 72 ? 'text-[#eba030]' : 'text-[#f87171]'}`}>
+                      {machine.productionQuality >= 88
+                        ? 'Conforme'
+                        : machine.productionQuality >= 72
+                          ? 'Oscilando'
+                          : 'Crítica'}
                     </div>
                   </div>
                   <div className="rounded-lg bg-[#151d29] border border-[#94a3b8]/14 px-3 py-2">
@@ -1423,7 +1443,7 @@ const MachineSheetBody: React.FC<{
                   </div>
                 </div>
                 <span className="font-mono tabular-nums text-xs font-bold text-[#4ab2d4] shrink-0">
-                  {commPenalties.progressPercent}%
+                  {commPenalties.doneCount}/{commPenalties.totalCount}
                 </span>
               </div>
 
@@ -1475,14 +1495,13 @@ const MachineSheetBody: React.FC<{
                           >
                             {item.required ? 'Prioritário' : 'Opcional'}
                           </span>
-                          <span className="text-[#4ab2d4]">Peso {item.weight}</span>
                           <span className="text-[#9aa8bb]">{affectsLabelMap[item.affects]}</span>
                         </div>
                       </div>
 
                       {item.done ? (
-                        <span className="shrink-0 min-h-[36px] px-2.5 rounded-md bg-[#163127] text-[#42ba84] text-[11px] font-bold flex items-center">
-                          Feito
+                        <span className="shrink-0 min-h-[36px] px-2.5 rounded-md bg-[#163127] text-[#42ba84] text-[11px] font-bold flex items-center whitespace-nowrap">
+                          {item.completedBy ? `Feito por ${item.completedBy.split(' ')[0]}` : 'Feito'}
                         </span>
                       ) : (
                         <button
@@ -1807,8 +1826,8 @@ const AuxMachineSheetBody: React.FC<{
         <div className="grid grid-cols-3 gap-2">
           <MiniStat
             label="Condição"
-            value={`${Math.round(aux.condition)}%`}
-            tone={aux.condition < 55 ? 'text-[#eba030]' : 'text-[#42ba84]'}
+            value={aux.condition >= 75 ? 'Boa' : aux.condition >= 45 ? 'Atenção' : 'Desgastada'}
+            tone={aux.condition >= 75 ? 'text-[#42ba84]' : aux.condition >= 45 ? 'text-[#eba030]' : 'text-[#f87171]'}
           />
           <MiniStat
             label="Produzidas"
@@ -1921,6 +1940,11 @@ const EmployeeSheetBody: React.FC<{
   onGrantEmployeeRaise: (employeeId: string) => void;
   onDeclineEmployeeRaise: (employeeId: string) => void;
   onPromoteEmployee: (employeeId: string) => void;
+  onAssignEmployeeToMachine: (employeeId: string, machineId: MachineId | null) => void;
+  onChangeEmployeeRole: (employeeId: string, newRole: EmployeeRole) => void;
+  onGrantEmployeeDayOff: (employeeId: string) => void;
+  onCallEmployeeBack: (employeeId: string) => void;
+  onAskSupervisorToCallBack: (employeeId: string) => void;
   onWarnEmployee: (employeeId: string) => void;
   onDismissEmployee: (employeeId: string, cause: 'without_cause' | 'just_cause') => void;
   onInspectMachine: (machineId: MachineId) => void;
@@ -1933,6 +1957,11 @@ const EmployeeSheetBody: React.FC<{
   onGrantEmployeeRaise,
   onDeclineEmployeeRaise,
   onPromoteEmployee,
+  onAssignEmployeeToMachine,
+  onChangeEmployeeRole,
+  onGrantEmployeeDayOff,
+  onCallEmployeeBack,
+  onAskSupervisorToCallBack,
   onWarnEmployee,
   onDismissEmployee,
   onInspectMachine,
@@ -2298,11 +2327,121 @@ const EmployeeSheetBody: React.FC<{
           )}
         </div>
 
-        {/* 6. NOTA DE AUTONOMIA E MEDIDAS DISCIPLINARES EXCEPCIONAIS */}
-        <p className="text-[11px] text-[#8d9cb0] leading-relaxed px-0.5">
-          Pausas, alocações de posto, treinamentos rotineiros e acompanhamento diário são
-          conduzidos pela liderança e pelo RH segundo as diretrizes estratégicas.
-        </p>
+        {/* 6. GESTÃO DE POSTO, FUNÇÃO, PAUSA E FOLGA (SEM PRESSIONAR) */}
+        {(() => {
+          const hasSupervisorOnShift =
+            snapshot.management.supervisorsOnDuty > 0 ||
+            snapshot.management.employees.some(
+              (e) =>
+                e.active &&
+                e.shift === snapshot.management.activeShift &&
+                e.role === 'supervisor' &&
+                !e.onDayOff &&
+                (e.breakBehavior ?? 'working') === 'working'
+            );
+          const machineStations: Array<{ id: MachineId | null; label: string }> = [
+            { id: null, label: 'Sem posto' },
+            { id: 'press', label: 'P-01' },
+            { id: 'assembly', label: 'M-02' },
+            { id: 'packaging', label: 'E-03' },
+          ];
+
+          return (
+            <div
+              data-testid="employee-work-controls"
+              className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/16 p-2.5 space-y-2.5"
+            >
+              {(emp.role === 'operator' || emp.assignedMachineId !== null) && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-[#cbd5e1]">
+                    Posto na linha
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {machineStations.map((st) => {
+                      const active = emp.assignedMachineId === st.id;
+                      return (
+                        <button
+                          key={st.id ?? 'none'}
+                          type="button"
+                          data-testid={`assign-machine-${st.id ?? 'none'}`}
+                          onClick={() => onAssignEmployeeToMachine(emp.id, st.id)}
+                          className={`min-h-[38px] px-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                            active
+                              ? 'bg-[#4ab2d4] border-[#4ab2d4] text-[#0c151c] font-bold'
+                              : 'bg-[#111722] border-[#94a3b8]/18 text-[#cbd5e1] hover:bg-[#1c2637]'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label
+                  htmlFor={`role-select-${emp.id}`}
+                  className="block text-[11px] font-semibold text-[#cbd5e1]"
+                >
+                  Função na fábrica
+                </label>
+                <select
+                  id={`role-select-${emp.id}`}
+                  data-testid="employee-role-select"
+                  value={emp.role}
+                  onChange={(e) => onChangeEmployeeRole(emp.id, e.target.value as EmployeeRole)}
+                  className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#111722] border border-[#94a3b8]/22 text-xs font-semibold text-[#f3f6fa] cursor-pointer"
+                >
+                  {STAFF_ROLE_DEFINITIONS.map((def) => {
+                    const available =
+                      def.role === emp.role || isRoleAvailableForSwitch(snapshot.management, def.role);
+                    return (
+                      <option key={def.role} value={def.role} disabled={!available}>
+                        {def.name}
+                        {!available ? ' (requer setor)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {state.isBreak && (
+                <div className="space-y-1.5 pt-0.5" data-testid="employee-recall-controls">
+                  <button
+                    type="button"
+                    data-testid="call-employee-back-btn"
+                    onClick={() => onCallEmployeeBack(emp.id)}
+                    className="w-full min-h-[42px] px-3 rounded-lg bg-[#3b2e1e] hover:bg-[#4e3d28] border border-[#eba030]/40 text-[#fde68a] text-xs font-semibold cursor-pointer"
+                  >
+                    Chamar de volta (+1 advertência · 3 em 7 dias)
+                  </button>
+                  {state.canSupervisorCall && hasSupervisorOnShift && (
+                    <button
+                      type="button"
+                      data-testid="supervisor-call-employee-back-btn"
+                      onClick={() => onAskSupervisorToCallBack(emp.id)}
+                      className="w-full min-h-[42px] px-3 rounded-lg bg-[#18293a] hover:bg-[#20374e] border border-[#4ab2d4]/35 text-[#bde8f5] text-xs font-semibold cursor-pointer"
+                    >
+                      Pedir ao supervisor chamar (sem advertência)
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {!emp.onDayOff && (
+                <button
+                  type="button"
+                  data-testid="grant-day-off-btn"
+                  onClick={() => onGrantEmployeeDayOff(emp.id)}
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#1a2434] hover:bg-[#223045] border border-[#94a3b8]/20 text-[#dce5ef] text-xs font-semibold cursor-pointer"
+                >
+                  Conceder folga hoje
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/14 p-2">
           <button
@@ -3314,8 +3453,8 @@ const FacilitySheetBody: React.FC<{
         <div className="grid grid-cols-2 gap-2">
           <MiniStat
             label="Condição"
-            value={`${Math.round(facility.condition)}%`}
-            tone={facility.condition < 65 ? 'text-[#eba030]' : 'text-[#42ba84]'}
+            value={facility.condition >= 75 ? 'Boa' : facility.condition >= 45 ? 'Atenção' : 'Desgastada'}
+            tone={facility.condition >= 75 ? 'text-[#42ba84]' : facility.condition >= 45 ? 'text-[#eba030]' : 'text-[#f87171]'}
           />
           <MiniStat
             label={hallStats ? 'Espaço ocupado' : 'Situação'}

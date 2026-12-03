@@ -21,6 +21,7 @@ import {
   SPECIAL_TOOLS_CATALOG,
 } from './maintenanceSystem';
 import { generateSpontaneousBubble } from './workers';
+import { buildFindingSnapshot } from './investigationSystem';
 
 function advanceGameMinutes(engine: SimulationEngine, targetMinutes: number): void {
   engine.setSpeed(1);
@@ -1167,4 +1168,129 @@ test('spare parts and special tool catalogs expose zero percentage or hidden sta
   }
 });
 
+test('commissioning records completedBy and omits internal weight or percentages from history', () => {
+  const engine = new SimulationEngine();
+  const press = engine.machines.press;
+  const pendingItem = press.commissioningChecklist.find((item) => !item.done)!;
+  assert.ok(pendingItem, 'expected a pending commissioning item on P-01');
+
+  const started = engine.startCommissioningItem('press', pendingItem.id);
+  assert.equal(started, true);
+
+  advanceGameMinutes(engine, pendingItem.durationMin + 2);
+
+  assert.equal(pendingItem.done, true);
+  assert.ok(pendingItem.completedBy && pendingItem.completedBy.length > 0, 'completedBy should be recorded');
+  const lastHist = press.maintenanceHistory[press.maintenanceHistory.length - 1];
+  assert.ok(lastHist);
+  assert.equal(lastHist.result?.includes('peso'), false, 'result must not expose internal weight');
+  assert.equal(lastHist.result?.includes('%'), false, 'result must not expose percentages');
+});
+
+test('investigation findings expose physical units (°C, mm/s) with zero percentages', () => {
+  const engine = new SimulationEngine();
+  engine.machines.press.spontaneousFault = {
+    kind: 'bearing_knock',
+    severity: 0.45,
+    occurredAtMin: 5,
+    discoveredByPlayer: false,
+  };
+  for (const machineId of ['press', 'assembly', 'packaging'] as const) {
+    for (const tool of ['observe', 'inspect', 'history', 'quality', 'talk'] as const) {
+      const finding = buildFindingSnapshot(
+        {
+          machines: engine.machines,
+          incident: engine.incident,
+          belt1Count: 2,
+          belt2Count: 1,
+          assemblyBufferCount: 1,
+          packagingBufferCount: 1,
+          defectivePacked: 0,
+          orders: engine.orders,
+          elapsedMin: 20,
+          factoryIssues: engine.factoryIssues,
+          workers: engine.workers,
+          employees: engine.management.employees,
+          activeShift: engine.management.activeShift,
+        },
+        machineId,
+        tool
+      );
+      const fullText = [finding.title, finding.summary, ...finding.details].join(' ');
+      assert.equal(fullText.includes('%'), false, `${machineId}/${tool} must not include %: ${fullText}`);
+      if (tool === 'inspect') {
+        assert.ok(fullText.includes('°C') && fullText.includes('mm/s'), 'inspect finding should report °C and mm/s');
+      }
+    }
+  }
+});
+
+test('spontaneous speech bubbles do not duplicate visible machine alerts', () => {
+  const engine = new SimulationEngine();
+  const op = engine.management.employees.find((e) => e.assignedMachineId === 'press')!;
+  engine.machines.press.spontaneousFault = {
+    kind: 'bearing_knock',
+    severity: 0.5,
+    occurredAtMin: 5,
+    discoveredByPlayer: false,
+  };
+  engine.incident.misalignment = 40;
+  engine.factoryIssues.assemblyLeak = 40;
+  engine.factoryIssues.tapeRemaining = 4;
+
+  for (const p of ['meticulous', 'explosive', 'liar', 'sycophant', 'calm'] as const) {
+    op.personality = p;
+    const b = generateSpontaneousBubble({
+      employee: op,
+      allEmployees: engine.management.employees,
+      machines: engine.machines,
+      incident: engine.incident,
+      issues: engine.factoryIssues,
+      absNowMin: 31,
+      management: engine.management,
+      elapsedMin: 31,
+    });
+    if (b) {
+      assert.notEqual(b.kind, 'alert', 'bubble should not emit redundant machine alert');
+      assert.equal(b.text.includes('100%'), false);
+    }
+  }
+});
+
+test('employee sheet actions allow reassignment, role change, day off, and recall paths', () => {
+  const engine = new SimulationEngine();
+  const pressOp = engine.management.employees.find(
+    (e) => e.active && e.shift === 1 && e.assignedMachineId === 'press'
+  )!;
+  const asmOp = engine.management.employees.find(
+    (e) => e.active && e.shift === 1 && e.assignedMachineId === 'assembly'
+  )!;
+
+  assert.equal(engine.assignEmployeeToMachine(pressOp.id, 'assembly'), true);
+  assert.equal(pressOp.assignedMachineId, 'assembly');
+  assert.equal(asmOp.assignedMachineId, null);
+
+  assert.equal(engine.changeEmployeeRole(asmOp.id, 'cleaner'), true);
+  assert.equal(asmOp.role, 'cleaner');
+
+  asmOp.breakBehavior = 'coffee_break';
+  if (asmOp.linkedWorkerId) engine.workers[asmOp.linkedWorkerId].behavior = 'coffee_break';
+  const warnBefore = asmOp.warnings.length;
+  assert.equal(engine.callEmployeeBack(asmOp.id), true);
+  assert.equal(asmOp.breakBehavior, 'working');
+  assert.equal(asmOp.warnings.length, warnBefore + 1);
+
+  const supCand = engine.management.candidates.find((c) => c.preferredRole === 'supervisor') ?? engine.management.candidates[0];
+  assert.ok(supCand);
+  engine.hireEmployee('supervisor', 1, supCand.id);
+  asmOp.breakBehavior = 'slacking';
+  if (asmOp.linkedWorkerId) engine.workers[asmOp.linkedWorkerId].behavior = 'slacking';
+  const warnBeforeSup = asmOp.warnings.length;
+  assert.equal(engine.askSupervisorToCallEmployeeBack(asmOp.id), true);
+  assert.equal(asmOp.breakBehavior, 'working');
+  assert.equal(asmOp.warnings.length, warnBeforeSup);
+
+  assert.equal(engine.grantEmployeeDayOff(asmOp.id), true);
+  assert.equal(asmOp.onDayOff, true);
+});
 

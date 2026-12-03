@@ -629,7 +629,7 @@ export function generateSpontaneousBubble(params: {
   management?: ManagementState;
   elapsedMin?: number;
 }): EmployeeBubble | null {
-  const { employee, allEmployees, machines, incident, issues, absNowMin, management, elapsedMin } = params;
+  const { employee, allEmployees, machines, absNowMin, management, elapsedMin } = params;
   if (!employee.active || employee.onDayOff) return null;
   const behavior = employee.breakBehavior ?? 'working';
   if (behavior === 'day_off' || behavior === 'training') return null;
@@ -670,51 +670,13 @@ export function generateSpontaneousBubble(params: {
     return make('Esse ritmo pede reajuste.', 'request', false);
   }
 
-  if (employee.role === 'mechanic' && employee.mechanicActionLabel && behavior === 'working') {
-    if (employee.personality === 'liar' || employee.personality === 'slacker') {
-      return make('Quase terminando aqui...', 'chatter', true);
-    }
-    if (employee.mechanicActionLabel.includes('Aguardando peça')) {
-      return make('Faltando peça na oficina!', 'alert', false);
-    }
-    if (employee.mechanicActionLabel.includes('Testando')) {
-      return make('Testando antes de liberar.', 'chatter', false);
-    }
-  }
-
-  // Observação real da máquina atribuída (com distorções ou exageros por personalidade)
-  if (machine?.spontaneousFault) {
-    if (employee.personality === 'liar') {
-      return make('Aqui tá liso, foi a esteira!', 'alert', true, { targetMachineId: machine.id });
-    }
-    if (employee.personality === 'sycophant') {
-      return make('Tudo 100%, chefe!', 'chatter', true, { targetMachineId: machine.id });
-    }
-    if (employee.personality === 'explosive' || employee.personality === 'grumpy') {
-      return make(`${machine.code} vai explodir assim!`, 'complaint', true, { targetMachineId: machine.id });
-    }
-    return make(`${machine.code} tá falhando!`, 'alert', false, { targetMachineId: machine.id });
-  }
-
-  if (machine?.id === 'press' && incident.misalignment >= 22) {
-    if (employee.personality === 'liar') {
-      return make('Chapa já veio torta!', 'alert', true, { targetMachineId: 'press' });
-    }
-    if (employee.personality === 'explosive' || employee.personality === 'insecure') {
-      return make('A P-01 vai entortar o lote todo!', 'alert', true, { targetMachineId: 'press' });
-    }
-    if (employee.personality === 'meticulous' || employee.personality === 'sincere' || employee.personality === 'responsible') {
-      return make('Guia da P-01 trepidando.', 'alert', false, { targetMachineId: 'press' });
-    }
-  }
-
-  if (machine?.id === 'assembly' && issues.assemblyLeak >= 22) {
-    return employee.personality === 'explosive'
-      ? make('M-02 tá parando toda hora!', 'alert', true, { targetMachineId: 'assembly' })
-      : make('Pinça M-02 perdendo força.', 'alert', false, { targetMachineId: 'assembly' });
-  }
-  if (machine?.id === 'packaging' && issues.tapeRemaining <= 12) {
-    return make('Fita da E-03 acabando!', 'alert', false, { targetMachineId: 'packaging' });
+  // Falas de mecânico só quando há distorção de personalidade ao conversar com o diretor (não duplicar status visível)
+  if (
+    employee.role === 'mechanic' &&
+    behavior === 'working' &&
+    (employee.personality === 'liar' || employee.personality === 'slacker')
+  ) {
+    return make('Quase terminando aqui, chefe...', 'chatter', true);
   }
 
   // Necessidades físicas e queixas reais sem barra na UI

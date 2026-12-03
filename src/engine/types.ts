@@ -271,6 +271,7 @@ export interface CommissioningItemState {
   weight: number;
   affects: CommissioningAffects;
   durationMin: number;
+  completedBy?: string;
 }
 
 export type MachineUpgradeCategory = 'comfort' | 'performance';

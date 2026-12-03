@@ -35,7 +35,7 @@ export const DirectivesSheet: React.FC<DirectivesSheetProps> = ({
       role="region"
       aria-label="Diretrizes estratégicas da empresa"
       data-testid="directives-sheet"
-      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[440px] max-h-[82vh] bg-white/96 backdrop-blur-md border-t md:border border-slate-200 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(15,23,42,0.18)] flex flex-col overflow-hidden"
+      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[440px] max-h-[82vh] bg-white border-t md:border border-slate-200 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(15,23,42,0.18)] flex flex-col overflow-hidden"
     >
       <div className="pt-2 pb-1 flex justify-center md:hidden shrink-0" aria-hidden="true">
         <div className="w-10 h-1 rounded-xs bg-slate-300" />

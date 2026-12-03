@@ -50,15 +50,13 @@ export const SectorQuickNav: React.FC<SectorQuickNavProps> = ({
             {machines[activeInvestigation.machineId].code}
           </span>
           <span className="font-mono tabular-nums text-[#eba030]">
-            {Math.min(
-              100,
-              Math.round(
-                (activeInvestigation.elapsedMin /
-                  activeInvestigation.durationMin) *
-                  100
+            {Math.max(
+              1,
+              Math.ceil(
+                activeInvestigation.durationMin - activeInvestigation.elapsedMin
               )
             )}
-            %
+            m
           </span>
         </button>
       )}
