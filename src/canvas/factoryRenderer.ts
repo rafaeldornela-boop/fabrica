@@ -1,3 +1,4 @@
+import { getShiftRoutinePhase } from '../engine/clock';
 import { SimulationEngine } from '../engine/simulation';
 import {
   EXPANSION_WING_WIDTH,
@@ -613,12 +614,18 @@ export function renderFactoryDiorama(
     drawables[i].draw();
   }
 
+  // Pistas físicas observáveis no chão (caixa de ferramenta em reparo/desgaste, ronda de QA)
+  if (!uiState.isTitleScreen) {
+    drawFloorOperationalClues(ctx, cam, engine, uiState.realTimeSec);
+  }
+
   // Pulsos ambientais (fumaça, faíscas, +1 caixa)
   drawVisualPulses(ctx, cam, engine);
 
   // Rótulos limpos das estações e células paralelas
   if (!uiState.isTitleScreen) {
     drawMachineLabels(ctx, cam, engine, uiState);
+    drawShiftAtmosphereOverlay(ctx, width, height, engine);
   }
 
   // Retícula discreta de observação
@@ -5046,3 +5053,99 @@ function computeWorldBounds(
     maxY: maxY + pad,
   };
 }
+
+function drawFloorOperationalClues(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  engine: SimulationEngine,
+  realTimeSec: number
+): void {
+  const stationOffset: Record<MachineId, { x: number; y: number }> = {
+    press: { x: 2.1, y: 4.15 },
+    assembly: { x: 6.1, y: 4.15 },
+    packaging: { x: 7.0, y: 8.55 },
+  };
+
+  for (const mId of ['press', 'assembly', 'packaging'] as MachineId[]) {
+    const m = engine.machines[mId];
+    const spot = stationOffset[mId];
+    const hasOpenTicket = engine.management.maintenanceTickets.some(
+      (t) => t.machineId === mId && t.stage !== 'released' && t.stage !== 'aborted_false_alarm'
+    );
+    const awaitingParts = engine.management.maintenanceTickets.some(
+      (t) => t.machineId === mId && (t.stage === 'awaiting_parts' || t.stage === 'awaiting_qualification')
+    );
+
+    // Cone de segurança e caixa de ferramentas física junto à estação quando em reparo ou desgaste elevado
+    if (hasOpenTicket || m.status === 'MAINTENANCE' || m.wear >= 60 || m.spontaneousFault) {
+      drawShadowEllipse(ctx, cam, spot.x, spot.y, 0.24, 0.14, 0.28);
+      drawIsoBox(ctx, cam, spot.x - 0.12, spot.y - 0.08, 0, 0.24, 0.16, 0.12, {
+        top: awaitingParts ? '#f59e0b' : '#dc2626',
+        right: '#991b1b',
+        left: '#7f1d1d',
+      });
+      if (awaitingParts || m.spontaneousFault) {
+        const pulse = 0.55 + Math.sin(realTimeSec * 4.5) * 0.4;
+        const conePt = worldToScreen(cam, spot.x + 0.18, spot.y + 0.08, 0.28);
+        ctx.save();
+        ctx.fillStyle = `rgba(245, 158, 11, ${pulse.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(conePt.x, conePt.y, 3.2 * cam.zoom, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // Marcador físico de amostra/QA quando inspetor está atuando na linha
+    const activeQAOnLine = engine.management.employees.some(
+      (emp) =>
+        emp.active &&
+        emp.role === 'quality' &&
+        emp.shift === engine.management.activeShift &&
+        emp.qaState?.targetArea === mId &&
+        (emp.qaState.phase === 'walking' ||
+          emp.qaState.phase === 'inspecting' ||
+          emp.qaState.phase === 'collecting_sample')
+    );
+    if (activeQAOnLine) {
+      const qx = spot.x + 1.15;
+      const qy = spot.y + 0.22;
+      const pulse = 0.5 + Math.sin(realTimeSec * 3.4) * 0.25;
+      const pt = worldToScreen(cam, qx, qy, 0.02);
+      ctx.save();
+      ctx.strokeStyle = `rgba(56, 189, 248, ${pulse.toFixed(2)})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(pt.x, pt.y, 12 * cam.zoom, 6.5 * cam.zoom, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+
+function drawShiftAtmosphereOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  engine: SimulationEngine
+): void {
+  const shiftPhase = getShiftRoutinePhase(
+    engine.clock.elapsedMin,
+    engine.management.activeShift,
+    engine.management.shiftCount
+  );
+  let tint: string | null = null;
+  if (engine.management.activeShift >= 2) {
+    tint = 'rgba(15, 23, 42, 0.075)';
+  } else if (shiftPhase.id === 'shift_start') {
+    tint = 'rgba(147, 197, 253, 0.032)';
+  } else if (shiftPhase.id === 'shift_handover' || shiftPhase.id === 'closing') {
+    tint = 'rgba(245, 158, 11, 0.042)';
+  }
+  if (!tint) return;
+  ctx.save();
+  ctx.fillStyle = tint;
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
+}
+

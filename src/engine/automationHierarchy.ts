@@ -734,55 +734,158 @@ export function getPlayerAttentionItems(
     }
   }
 
-  // 3. Reincidências ou alertas urgentes não resolvidos do Supervisor
-  for (const adv of management.supervisorAdvisories ?? []) {
-    if (adv.status !== 'open') continue;
+  const lineLabel = (mId: MachineId) =>
+    mId === 'press'
+      ? `Linha 1 (${machines.press.code})`
+      : mId === 'assembly'
+        ? `Linha 2 (${machines.assembly.code})`
+        : `Linha 3 (${machines.packaging.code})`;
+
+  const handledByGroupedMachine = new Set<MachineId>();
+
+  // 3. Ocorrências recorrentes ou agrupadas por linha/máquina (evita interromper por cada pequeno evento)
+  for (const mId of ['press', 'assembly', 'packaging'] as MachineId[]) {
+    const machine = machines[mId];
+    const openAdvisories = (management.supervisorAdvisories ?? []).filter(
+      (adv) => adv.status === 'open' && adv.targetMachineId === mId
+    );
+    const openQA = (management.qaInspections ?? []).filter(
+      (rec) => (rec.status === 'open' || rec.status === 'awaiting_supervisor') && rec.area === mId
+    );
+    const activeTicket = management.maintenanceTickets.find(
+      (t) => t.machineId === mId && t.stage !== 'released' && t.stage !== 'aborted_false_alarm'
+    );
+    const recentLogsCount = management.maintenanceLogs.filter(
+      (l) => l.machineId === mId && absNow - l.completedAtMin <= 180
+    ).length;
+
+    const hasRelapseAdv = openAdvisories.some(
+      (a) => a.severity === 'urgent' || /voltou|reincid|recorrente/i.test(a.message)
+    );
+    const hasCriticalQAOnLine = openQA.some(
+      (rec) =>
+        rec.outcome === 'recurring_issue' ||
+        (rec.outcome === 'evident_defect' && (!hasFloorLead || absNow - rec.timeMin >= 8))
+    );
+
+    const alreadyBlockedAbove = items.some(
+      (i) => i.targetEntity.kind === 'machine' && i.targetEntity.machineId === mId
+    );
+    if (alreadyBlockedAbove) {
+      handledByGroupedMachine.add(mId);
+      continue;
+    }
+
+    // Só agrupa como ocorrência relevante se houver reincidência, impacto múltiplo ou bloqueio real
+    const combinedSignals = openAdvisories.length + openQA.length + (recentLogsCount >= 2 ? 1 : 0);
+    if (combinedSignals >= 2 || (hasRelapseAdv && (activeTicket || openQA.length > 0))) {
+      handledByGroupedMachine.add(mId);
+      const teamInvestigating =
+        activeTicket && openQA.length > 0
+          ? 'Manutenção e QA estão investigando.'
+          : activeTicket || recentLogsCount >= 1
+            ? 'Manutenção está investigando.'
+            : 'Supervisão e QA estão acompanhando.';
+      items.push({
+        id: `line-group-${mId}`,
+        severity: hasRelapseAdv || hasCriticalQAOnLine ? 'urgent' : 'attention',
+        category: hasCriticalQAOnLine ? 'quality' : 'machine',
+        title: `${lineLabel(mId)} apresenta falhas recorrentes`,
+        description: `${machine.name} acumulou ${combinedSignals} apontamento(s) recentes. ${teamInvestigating}`,
+        recommendedAction: 'Acompanhar diagnóstico na linha ou revisar manutenção/capacidade.',
+        targetEntity: { kind: 'machine', machineId: mId },
+      });
+    }
+  }
+
+  // Avisos críticos individuais remanescentes do Supervisor que não foram agrupados por linha
+  const nonMachineAdvisories = (management.supervisorAdvisories ?? []).filter(
+    (adv) =>
+      adv.status === 'open' &&
+      (!adv.targetMachineId || !handledByGroupedMachine.has(adv.targetMachineId)) &&
+      (adv.severity === 'urgent' || /voltou|reincid/i.test(adv.message)) &&
+      !(
+        adv.targetMachineId &&
+        items.some((i) => i.targetEntity.kind === 'machine' && i.targetEntity.machineId === adv.targetMachineId)
+      )
+  );
+  if (nonMachineAdvisories.length > 1) {
+    const first = nonMachineAdvisories[0];
+    items.push({
+      id: 'adv-grouped',
+      severity: 'urgent',
+      category: first.category === 'quality' ? 'quality' : first.category === 'people' ? 'people' : 'machine',
+      title: `Supervisão · ${nonMachineAdvisories.length} ocorrências agrupadas`,
+      description: `${first.message} (+${nonMachineAdvisories.length - 1} apontamento(s) na ronda).`,
+      recommendedAction: first.recommendedAction,
+      targetEntity: first.targetMachineId
+        ? { kind: 'machine', machineId: first.targetMachineId }
+        : first.targetEmployeeId
+          ? { kind: 'employee', employeeId: first.targetEmployeeId }
+          : { kind: 'employee', employeeId: first.supervisorId },
+    });
+  } else if (nonMachineAdvisories.length === 1) {
+    const adv = nonMachineAdvisories[0];
     const isRelapse = /voltou|reincid/i.test(adv.message);
-    if (adv.severity === 'urgent' || isRelapse) {
-      // Evita duplicar alerta se a máquina já está listada por falta de peça/material acima
-      if (adv.targetMachineId && items.some((i) => i.targetEntity.kind === 'machine' && i.targetEntity.machineId === adv.targetMachineId)) {
-        continue;
-      }
-      items.push({
-        id: `adv-${adv.id}`,
-        severity: 'urgent',
-        category: adv.category === 'quality' ? 'quality' : adv.category === 'people' ? 'people' : 'machine',
-        title: isRelapse ? 'Falha recorrente detectada' : `${adv.supervisorName}: decisão necessária`,
-        description: adv.message,
-        recommendedAction: adv.recommendedAction,
-        targetEntity: adv.targetMachineId
-          ? { kind: 'machine', machineId: adv.targetMachineId }
-          : adv.targetEmployeeId
-            ? { kind: 'employee', employeeId: adv.targetEmployeeId }
-            : { kind: 'employee', employeeId: adv.supervisorId },
-      });
-    }
+    items.push({
+      id: `adv-${adv.id}`,
+      severity: 'urgent',
+      category: adv.category === 'quality' ? 'quality' : adv.category === 'people' ? 'people' : 'machine',
+      title: isRelapse ? 'Falha recorrente detectada' : `${adv.supervisorName}: decisão necessária`,
+      description: adv.message,
+      recommendedAction: adv.recommendedAction,
+      targetEntity: adv.targetMachineId
+        ? { kind: 'machine', machineId: adv.targetMachineId }
+        : adv.targetEmployeeId
+          ? { kind: 'employee', employeeId: adv.targetEmployeeId }
+          : { kind: 'employee', employeeId: adv.supervisorId },
+    });
   }
 
-  // 4. Ocorrências graves ou recorrentes de QA ainda abertas
-  for (const rec of management.qaInspections ?? []) {
-    if (rec.status !== 'open' && rec.status !== 'awaiting_supervisor') continue;
-    const isCriticalQA =
+  // 4. Ocorrências graves ou recorrentes de QA ainda abertas (agrupadas quando múltiplas)
+  const criticalQA = (management.qaInspections ?? []).filter((rec) => {
+    if (rec.status !== 'open' && rec.status !== 'awaiting_supervisor') return false;
+    if (
+      (rec.area === 'press' || rec.area === 'assembly' || rec.area === 'packaging') &&
+      handledByGroupedMachine.has(rec.area)
+    ) {
+      return false;
+    }
+    return (
       rec.outcome === 'recurring_issue' ||
-      (rec.outcome === 'evident_defect' && (!hasFloorLead || absNow - rec.timeMin >= 8));
-    if (isCriticalQA) {
-      items.push({
-        id: `qa-${rec.id}`,
-        severity: 'urgent',
-        category: 'quality',
-        title: `Qualidade · ${rec.areaLabel}`,
-        description: rec.problemSummary,
-        recommendedAction: 'Definir retrabalho, descarte ou inspeção na causa.',
-        targetEntity: { kind: 'employee', employeeId: rec.inspectorId },
-      });
-    }
+      (rec.outcome === 'evident_defect' && (!hasFloorLead || absNow - rec.timeMin >= 8))
+    );
+  });
+  if (criticalQA.length > 1) {
+    const first = criticalQA[0];
+    items.push({
+      id: 'qa-grouped',
+      severity: 'urgent',
+      category: 'quality',
+      title: `Qualidade · ${criticalQA.length} lotes em revisão`,
+      description: `${first.areaLabel}: ${first.problemSummary} (+${criticalQA.length - 1} lote(s) em acompanhamento).`,
+      recommendedAction: 'Definir retrabalho, descarte ou inspeção nas áreas afetadas.',
+      targetEntity: { kind: 'employee', employeeId: first.inspectorId },
+    });
+  } else if (criticalQA.length === 1) {
+    const rec = criticalQA[0];
+    items.push({
+      id: `qa-${rec.id}`,
+      severity: 'urgent',
+      category: 'quality',
+      title: `Qualidade · ${rec.areaLabel}`,
+      description: rec.problemSummary,
+      recommendedAction: 'Definir retrabalho, descarte ou inspeção na causa.',
+      targetEntity: { kind: 'employee', employeeId: rec.inspectorId },
+    });
   }
 
-  // 5. Decisões estratégicas de RH (pedido de aumento, reincidência disciplinar ou posto sem reposição)
+  // 5. Decisões estratégicas de RH agrupadas quando houver múltiplas pendências
+  const hrPendingItems: PlayerAttentionItem[] = [];
   for (const emp of management.employees) {
     if (!emp.active) continue;
     if (emp.pendingRequest === 'raise') {
-      items.push({
+      hrPendingItems.push({
         id: `hr-raise-${emp.id}`,
         severity: 'attention',
         category: 'people',
@@ -793,7 +896,7 @@ export function getPlayerAttentionItems(
         managementTab: 'people',
       });
     } else if ((emp.warnings?.length ?? 0) >= 2) {
-      items.push({
+      hrPendingItems.push({
         id: `hr-warn-${emp.id}`,
         severity: 'attention',
         category: 'people',
@@ -804,6 +907,21 @@ export function getPlayerAttentionItems(
         managementTab: 'people',
       });
     }
+  }
+  if (hrPendingItems.length > 1) {
+    const first = hrPendingItems[0];
+    items.push({
+      id: 'hr-people-grouped',
+      severity: 'attention',
+      category: 'people',
+      title: `Equipe · ${hrPendingItems.length} pendências de RH`,
+      description: `${first.title} e mais ${hrPendingItems.length - 1} solicitação(ões) ou advertência(s).`,
+      recommendedAction: 'Revisar solicitações pendentes no cadastro da equipe.',
+      targetEntity: first.targetEntity,
+      managementTab: 'people',
+    });
+  } else if (hrPendingItems.length === 1) {
+    items.push(hrPendingItems[0]);
   }
 
   // 6. Posto descoberto sem operador ocioso disponível
@@ -831,39 +949,76 @@ export function getPlayerAttentionItems(
       id: `staff-gap-${first}`,
       severity: 'urgent',
       category: 'people',
-      title: `${machines[first].code} sem operador`,
-      description: 'Não há outro operador disponível no turno para assumir o posto.',
+      title:
+        uncoveredStations.length > 1
+          ? `${uncoveredStations.length} postos sem operador`
+          : `${machines[first].code} sem operador`,
+      description:
+        uncoveredStations.length > 1
+          ? `${uncoveredStations.map((m) => machines[m].code).join(', ')} estão sem operador disponível no turno.`
+          : 'Não há outro operador disponível no turno para assumir o posto.',
       recommendedAction: 'Contratar operador ou remanejar equipe.',
       targetEntity: { kind: 'machine', machineId: first },
       managementTab: 'people',
     });
   }
 
-  // 7. Contrato próximo do prazo sem estoque suficiente
-  for (const contract of management.contracts) {
-    if (contract.status !== 'active' || contract.kind !== 'sale') continue;
+  // 7. Contratos próximos do prazo ou volume contratado acima da capacidade imediata (agrupados)
+  const urgentContracts = management.contracts.filter((contract) => {
+    if (contract.status !== 'active' || contract.kind !== 'sale') return false;
     const remaining = contract.units - contract.deliveredUnits;
     const availableProduct =
       management.finishedGoodsByProduct[contract.productId] ?? management.finishedGoods;
-    if (
-      remaining > 0 &&
-      contract.deadlineMin - absNow <= 45 &&
-      availableProduct < remaining
-    ) {
+    return remaining > 0 && contract.deadlineMin - absNow <= 45 && availableProduct < remaining;
+  });
+  if (urgentContracts.length > 1) {
+    const totalMissing = urgentContracts.reduce((s, c) => s + Math.max(0, c.units - c.deliveredUnits), 0);
+    items.push({
+      id: 'contract-grouped',
+      severity: 'urgent',
+      category: 'contract',
+      title: `${urgentContracts.length} contratos próximos do prazo`,
+      description: `${totalMissing} unidades ainda precisam ser entregues em janelas curtas.`,
+      recommendedAction: 'Priorizar despacho ou ampliar capacidade produtiva.',
+      targetEntity: { kind: 'dispatch_stock' },
+      managementTab: 'contracts',
+    });
+  } else if (urgentContracts.length === 1) {
+    const contract = urgentContracts[0];
+    const remaining = contract.units - contract.deliveredUnits;
+    const availableProduct =
+      management.finishedGoodsByProduct[contract.productId] ?? management.finishedGoods;
+    items.push({
+      id: `contract-${contract.id}`,
+      severity: 'urgent',
+      category: 'contract',
+      title: `Prazo curto: ${contract.partner}`,
+      description: `Faltam ${remaining} un. e estoque pronto tem ${availableProduct} un.`,
+      recommendedAction: 'Priorizar despacho ou negociar prorrogação.',
+      targetEntity: { kind: 'dispatch_stock' },
+      managementTab: 'contracts',
+    });
+  } else {
+    const pendingBacklog = management.contracts
+      .filter((c) => c.status === 'active' && c.kind === 'sale')
+      .reduce((sum, c) => sum + Math.max(0, c.units - c.deliveredUnits), 0);
+    const auxCapacity = management.installedAuxMachines.filter((a) => a.installRemainingMin <= 0).length;
+    const estRemainingCapacity = 42 * management.shiftCount + auxCapacity * 28;
+    if (pendingBacklog > estRemainingCapacity && management.expansionLevel < 3) {
       items.push({
-        id: `contract-${contract.id}`,
-        severity: 'urgent',
+        id: 'contract-capacity',
+        severity: 'attention',
         category: 'contract',
-        title: `Prazo curto: ${contract.partner}`,
-        description: `Faltam ${remaining} un. e estoque pronto tem ${availableProduct} un.`,
-        recommendedAction: 'Priorizar despacho ou negociar prorrogação.',
+        title: `Capacidade pressionada (${pendingBacklog} un.)`,
+        description: 'Carteira de contratos ativa supera o ritmo confortável da planta atual.',
+        recommendedAction: 'Avaliar máquinas extras, ampliação ou turno adicional.',
         targetEntity: { kind: 'dispatch_stock' },
         managementTab: 'contracts',
       });
     }
   }
 
-  // 8. Instalação parada que excede orçamento automático ou sem equipe para atender
+  // 8. Instalações paradas que excedem orçamento automático ou sem equipe (agrupadas quando múltiplas)
   const hasFacilityMaintainers = management.employees.some(
     (e) =>
       e.active &&
@@ -874,6 +1029,7 @@ export function getPlayerAttentionItems(
         e.role === 'manager') &&
       isEmployeeAvailableForDuty(e)
   );
+  const brokenFacilities: Array<{ id: string; name: string; issue: string; cost: number }> = [];
   for (const fac of management.facilities) {
     if (!fac.issue || fac.repairRemainingMin > 0) continue;
     const cost = 180 + Math.round(fac.issueSeverity * 120);
@@ -887,17 +1043,32 @@ export function getPlayerAttentionItems(
       cost > maxAutoRepair ||
       management.cash < cost + getEffectiveCashReserve(management)
     ) {
-      items.push({
-        id: `fac-${fac.id}`,
-        severity: 'attention',
-        category: 'facility',
-        title: `${fac.name} precisa de reparo`,
-        description: fac.issue,
-        recommendedAction: `Autorizar reparo (R$ ${cost}).`,
-        targetEntity: { kind: 'facility', facilityId: fac.id },
-        managementTab: 'structure',
-      });
+      brokenFacilities.push({ id: fac.id, name: fac.name, issue: fac.issue, cost });
     }
+  }
+  if (brokenFacilities.length > 1) {
+    items.push({
+      id: 'fac-grouped',
+      severity: 'attention',
+      category: 'facility',
+      title: `Instalações · ${brokenFacilities.length} reparos pendentes`,
+      description: `${brokenFacilities[0].name} e mais ${brokenFacilities.length - 1} sala(s) aguardam liberação de reparo.`,
+      recommendedAction: 'Autorizar reparos prediais no painel da estrutura.',
+      targetEntity: { kind: 'facility', facilityId: brokenFacilities[0].id },
+      managementTab: 'structure',
+    });
+  } else if (brokenFacilities.length === 1) {
+    const fac = brokenFacilities[0];
+    items.push({
+      id: `fac-${fac.id}`,
+      severity: 'attention',
+      category: 'facility',
+      title: `${fac.name} precisa de reparo`,
+      description: fac.issue,
+      recommendedAction: `Autorizar reparo (R$ ${fac.cost}).`,
+      targetEntity: { kind: 'facility', facilityId: fac.id },
+      managementTab: 'structure',
+    });
   }
 
   // Deduplica por ID mantendo prioridade urgente primeiro

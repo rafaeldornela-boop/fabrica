@@ -1,4 +1,5 @@
 import React from 'react';
+import { getShiftRoutinePhase } from '../engine/clock';
 import { formatShiftTime } from '../engine/formatters';
 import { OrderState, SpeedMultiplier } from '../engine/types';
 import { PackageIcon, VolumeOffIcon, VolumeOnIcon } from './Icons';
@@ -29,7 +30,8 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
   onTapOrderSummary,
 }) => {
   const shiftPercent = Math.min(100, (elapsedMin / shiftDurationMin) * 100);
-  const currentShift = Math.min(shiftCount, Math.floor(elapsedMin / 480) + 1);
+  const currentShift = Math.min(shiftCount, Math.floor(elapsedMin / 480) + 1) as 1 | 2 | 3;
+  const routinePhase = getShiftRoutinePhase(elapsedMin, currentShift, shiftCount);
 
   // Resume apenas o próximo pedido ativo (ou último do turno) em formato numérico compacto
   const activeOrder =
@@ -60,18 +62,22 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
       className="fixed top-0 left-0 right-0 z-20 pointer-events-none px-2.5 pt-2 sm:px-4 sm:pt-3"
     >
       <div className="flex items-center justify-between gap-2">
-        {/* Esquerda: Relógio contínuo compacto + 1x/3x (nunca pausa) */}
+        {/* Esquerda: Relógio contínuo compacto + rotina do turno + 1x/3x */}
         <div className="pointer-events-auto flex items-center gap-2 bg-[#111722]/94 border border-[#94a3b8]/18 rounded-lg px-2.5 py-1 shadow-[0_4px_16px_rgba(0,0,0,0.36)]">
-          <div className="flex flex-col min-w-[58px]">
-            <div className="flex items-baseline gap-1">
+          <div className="flex flex-col min-w-[66px]">
+            <div className="flex items-baseline gap-1.5">
               <span
                 data-testid="shift-clock"
                 className="font-mono tabular-nums text-[17px] sm:text-xl font-bold leading-none text-[#f3f6fa]"
               >
                 {formatShiftTime(elapsedMin)}
               </span>
+              <span className="hidden sm:inline text-[10px] font-medium text-[#94a3b8] whitespace-nowrap">
+                {shiftCount > 1 ? `T${currentShift} · ` : ''}
+                {routinePhase.label}
+              </span>
               {shiftCount > 1 && (
-                <span className="font-mono tabular-nums text-[10px] text-[#8d9cb0]">
+                <span className="sm:hidden font-mono tabular-nums text-[10px] text-[#8d9cb0]">
                   T{currentShift}
                 </span>
               )}

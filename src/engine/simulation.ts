@@ -4289,6 +4289,7 @@ export class SimulationEngine {
         ? 0.85
         : Math.min(0.8, defectPressure * 0.6);
 
+    const directiveEffects = this.getDirectiveOperationalEffects();
     updateMachineInternalMetrics(
       this.machines,
       this.incident.misalignment,
@@ -4296,7 +4297,8 @@ export class SimulationEngine {
       defectPressure,
       packStarvedRatio,
       this.factoryIssues,
-      this.getAbsoluteNowMin()
+      this.getAbsoluteNowMin(),
+      directiveEffects.wearMult
     );
 
     this.syncMachineAssignedEmployees();
@@ -4323,7 +4325,8 @@ export class SimulationEngine {
       this.clock.elapsedMin, dt, this.factoryIssues, this.management.workerFatigue,
       this.management.workerMorale, this.management.supervisorsOnDuty, supervisorInitiative,
       this.management.facilities, this.management.cleanersOnDuty, linkedEmployees,
-      this.management.overtimeUntilMin >= absNow, absNow, supervision
+      this.management.overtimeUntilMin >= absNow, absNow, supervision,
+      this.management.directives ?? []
     );
     for (const workerId of ['marcos', 'clara', 'tiago'] as WorkerId[]) {
       const current = this.workers[workerId].behavior;
@@ -4335,25 +4338,15 @@ export class SimulationEngine {
           emp.breakBehavior = current as EmployeeState['breakBehavior'];
         }
       }
-      const awayList = ['coffee_break', 'chatting', 'bathroom', 'napping', 'slacking', 'wandering', 'loitering', 'seeking_colleague'];
-      const wasBreak = awayList.includes(behaviorBefore[workerId]);
-      const isBreak = awayList.includes(current);
-      if (!wasBreak && isBreak) {
+      const improperAway = ['napping', 'slacking', 'loitering'];
+      const wasImproper = improperAway.includes(behaviorBefore[workerId]);
+      const isImproper = improperAway.includes(current);
+      if (!wasImproper && isImproper) {
         const desc =
-          current === 'coffee_break'
-            ? 'Foi tomar café. A estação fica temporariamente sem acompanhamento.'
-            : current === 'chatting' || current === 'seeking_colleague'
-              ? 'Parou para conversar com um colega.'
-              : current === 'napping'
-                ? 'Foi cochilar na área de descanso.'
-                : current === 'slacking' || current === 'loitering' || current === 'wandering'
-                  ? 'Deu uma escapada do posto.'
-                  : 'Foi ao banheiro.';
-        this.emitTimelineEvent({ timeMin: this.clock.elapsedMin, category: 'management', title: `${this.workers[workerId].name} saiu do posto`, description: desc });
-      }
-      if (wasBreak && !isBreak && current !== 'resting' && current !== 'day_off' && current !== 'refusing') {
-        // Retorno natural de pausa não gera advertência fantasma nem inventa ação de supervisor à distância;
-        // abordagens reais de ausência são registradas fisicamente por stepSupervisors.
+          current === 'napping'
+            ? 'Foi cochilar na área de descanso.'
+            : 'Deu uma escapada do posto.';
+        this.emitTimelineEvent({ timeMin: this.clock.elapsedMin, category: 'management', title: `${this.workers[workerId].name} ausentou-se do posto`, description: desc });
       }
     }
 
@@ -4633,6 +4626,37 @@ export class SimulationEngine {
     });
   }
 
+  private getDirectiveOperationalEffects(): {
+    speedMult: number;
+    wearMult: number;
+    defectMult: number;
+  } {
+    const directives = this.management.directives ?? [];
+    const isProductionRush =
+      directives.includes('production') &&
+      !directives.includes('quality') &&
+      !directives.includes('safety');
+    const isQualityPace = directives.includes('quality');
+    const isCostCut = directives.includes('cost');
+    const pendingContractUnits = this.management.contracts
+      .filter((c) => c.status === 'active' && c.kind === 'sale')
+      .reduce((sum, c) => sum + Math.max(0, c.units - c.deliveredUnits), 0);
+    const highContractLoad = pendingContractUnits >= 45;
+
+    return {
+      speedMult:
+        (isProductionRush ? 1.07 : isQualityPace ? 0.96 : 1.0) *
+        (highContractLoad && directives.includes('delivery') ? 1.04 : 1.0),
+      wearMult:
+        (isProductionRush ? 1.2 : isQualityPace ? 0.85 : 1.0) *
+        (isCostCut ? 1.1 : 1.0) *
+        (highContractLoad ? 1.08 : 1.0),
+      defectMult:
+        (isProductionRush ? 1.12 : isQualityPace ? 0.84 : 1.0) *
+        (isCostCut ? 1.06 : 1.0),
+    };
+  }
+
   private updateEmployeeBubbles(absNow: number): void {
     const activeShift = this.management.activeShift;
     const shiftStaff = this.management.employees.filter((emp) => emp.active);
@@ -4655,6 +4679,8 @@ export class SimulationEngine {
           incident: this.incident,
           issues: this.factoryIssues,
           absNowMin: absNow,
+          management: this.management,
+          elapsedMin: this.clock.elapsedMin,
         });
         if (bubble) {
           emp.activeBubble = bubble;
@@ -4807,9 +4833,10 @@ export class SimulationEngine {
       if (m.spontaneousFault || m.status !== 'RUNNING' || m.installRemainingMin > 0 || m.downtimeRemainingMin > 0) continue;
       const comm = computeCommissioningPenalties(m.commissioningChecklist);
       const rollBase = Math.floor(absNow * 17 + m.totalProcessed * 23 + idx * 97) % 10000;
+      const directiveWear = this.getDirectiveOperationalEffects().wearMult;
       const perMinRate = Math.max(
         0.08,
-        0.22 + m.wear * 0.045 + comm.wearPendingRatio * 1.4 - this.management.mechanicsOnDuty * 0.35
+        (0.22 + m.wear * 0.045 + comm.wearPendingRatio * 1.4) * directiveWear - this.management.mechanicsOnDuty * 0.35
       );
       const chanceThreshold = Math.round(perMinRate * 6);
       if (chanceThreshold > 0 && rollBase < chanceThreshold) {
@@ -5047,6 +5074,7 @@ export class SimulationEngine {
     const pressComm = computeCommissioningPenalties(press.commissioningChecklist);
     const pressOp = this.getStationOperatorFactor('press');
     const pressFaultSlow = press.spontaneousFault ? 1 - press.spontaneousFault.severity * 0.22 : 1;
+    const directiveEffects = this.getDirectiveOperationalEffects();
     press.status = press.downtimeRemainingMin > 0 ? 'MAINTENANCE' : 'RUNNING';
     const effFactor =
       Math.max(0.5, 1 - (this.incident.misalignment / 100) * 0.4) *
@@ -5055,6 +5083,7 @@ export class SimulationEngine {
       press.speedMultiplier *
       pressOp.speedMultiplier *
       pressFaultSlow *
+      directiveEffects.speedMult *
       (1 + pressUpg.speedBonus) /
       product.cycleMultiplier;
     press.cycleProgress += (dt / press.cycleDurationMin) * effFactor;
@@ -5082,7 +5111,8 @@ export class SimulationEngine {
       const defectRate = Math.max(
         0.002,
         ((getPressDefectProbability(this.incident.misalignment) + operatorError + pressComm.qualityPenaltyRate + fallbackDefect + faultDefect) *
-          product.defectMultiplier -
+          product.defectMultiplier *
+          directiveEffects.defectMult -
           researchReduction) *
           qualityFactor
       );
@@ -5327,6 +5357,7 @@ export class SimulationEngine {
     const asmFaultSlow = asm.spontaneousFault ? 1 - asm.spontaneousFault.severity * 0.22 : 1;
     const product = getProductDefinition(this.assemblyCurrentItem?.productId ?? this.management.currentProduct);
     asm.status = asm.downtimeRemainingMin > 0 ? 'MAINTENANCE' : 'RUNNING';
+    const directiveEffects = this.getDirectiveOperationalEffects();
     const airLeak = this.factoryIssues.assemblyLeak;
     const inputPenalty = this.assemblyCurrentItem?.defective ? 0.68 : 1.0;
     const speedFactor =
@@ -5337,6 +5368,7 @@ export class SimulationEngine {
       asm.speedMultiplier *
       asmOp.speedMultiplier *
       asmFaultSlow *
+      directiveEffects.speedMult *
       (1 + asmUpg.speedBonus) /
       product.cycleMultiplier;
     asm.cycleProgress += (dt / asm.cycleDurationMin) * speedFactor;
@@ -5362,6 +5394,7 @@ export class SimulationEngine {
             asmComm.qualityPenaltyRate +
             faultDefect +
             (maintenanceFactor < 1 ? (maintenanceFactor < 0.5 ? 0.08 : 0.03) : 0)) *
+            directiveEffects.defectMult *
             qualityFactor
         );
         this.assemblyLeakDefectAccumulator += leakDefectChance;
@@ -5687,6 +5720,7 @@ export class SimulationEngine {
     const product = getProductDefinition(this.packagingCurrentItem?.productId ?? this.management.currentProduct);
     const outputCongestionFactor =
       this.management.logisticsZones.packagingOutputBoxes >= 22 ? 0.74 : 1;
+    const directiveEffects = this.getDirectiveOperationalEffects();
     const bearingFactor =
       Math.max(0.55, 1 - this.factoryIssues.packagingBearingWear * 0.0036) *
       this.management.productivityMultiplier *
@@ -5695,6 +5729,7 @@ export class SimulationEngine {
       packOp.speedMultiplier *
       packFaultSlow *
       outputCongestionFactor *
+      directiveEffects.speedMult *
       (1 + packUpg.speedBonus) /
       product.cycleMultiplier;
     pack.cycleProgress += (dt / pack.cycleDurationMin) * bearingFactor;
@@ -5722,6 +5757,7 @@ export class SimulationEngine {
           packComm.qualityPenaltyRate +
           faultDefect +
           (maintenanceFactor < 1 ? (maintenanceFactor < 0.5 ? 0.075 : 0.03) : 0)) *
+        directiveEffects.defectMult *
         qualityFactor;
       this.bearingDefectAccumulator += sealDefectChance;
       const badSeal = this.bearingDefectAccumulator >= 1;
@@ -5875,9 +5911,10 @@ export class SimulationEngine {
           this.lastSpontaneousFaultAtMin = absNow;
         }
       }
+      const directiveEffects = this.getDirectiveOperationalEffects();
       const faultPenalty = unit.faultKind ? 0.76 : 1.0;
       const wearSpeed = Math.max(0.55, 1 - unit.wear * 0.0048) * faultPenalty;
-      const plantFactor = 0.72 + this.management.productivityMultiplier * 0.28;
+      const plantFactor = (0.72 + this.management.productivityMultiplier * 0.28) * directiveEffects.speedMult;
       unit.cycleProgress += (dt / (unit.cycleDurationMin * product.cycleMultiplier)) * wearSpeed * plantFactor;
 
       if (unit.cycleProgress >= 1) {
@@ -5894,10 +5931,10 @@ export class SimulationEngine {
           );
         }
         unit.totalProcessed += 1;
-        unit.wear = Math.min(92, unit.wear + def.wearPerCycle * prevMaint / Math.max(1, 1 + this.management.mechanicsOnDuty * 0.15));
+        unit.wear = Math.min(92, unit.wear + (def.wearPerCycle * prevMaint * directiveEffects.wearMult) / Math.max(1, 1 + this.management.mechanicsOnDuty * 0.15));
         unit.condition = Math.max(18, Math.round(100 - unit.wear * 0.88));
 
-        const defectProb = Math.max(0.005, (1 - def.qualityRate) * product.defectMultiplier + Math.max(0, unit.wear - 55) * 0.003 + (unit.faultKind ? 0.025 : 0));
+        const defectProb = Math.max(0.005, ((1 - def.qualityRate) * product.defectMultiplier + Math.max(0, unit.wear - 55) * 0.003 + (unit.faultKind ? 0.025 : 0)) * directiveEffects.defectMult);
         const roll = ((unit.totalProcessed * 41 + unit.bayIndex * 19) % 100) / 100;
         if (roll < defectProb) {
           unit.defectsGenerated += 1;

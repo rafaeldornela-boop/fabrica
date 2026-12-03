@@ -440,9 +440,11 @@ export function generateDemandLogisticsTasks(
     }
   }
 
-  // 4. Saída da embalagem -> Expedição
-  if (z.packagingOutputBoxes >= 4) {
-    const desiredQty = Math.min(Math.floor(z.packagingOutputBoxes), 20);
+  // 4. Saída da embalagem -> Expedição (expansão e produção paralela elevam cadência logística)
+  const expansionScale = state.expansionLevel + state.installedAuxMachines.filter((m) => m.installRemainingMin <= 0).length;
+  const outputThreshold = expansionScale >= 1 ? 3 : 4;
+  if (z.packagingOutputBoxes >= outputThreshold) {
+    const desiredQty = Math.min(Math.floor(z.packagingOutputBoxes), expansionScale >= 1 ? 24 : 20);
     const desiredPriority: LogisticsTaskPriority =
       z.packagingOutputBoxes >= 14 ? 'urgent' : z.packagingOutputBoxes >= 9 ? 'high' : 'normal';
     const existingQueued = state.logisticsTasks.find(
@@ -467,6 +469,9 @@ export function generateDemandLogisticsTasks(
         absNow,
       });
     }
+  }
+  if (state.warehouse && expansionScale >= 1 && (z.receivingDockRaw >= 18 || z.packagingOutputBoxes >= 14)) {
+    state.warehouse.aisleCongested = true;
   }
 
   // 5. Pulmão intermediário cheio -> Almoxarifado geral

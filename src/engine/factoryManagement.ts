@@ -1316,6 +1316,12 @@ export function updateManagement(
   state.activeShift = getActiveShift(elapsedMin, state.shiftCount);
   if (state.activeShift !== previousShift) {
     emitManagementEvent(emit, elapsedMin, 'management', `Início do turno ${state.activeShift}`, `A nova equipe assumiu. A escala deste horário passa a comandar a produtividade e os custos de pessoal.`);
+    for (const incoming of state.employees) {
+      if (incoming.active && !incoming.linkedWorkerId && incoming.shift === state.activeShift) {
+        incoming.worldX = 5.55;
+        incoming.worldY = 8.62;
+      }
+    }
   }
 
   const completedShift = Math.min(state.shiftCount, Math.floor(elapsedMin / 480));
@@ -1369,6 +1375,10 @@ export function updateManagement(
     }
   }
 
+  const directives = state.directives ?? [];
+  const costFocus = directives.includes('cost');
+  const productionFocus = directives.includes('production');
+
   for (const employee of state.employees) {
     if (!employee.active || employee.linkedWorkerId) continue;
     if (!employee.condition) {
@@ -1391,6 +1401,8 @@ export function updateManagement(
         overtimeActive: employee.overtimeUntilMin >= absoluteTimeMin,
         machineFault: false,
         personality: employee.personality,
+        costFocus,
+        productionFocus,
       });
       employee.condition.warningsCount = employee.warnings.length;
       if (employee.pressuredUntilMin > absoluteTimeMin && employee.condition.stress >= 68 && !employee.pendingRequest) {
@@ -1501,23 +1513,19 @@ export function updateManagement(
         }
         employee.breakStartedAtMin = absoluteTimeMin;
         employee.nextBreakAtMin = absoluteTimeMin + 112 + (seed % 38);
-        const reason =
-          employee.breakBehavior === 'bathroom'
-            ? 'foi ao banheiro'
-            : employee.breakBehavior === 'coffee_break'
-              ? 'saiu para tomar café'
-              : employee.breakBehavior === 'napping'
-                ? 'parou para cochilar no descanso'
-                : employee.breakBehavior === 'slacking'
-                  ? 'está enrolando fora do posto'
-                  : employee.breakBehavior === 'seeking_colleague'
-                    ? 'foi procurar um colega para conversar'
-                    : employee.breakBehavior === 'wandering'
-                      ? 'saiu andando pelo galpão'
-                      : employee.breakBehavior === 'loitering'
-                        ? 'ficou peruando longe do posto'
-                        : 'parou para conversar';
-        emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} ${reason}`, 'O posto fica temporariamente sem cobertura até o retorno do funcionário ou a intervenção de um supervisor.');
+        if (
+          employee.breakBehavior === 'napping' ||
+          employee.breakBehavior === 'slacking' ||
+          employee.breakBehavior === 'loitering'
+        ) {
+          const reason =
+            employee.breakBehavior === 'napping'
+              ? 'parou para cochilar no descanso'
+              : employee.breakBehavior === 'slacking'
+                ? 'está enrolando fora do posto'
+                : 'ficou peruando longe do posto';
+          emitManagementEvent(emit, elapsedMin, 'management', `${employee.name} ${reason}`, 'O posto fica temporariamente sem cobertura até o retorno do funcionário ou a intervenção de um supervisor.');
+        }
       }
     }
   }

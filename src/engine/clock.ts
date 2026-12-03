@@ -2,6 +2,39 @@ import { SpeedMultiplier } from './types';
 
 export const SHIFT_DURATION_MIN = 480; // 08:00 até 16:00 (turno de 8 horas)
 
+export type ShiftRoutinePhaseId =
+  | 'shift_start'
+  | 'production'
+  | 'break_rotation'
+  | 'shift_handover'
+  | 'closing';
+
+export interface ShiftRoutinePhase {
+  id: ShiftRoutinePhaseId;
+  label: string;
+  minuteInShift: number;
+}
+
+export function getShiftRoutinePhase(
+  elapsedMin: number,
+  activeShift: 1 | 2 | 3,
+  shiftCount: 1 | 2 | 3
+): ShiftRoutinePhase {
+  const minuteInShift = Math.max(0, elapsedMin - (activeShift - 1) * SHIFT_DURATION_MIN);
+  if (minuteInShift < 12) {
+    return { id: 'shift_start', label: 'Início do expediente', minuteInShift };
+  }
+  if (minuteInShift >= 190 && minuteInShift < 275) {
+    return { id: 'break_rotation', label: 'Rodízio de pausas', minuteInShift };
+  }
+  if (minuteInShift >= 462) {
+    return activeShift < shiftCount
+      ? { id: 'shift_handover', label: 'Troca de turno', minuteInShift }
+      : { id: 'closing', label: 'Encerramento', minuteInShift };
+  }
+  return { id: 'production', label: 'Produção em curso', minuteInShift };
+}
+
 /**
  * Relógio contínuo do turno.
  * Regra fundamental: o tempo nunca pausa durante a jogabilidade.

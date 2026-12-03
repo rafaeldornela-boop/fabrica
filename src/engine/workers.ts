@@ -6,6 +6,7 @@ import {
   isEmployeeAvailableForDuty,
   resolveEmployeeCapability,
 } from './employeeEngine';
+import { getShiftRoutinePhase } from './clock';
 import { stepCorridorWalker } from './pathfinding';
 import {
   EmployeeBubble,
@@ -17,6 +18,7 @@ import {
   MachineId,
   MachineState,
   MaintenanceTicket,
+  ManagementState,
   OperatorCondition,
   WorkerBehavior,
   WorkerId,
@@ -624,8 +626,10 @@ export function generateSpontaneousBubble(params: {
   incident: IncidentState;
   issues: FactoryIssues;
   absNowMin: number;
+  management?: ManagementState;
+  elapsedMin?: number;
 }): EmployeeBubble | null {
-  const { employee, allEmployees, machines, incident, issues, absNowMin } = params;
+  const { employee, allEmployees, machines, incident, issues, absNowMin, management, elapsedMin } = params;
   if (!employee.active || employee.onDayOff) return null;
   const behavior = employee.breakBehavior ?? 'working';
   if (behavior === 'day_off' || behavior === 'training') return null;
@@ -726,6 +730,72 @@ export function generateSpontaneousBubble(params: {
     return employee.personality === 'grumpy' || employee.personality === 'talkative'
       ? make('Tá fazendo uns 50 graus aqui dentro!', 'complaint', true)
       : make('Calor demais nesse posto...', 'complaint', false);
+  }
+
+  // Rumores e informações espontâneas ligadas ao momento real da empresa (sem virar tarefa obrigatória)
+  const rumorTurn = Math.floor(absNowMin) + employee.id.charCodeAt(employee.id.length - 1);
+  if (management && rumorTurn % 3 === 1) {
+    const rumors: string[] = [];
+    const activeSaleContracts = management.contracts.filter(
+      (c) => c.status === 'active' && c.kind === 'sale'
+    );
+    const pendingSaleUnits = activeSaleContracts.reduce(
+      (sum, c) => sum + Math.max(0, c.units - c.deliveredUnits),
+      0
+    );
+    const directives = management.directives ?? [];
+    const shiftPhase = getShiftRoutinePhase(
+      elapsedMin ?? management.currentTimeMin ?? absNowMin,
+      management.activeShift,
+      management.shiftCount
+    );
+
+    if (
+      management.logisticsZones.expeditionBoxes >= 14 ||
+      (management.trip.active && management.trip.phase === 'return') ||
+      activeSaleContracts.some((c) => c.deadlineMin - absNowMin <= 70 && c.deliveredUnits < c.units)
+    ) {
+      rumors.push('O pessoal da expedição tá reclamando dos atrasos dos caminhões.');
+    }
+    if (
+      management.expansionLevel >= 1 ||
+      management.installedAuxMachines.length >= 1 ||
+      management.warehouse?.aisleCongested ||
+      management.logisticsTasks.length >= 2
+    ) {
+      rumors.push('Com a fábrica maior, a logística do corredor ficou bem mais apertada.');
+    }
+    if (
+      directives.includes('production') &&
+      (machines.press.wear >= 40 ||
+        machines.assembly.wear >= 40 ||
+        management.maintenanceTickets.length > 0 ||
+        management.qaMetrics.escapedDefectiveBoxes > 0)
+    ) {
+      rumors.push('Esse ritmo forte tá fazendo manutenção e QA correrem dobrado.');
+    }
+    if (
+      directives.includes('cost') &&
+      (management.workerFatigue >= 30 || employee.condition.stress >= 48)
+    ) {
+      rumors.push('Segurando custos desse jeito, o turno começa a sentir sobrecarga.');
+    }
+    if (pendingSaleUnits >= 45 || activeSaleContracts.length >= 2) {
+      rumors.push('Contrato grande entrou na fila — vai exigir mais capacidade da linha.');
+    }
+    if (shiftPhase.id === 'shift_start') {
+      rumors.push('Chegando pro turno e conferindo a linha antes de embalar.');
+    } else if (shiftPhase.id === 'break_rotation') {
+      rumors.push('Hora boa pra revezar um café rápido sem parar a produção.');
+    } else if (shiftPhase.id === 'shift_handover') {
+      rumors.push('Já organizando a passagem de bastão pro próximo turno.');
+    } else if (shiftPhase.id === 'closing') {
+      rumors.push('Últimos lotes antes de encerrar o expediente de hoje.');
+    }
+    if (rumors.length > 0) {
+      const idx = (seed + employee.name.charCodeAt(0)) % rumors.length;
+      return make(rumors[idx], 'chatter', false);
+    }
   }
 
   const randomEveryday = [
@@ -980,6 +1050,8 @@ export function evolveConditionStep(
     overtimeActive: boolean;
     machineFault: boolean;
     personality: WorkerPersonality;
+    costFocus?: boolean;
+    productionFocus?: boolean;
   }
 ): void {
   const {
@@ -995,6 +1067,8 @@ export function evolveConditionStep(
     overtimeActive,
     machineFault,
     personality,
+    costFocus = false,
+    productionFocus = false,
   } = params;
 
   const active = (t: FacilityState['type']) =>
@@ -1046,13 +1120,14 @@ export function evolveConditionStep(
   cond.hunger = Math.max(0, Math.min(100, cond.hunger + dt * hungerGain));
 
   const shiftSleepMult = shift === 3 ? 1.45 : shift === 2 ? 1.18 : 1.0;
+  const paceLoadMult = (costFocus ? 1.1 : 1) * (productionFocus ? 1.07 : 1);
   const sleepGain = isNapping
     ? -0.9
     : isResting
       ? hasRest
         ? -0.85
         : -0.42
-      : 0.11 * shiftSleepMult * (overtimeActive ? 1.55 : 1) * (1 - comfortRelief * 0.3);
+      : 0.11 * shiftSleepMult * paceLoadMult * (overtimeActive ? 1.55 : 1) * (1 - comfortRelief * 0.3);
   cond.sleep = Math.max(0, Math.min(100, cond.sleep + dt * sleepGain));
 
   const wcGain = isWc ? -2.8 : 0.13;
@@ -1070,6 +1145,8 @@ export function evolveConditionStep(
       ? -0.18
       : (0.045 +
           (pressured ? 0.34 : 0) +
+          (costFocus ? 0.032 : 0) +
+          (productionFocus ? 0.018 : 0) +
           (overtimeActive ? 0.12 : 0) +
           (machineFault ? 0.08 : 0) -
           (hasRec ? 0.03 : 0) -
@@ -1079,7 +1156,7 @@ export function evolveConditionStep(
 
   const discomfortRate = isResting
     ? -0.55
-    : 0.085 * (1 - comfortRelief * 0.75) - (hasLocker ? 0.015 : 0) - cleanersOnDuty * 0.008;
+    : 0.085 * (costFocus ? 1.14 : 1) * (1 - comfortRelief * 0.75) - (hasLocker ? 0.015 : 0) - cleanersOnDuty * 0.008;
   cond.discomfort = Math.max(0, Math.min(100, cond.discomfort + dt * discomfortRate));
 
   const targetMotivation = Math.max(
@@ -1114,7 +1191,8 @@ export function updateWorkers(
   linkedEmployees: Partial<Record<WorkerId, EmployeeState>> = {},
   overtimeActive = false,
   absoluteNowMin = elapsedMin,
-  supervisorEffect?: SupervisorTeamEffect
+  supervisorEffect?: SupervisorTeamEffect,
+  directives: string[] = []
 ): void {
   const phaseIndex = Math.floor(elapsedMin / 4.5);
   const remember = (worker: WorkerState, note: string) => {
@@ -1179,6 +1257,8 @@ export function updateWorkers(
       overtimeActive,
       machineFault: Boolean(machine.spontaneousFault),
       personality: worker.personality,
+      costFocus: directives.includes('cost'),
+      productionFocus: directives.includes('production'),
     });
 
     if (emp) {
@@ -1191,7 +1271,7 @@ export function updateWorkers(
     }
   }
 
-  // Pausas e rotinas espontâneas moduladas por conforto, personalidade e condição interna.
+  // Pausas em rodízio e necessidades naturais (sem esvaziar todas as estações ao mesmo tempo).
   const previousBreakSlot = Math.floor(Math.max(0, elapsedMin - gameDt) / 105);
   const currentBreakSlot = Math.floor(elapsedMin / 105);
   if (currentBreakSlot > previousBreakSlot && currentBreakSlot > 0) {
@@ -1209,15 +1289,24 @@ export function updateWorkers(
     const isDedicated =
       worker.personality === 'dedicated' || worker.personality === 'responsible';
 
+    const alreadyAnotherAway = Object.values(workers).some(
+      (other) =>
+        other.id !== worker.id &&
+        ['coffee_break', 'bathroom', 'chatting', 'resting', 'napping', 'slacking'].includes(other.behavior)
+    );
+    const minuteInShift = elapsedMin % 480;
+    const inMidShiftRotation = minuteInShift >= 190 && minuteInShift < 275;
     const needBreak =
       effectiveFatigue > (isDedicated ? 26 : 18) ||
       cond.sleep > 58 ||
       cond.bathroom > 65 ||
       cond.hunger > 62 ||
+      (inMidShiftRotation && !alreadyAnotherAway && !directives.includes('cost')) ||
       (isSlackerish && effectiveFatigue > 12);
 
     if (
       !worker.onDayOff &&
+      (!alreadyAnotherAway || cond.bathroom >= 72 || cond.sleep >= 72) &&
       !['coffee_break', 'chatting', 'bathroom', 'repairing', 'resting', 'napping', 'slacking', 'wandering', 'loitering', 'seeking_colleague', 'refusing', 'training', 'day_off'].includes(
         worker.behavior
       ) &&

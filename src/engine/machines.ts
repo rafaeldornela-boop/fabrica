@@ -225,7 +225,8 @@ export function updateMachineInternalMetrics(
   assemblyDefectPressure: number,
   packagingStarvedRatio: number,
   issues?: FactoryIssues,
-  absoluteNowMin = 0
+  absoluteNowMin = 0,
+  paceWearMultiplier = 1
 ): void {
   const press = machines.press;
   const assembly = machines.assembly;
@@ -248,7 +249,7 @@ export function updateMachineInternalMetrics(
     press.vibration = Math.max(0.4, press.vibration - gameDt * 1.2);
     press.efficiency = 0;
   } else {
-    const pressWearMult = press.wearMultiplier * pressUpg.wearFactor * pressComm.wearFactor;
+    const pressWearMult = press.wearMultiplier * pressUpg.wearFactor * pressComm.wearFactor * paceWearMultiplier;
     const faultSev = press.spontaneousFault?.severity ?? 0;
     const targetTemp =
       44 +
@@ -304,7 +305,7 @@ export function updateMachineInternalMetrics(
   } else {
     const leak = issues?.assemblyLeak ?? 0;
     const faultSev = assembly.spontaneousFault?.severity ?? 0;
-    const asmWearMult = assembly.wearMultiplier * asmUpg.wearFactor * asmComm.wearFactor;
+    const asmWearMult = assembly.wearMultiplier * asmUpg.wearFactor * asmComm.wearFactor * paceWearMultiplier;
     const targetTemp =
       41 + assemblyDefectPressure * 5.5 + leak * 0.11 + faultSev * 9 + asmComm.wearPendingRatio * 2.5;
     const targetVib =
@@ -349,7 +350,7 @@ export function updateMachineInternalMetrics(
   } else {
     const bearing = issues?.packagingBearingWear ?? 0;
     const faultSev = packaging.spontaneousFault?.severity ?? 0;
-    const packWearMult = packaging.wearMultiplier * packUpg.wearFactor * packComm.wearFactor;
+    const packWearMult = packaging.wearMultiplier * packUpg.wearFactor * packComm.wearFactor * paceWearMultiplier;
     const targetEff =
       packaging.status === 'STARVED' || packaging.status === 'NO_MATERIAL'
         ? Math.max(35, 76 - packagingStarvedRatio * 24 - bearing * 0.32 - faultSev * 12)
