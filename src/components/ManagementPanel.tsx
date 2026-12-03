@@ -2590,20 +2590,21 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                           <div className="min-w-0">
                             <span className="font-mono text-[10px] font-bold text-[#e7b45e]">
                               {offer.kind === 'purchase' ? 'COMPRA' : 'VENDA'}
+                              {offer.isRecurring ? ' · RECORRENTE' : ''}
                             </span>
                             <h4 className="text-[13px] font-semibold text-[#e8eef5] truncate">
                               {offer.partner}
                             </h4>
                             <div className="text-[11px] text-[#93a4b8] truncate">
-                              {offer.title}
+                              {offer.recurringNote ?? offer.title}
                             </div>
                           </div>
                           <div className="text-right font-mono tabular-nums shrink-0">
                             <div className="text-xs font-bold text-[#e8eef5]">
-                              {offer.units} un.
+                              {offer.units} un./ciclo
                             </div>
                             <div className="text-[11px] text-[#70d4a6]">
-                              {money(total)}
+                              {money(total)}/ciclo
                             </div>
                           </div>
                         </div>
@@ -2961,61 +2962,83 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
             </>
           )}
 
-          {tab === 'accounting' && (
-            <>
-              <section className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <Metric label="Caixa" value={money(management.cash)} tone="text-[#f3f6fa]" />
-                <Metric label="Receitas" value={money(management.totalRevenue)} tone="text-[#70d4a6]" />
-                <Metric label="Despesas" value={money(management.totalExpenses)} tone="text-[#f0a08e]" />
-                <Metric
-                  label="Resultado"
-                  value={money(management.totalRevenue - management.totalExpenses)}
-                  tone={
-                    management.totalRevenue - management.totalExpenses >= 0
-                      ? 'text-[#70d4a6]'
-                      : 'text-[#f09a8d]'
-                  }
-                />
-                <Metric label="Folha" value={money(management.totalPayroll)} tone="text-[#e7b45e]" />
-                <Metric label="FGTS" value={money(management.totalFgts)} tone="text-[#d7e2ee]" />
-                <Metric label="Extras" value={money(management.overtimeCostToday)} tone="text-[#c6a7ed]" />
-                <Metric label="Treinam." value={money(management.trainingCostToday)} tone="text-[#70d4a6]" />
-              </section>
+          {tab === 'accounting' && (() => {
+            const activeStaff = management.employees.filter((e) => e.active);
+            const payrollPerShift = activeStaff.reduce((sum, e) => sum + e.salaryPerShift, 0);
+            const activeSales = management.contracts.filter((c) => c.status === 'active' && c.kind === 'sale');
+            const activePurchases = management.contracts.filter((c) => c.status === 'active' && c.kind === 'purchase');
+            const revPerShift = activeSales.reduce((sum, c) => sum + (c.units * c.unitPrice) / Math.max(1, c.frequencyShifts ?? 1), 0);
+            const rawPerShift = activePurchases.reduce((sum, c) => sum + (c.units * c.unitPrice) / Math.max(1, c.frequencyShifts ?? 1), 0);
+            const maintSpent = management.ledger.filter((e) => e.category === 'maintenance').reduce((s, e) => s + Math.abs(e.amount), 0);
+            const logSpent = management.ledger.filter((e) => e.category === 'logistics').reduce((s, e) => s + Math.abs(e.amount), 0);
+            const otherSpent = management.ledger.filter((e) => !['capital', 'revenue', 'payroll', 'fgts', 'purchase', 'maintenance', 'logistics'].includes(e.category)).reduce((s, e) => s + Math.abs(e.amount), 0);
+            const daysCount = Math.max(1, management.companyDay);
+            const maintPerShift = Math.round(maintSpent / daysCount);
+            const logPerShift = Math.round(logSpent / daysCount);
+            const otherPerShift = Math.round(otherSpent / daysCount);
+            const expPerShift = payrollPerShift + rawPerShift + maintPerShift + logPerShift + otherPerShift;
+            const resPerShift = revPerShift - expPerShift;
+            const monthFactor = 30;
 
-              <section className="space-y-1.5">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">
-                  Livro-caixa
-                </h3>
-                {management.ledger.length === 0 ? (
-                  <p className="text-xs text-[#8192a6]">Nenhum lançamento.</p>
-                ) : (
-                  [...management.ledger].reverse().map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-[#94a3b8]/12 bg-[#151f2d] px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs text-[#e4ebf3] truncate">
-                          {entry.description}
+            return (
+              <>
+                <section className="rounded-lg border border-[#94a3b8]/16 bg-[#151f2d] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">Orçamento · Por turno</h3>
+                    <span className="font-mono text-xs font-bold text-[#f3f6fa]">Caixa: {money(management.cash)}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Metric label="Receita prevista" value={money(Math.round(revPerShift))} tone="text-[#70d4a6]" />
+                    <Metric label="Gasto previsto" value={money(Math.round(expPerShift))} tone="text-[#f0a08e]" />
+                    <Metric label="Resultado previsto" value={money(Math.round(resPerShift))} tone={resPerShift >= 0 ? 'text-[#70d4a6]' : 'text-[#f09a8d]'} />
+                  </div>
+                </section>
+
+                <section className="rounded-lg border border-[#94a3b8]/16 bg-[#151f2d] p-3 space-y-2.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">Projeção · Por mês (30 turnos)</h3>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Metric label="Receita prevista" value={money(Math.round(revPerShift * monthFactor))} tone="text-[#70d4a6]" />
+                    <Metric label="Gasto previsto" value={money(Math.round(expPerShift * monthFactor))} tone="text-[#f0a08e]" />
+                    <Metric label="Resultado previsto" value={money(Math.round(resPerShift * monthFactor))} tone={resPerShift >= 0 ? 'text-[#70d4a6]' : 'text-[#f09a8d]'} />
+                  </div>
+                </section>
+
+                <section className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3 space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8d9cb0]">Grandes categorias (por turno)</h3>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <Metric label="Salários" value={money(Math.round(payrollPerShift))} tone="text-[#e7b45e]" />
+                    <Metric label="Matéria-prima" value={money(Math.round(rawPerShift))} tone="text-[#d7e2ee]" />
+                    <Metric label="Manutenção" value={money(maintPerShift)} tone="text-[#d7e2ee]" />
+                    <Metric label="Logística" value={money(logPerShift)} tone="text-[#d7e2ee]" />
+                    <Metric label="Outros" value={money(otherPerShift)} tone="text-[#9aa8bb]" />
+                  </div>
+                </section>
+
+                <details className="rounded-lg border border-[#94a3b8]/14 bg-[#151f2d] p-3">
+                  <summary className="text-xs font-semibold text-[#cbd5e1] cursor-pointer">
+                    Livro-caixa detalhado ({management.ledger.length})
+                  </summary>
+                  <div className="mt-2.5 space-y-1.5">
+                    {management.ledger.length === 0 ? (
+                      <p className="text-xs text-[#8192a6]">Nenhum lançamento.</p>
+                    ) : (
+                      [...management.ledger].reverse().slice(0, 25).map((entry) => (
+                        <div key={entry.id} className="flex items-center justify-between gap-2 rounded-md border border-[#94a3b8]/10 bg-[#101722] px-2.5 py-1.5">
+                          <div className="min-w-0">
+                            <div className="text-[11px] text-[#e4ebf3] truncate">{entry.description}</div>
+                            <div className="text-[10px] font-mono text-[#8294a9]">{formatShiftTime(entry.timeMin)}</div>
+                          </div>
+                          <span className={`text-[11px] font-mono tabular-nums font-bold whitespace-nowrap ${entry.amount >= 0 ? 'text-[#70d4a6]' : 'text-[#f0a08e]'}`}>
+                            {entry.amount >= 0 ? '+' : '−'}{money(Math.abs(entry.amount))}
+                          </span>
                         </div>
-                        <div className="text-[10px] font-mono text-[#8294a9]">
-                          {formatShiftTime(entry.timeMin)}
-                        </div>
-                      </div>
-                      <span
-                        className={`text-xs font-mono tabular-nums font-bold whitespace-nowrap ${
-                          entry.amount >= 0 ? 'text-[#70d4a6]' : 'text-[#f0a08e]'
-                        }`}
-                      >
-                        {entry.amount >= 0 ? '+' : '−'}
-                        {money(Math.abs(entry.amount))}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </section>
-            </>
-          )}
+                      ))
+                    )}
+                  </div>
+                </details>
+              </>
+            );
+          })()}
         </div>
       </div>
     </div>

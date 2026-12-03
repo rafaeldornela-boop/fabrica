@@ -650,6 +650,10 @@ export interface ContractOffer {
   penaltyPerUnit: number;
   description: string;
   productId: ProductId;
+  isRecurring?: boolean;
+  frequencyShifts?: number;
+  durationCycles?: number;
+  recurringNote?: string;
 }
 
 export interface ContractState extends ContractOffer {
@@ -658,6 +662,7 @@ export interface ContractState extends ContractOffer {
   deliveredUnits: number;
   paymentTotal: number;
   extensionUsed: boolean;
+  completedCycles?: number;
 }
 
 export interface LogisticsTripState {

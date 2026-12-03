@@ -802,118 +802,101 @@ const MachineSheetBody: React.FC<{
 
       {!expandedDetails ? (
         <div className="px-3.5 py-3 space-y-2.5 overflow-y-auto industrial-scroll" data-testid="machine-glance-summary">
-          {/* Diagnóstico / situação imediata */}
-          {isSelectedRunning && activeInv ? (
-            <div className="rounded-lg bg-[#182130] border border-[#eba030]/40 p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#fde68a]">{getToolLabel(activeInv.tool)}</span>
-                <span className="font-mono font-bold text-[#eba030]">
-                  {Math.max(0, Math.ceil(activeInv.durationMin - activeInv.elapsedMin))}m
-                </span>
-              </div>
-              <div className="h-1.5 w-full bg-[#0e141d] rounded-xs overflow-hidden">
-                <div
-                  className="h-full bg-[#eba030] origin-left"
-                  style={{
-                    transform: `scaleX(${Math.min(1, activeInv.elapsedMin / activeInv.durationMin)})`,
-                  }}
-                />
-              </div>
-            </div>
-          ) : activeTicket ? (
-            <div className="rounded-lg bg-[#152030] border border-[#4ab2d4]/35 p-2.5 space-y-1">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-[#f3f6fa]">{activeTicket.id} · {getMaintenanceStageLabel(activeTicket.stage)}</span>
-                <span className="text-[11px] text-[#4ab2d4] truncate">{activeMechanic?.name ?? 'Na fila'}</span>
-              </div>
-              <p className="text-[11px] text-[#cfd9e5]">{activeTicket.visibleAction}</p>
-            </div>
-          ) : machine.commissioningStalled ? (
-            <div className="rounded-lg bg-[#272015] border border-[#eba030]/45 p-2.5 space-y-1">
-              <div className="text-xs font-bold text-[#fde68a]">Comissionamento aguardando orientação</div>
-              <p className="text-[11px] text-[#cfd9e5]">
-                {machine.commissioningStallReason ?? 'O operador pausou o ajuste aguardando apoio técnico.'}
-              </p>
-            </div>
-          ) : (findings.observe || findings.inspect || findings.quality) ? (
-            (() => {
-              const latest = findings.inspect ?? findings.quality ?? findings.observe!;
-              return (
-                <div className="rounded-lg bg-[#17202e] border border-[#94a3b8]/18 p-2.5 space-y-1">
-                  <div className="text-xs font-semibold text-[#f3f6fa]">{latest.title}</div>
-                  <p className="text-[11px] text-[#cfd9e5] line-clamp-2">{latest.summary}</p>
-                </div>
-              );
-            })()
-          ) : (
-            <div className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/14 px-3 py-2 text-xs text-[#b5c2d3]">
-              {machine.spontaneousFault
-                ? 'Sinais de funcionamento irregular percebidos na máquina.'
-                : wearPct >= 55
-                  ? 'Equipamento com desgaste visível pelo uso do turno.'
-                  : 'Linha operando normalmente dentro da rotina do setor.'}
-            </div>
-          )}
+          {(() => {
+            const recentQaIssue = snapshot.management.qaInspections.some(
+              (q) => q.machineId === machineId && q.status === 'open' && q.outcome !== 'conforming'
+            );
+            const returnMin = machine.downtimeRemainingMin > 0
+              ? Math.ceil(machine.downtimeRemainingMin)
+              : activeTicket && activeTicket.stageDurationMin > activeTicket.stageElapsedMin
+                ? Math.ceil(activeTicket.stageDurationMin - activeTicket.stageElapsedMin)
+                : 0;
+            const situationText =
+              machine.status === 'MAINTENANCE'
+                ? returnMin > 0
+                  ? `Em manutenção. Retorno previsto em ${returnMin} min.`
+                  : 'Em manutenção.'
+                : machine.status === 'ADJUSTING'
+                  ? returnMin > 0
+                    ? `Em ajuste técnico. Retorno previsto em ${returnMin} min.`
+                    : 'Em ajuste técnico.'
+                  : machine.status === 'NO_MATERIAL'
+                    ? 'Parada por falta de matéria-prima.'
+                    : machine.status === 'STARVED'
+                      ? 'Aguardando peça do setor anterior.'
+                      : machine.status === 'BLOCKED'
+                        ? 'Saída bloqueada aguardando escoamento.'
+                        : activeTicket
+                          ? activeTicket.stage === 'inspecting'
+                            ? 'Mecânico investigando desgaste.'
+                            : activeTicket.stage === 'repairing' || activeTicket.stage === 'testing'
+                              ? `Mecânico em reparo.${returnMin > 0 ? ` Previsão: ${returnMin} min.` : ''}`
+                              : `Chamado aberto: ${activeTicket.visibleAction}`
+                          : recentQaIssue
+                            ? 'QA identificou irregularidade.'
+                            : machine.spontaneousFault
+                              ? 'Oscilação percebida na operação.'
+                              : 'Operando normalmente.';
 
-          {/* 1-2 ações principais + botão Detalhes */}
-          <div className="flex flex-wrap gap-2">
-            {machine.commissioningStalled ? (
-              <button
-                type="button"
-                data-testid="guide-commissioning"
-                onClick={() => onGuideCommissioning(machineId)}
-                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] text-xs font-bold cursor-pointer whitespace-nowrap"
-              >
-                Orientar ajuste · 3m
-              </button>
-            ) : activeTicket?.stage === 'awaiting_qualification' ? (
+            const maintenanceText = activeTicket
+              ? `${activeMechanic ? activeMechanic.name.split(' ')[0] : 'Equipe'} · ${getMaintenanceStageLabel(activeTicket.stage)}`
+              : machine.downtimeRemainingMin > 0
+                ? `Retorno em ${Math.ceil(machine.downtimeRemainingMin)} min`
+                : 'Sem pendências';
+
+            return (
+              <>
+                <div className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/18 px-3 py-2.5">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#8d9cb0]">
+                    Situação atual · {modelDef.name}
+                  </div>
+                  <p className="mt-1 text-xs font-semibold text-[#f3f6fa]">{situationText}</p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-lg bg-[#151d29] border border-[#94a3b8]/14 px-3 py-2">
+                    <div className="text-[10px] text-[#8d9cb0]">Produção do dia</div>
+                    <div className="mt-0.5 text-sm font-mono font-bold text-[#f3f6fa]">{machine.totalProcessed} un.</div>
+                  </div>
+                  <div className="rounded-lg bg-[#151d29] border border-[#94a3b8]/14 px-3 py-2">
+                    <div className="text-[10px] text-[#8d9cb0]">Qualidade</div>
+                    <div className={`mt-0.5 text-sm font-mono font-bold ${machine.productionQuality >= 88 ? 'text-[#70d4a6]' : 'text-[#eba030]'}`}>
+                      {Math.round(machine.productionQuality)}%
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#151d29] border border-[#94a3b8]/14 px-3 py-2">
+                    <div className="text-[10px] text-[#8d9cb0]">Operador</div>
+                    <div className="mt-0.5 text-xs font-semibold text-[#e6edf5] truncate">{operatorName} · {workerStatus.label}</div>
+                  </div>
+                  <div className="rounded-lg bg-[#151d29] border border-[#94a3b8]/14 px-3 py-2">
+                    <div className="text-[10px] text-[#8d9cb0]">Manutenção</div>
+                    <div className="mt-0.5 text-xs font-semibold text-[#cbd5e1] truncate">{maintenanceText}</div>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+
+          <div className="flex flex-wrap gap-2 pt-0.5">
+            {activeTicket?.stage === 'awaiting_qualification' && (
               <button
                 type="button"
                 onClick={() => {
                   onChangeMode('maintenance');
                   onToggleDetails();
                 }}
-                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer whitespace-nowrap"
+                className="flex-1 min-h-[42px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer whitespace-nowrap"
               >
-                Resolver bloqueio técnico
-              </button>
-            ) : !activeInv ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectTool('observe');
-                  onStartInvestigation(machineId, 'observe');
-                }}
-                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <EyeIcon className="w-4 h-4 shrink-0" />
-                <span>Observar · 6m</span>
-              </button>
-            ) : null}
-
-            {!activeTicket && machine.spontaneousFault && !isStoppedForWork && (
-              <button
-                type="button"
-                onClick={() =>
-                  onCreateMaintenanceCall({
-                    machineId,
-                    priority: 'emergency',
-                    stopMachine: true,
-                  })
-                }
-                className="min-h-[44px] px-3 rounded-lg bg-[#3b2226] hover:bg-[#4e2a30] border border-[#f87171]/40 text-[#fca5a5] text-xs font-bold cursor-pointer whitespace-nowrap"
-              >
-                Chamar mecânico
+                Autorizar solução técnica
               </button>
             )}
-
             <button
               type="button"
               data-testid="toggle-sheet-details"
               onClick={onToggleDetails}
-              className="min-h-[44px] px-3.5 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+              className="flex-1 min-h-[42px] px-3.5 rounded-lg bg-[#1d2838] hover:bg-[#27364c] border border-[#94a3b8]/22 text-[#e6edf5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <span>Detalhes</span>
+              <span>Detalhes técnicos e histórico</span>
               <ChevronDownIcon className="w-4 h-4" />
             </button>
           </div>

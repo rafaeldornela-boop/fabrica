@@ -697,14 +697,12 @@ export function setShiftCount(state: ManagementState, shiftCount: 1 | 2 | 3, ela
 }
 
 const initialOffers: Omit<ContractOffer, 'id'>[] = [
-  { kind: 'purchase', partner: 'Metalúrgica Vale', title: 'Lote de chapas galvanizadas', routeStop: 'supplier_steel', units: 90, unitPrice: 21, productId: 'basic_component', expiresAtMin: 220, deadlineMin: 160, leadTimeMin: 95, penaltyPerUnit: 0, description: 'Chapas padronizadas, volume bom e entrega dependente da sua rota de coleta.' },
-  { kind: 'purchase', partner: 'Suprimentos União', title: 'Lote de insumos industriais', routeStop: 'supplier_supplies', units: 55, unitPrice: 16, productId: 'basic_component', expiresAtMin: 260, deadlineMin: 145, leadTimeMin: 85, penaltyPerUnit: 0, description: 'Insumos para manter a operação abastecida. Exige retirada no fornecedor.' },
-  { kind: 'sale', partner: 'Montadora Aurora', title: 'Fornecimento de conjuntos', routeStop: 'client_aurora', units: 34, unitPrice: 104, productId: 'basic_component', expiresAtMin: 260, deadlineMin: 235, leadTimeMin: 0, penaltyPerUnit: 18, description: 'Pedido de bom valor, com janela de entrega apertada.' },
-  { kind: 'sale', partner: 'Rede Lar', title: 'Painéis reforçados para varejo', routeStop: 'client_rede', units: 48, unitPrice: 86, productId: 'reinforced_panel', expiresAtMin: 320, deadlineMin: 310, leadTimeMin: 0, penaltyPerUnit: 12, description: 'Volume maior e margem menor. Atrasos reduzem a reputação.' },
+  { kind: 'sale', partner: 'Montadora Aurora', title: 'Fornecimento contínuo (20 cx/dia · 30 dias)', routeStop: 'client_aurora', units: 20, productId: 'basic_component', unitPrice: 104, expiresAtMin: 300, deadlineMin: 460, leadTimeMin: 0, penaltyPerUnit: 16, description: 'Contrato recorrente: entregar 20 caixas por dia durante 30 dias.', isRecurring: true, frequencyShifts: 1, durationCycles: 30, recurringNote: '20 cx/dia · 30 dias' },
+  { kind: 'purchase', partner: 'Metalúrgica Vale', title: 'Abastecimento contínuo (60 chapas/ciclo)', routeStop: 'supplier_steel', units: 60, unitPrice: 21, productId: 'basic_component', expiresAtMin: 300, deadlineMin: 440, leadTimeMin: 95, penaltyPerUnit: 0, description: 'Fornecimento contínuo de chapas a cada turno com retirada pela logística.', isRecurring: true, frequencyShifts: 1, durationCycles: 15, recurringNote: '60 un./dia · 15 dias' },
 ];
 
 function makeInitialOffers(): ContractOffer[] {
-  return initialOffers.map((offer, index) => ({ ...offer, id: `PROP-${index + 1}` }));
+  return initialOffers.slice(0, 1).map((offer, index) => ({ ...offer, id: `PROP-${index + 1}` }));
 }
 
 export function createInitialManagementState(): ManagementState {
@@ -1140,7 +1138,16 @@ function processLogisticsStop(state: ManagementState, stopId: LogisticsStopId, e
       if (received > 0) { state.rawMaterialLowEmitted = false; state.rawMaterialEmptyEmitted = false; }
       contract.deliveredUnits += received;
       moved += received;
-      if (contract.deliveredUnits >= contract.units) contract.status = 'completed';
+      if (contract.deliveredUnits >= contract.units) {
+        const cycles = (contract.completedCycles ?? 0) + 1;
+        contract.completedCycles = cycles;
+        if (contract.isRecurring && cycles < (contract.durationCycles ?? 1)) {
+          contract.deliveredUnits = 0;
+          contract.deadlineMin = Math.max(contract.deadlineMin, state.totalElapsedMin) + (contract.frequencyShifts ?? 1) * 480;
+        } else {
+          contract.status = 'completed';
+        }
+      }
     }
     emitManagementEvent(emit, elapsedMin, 'logistics', moved > 0 ? `Coleta recebida em ${stop.name}` : `Veículo passou por ${stop.name}`, moved > 0 ? `${moved} unidades de matéria-prima coletadas; aguardam transporte físico da doca ao almoxarifado.` : 'Não havia compra ativa para retirada neste fornecedor.');
   } else {
@@ -1180,9 +1187,17 @@ function processLogisticsStop(state: ManagementState, stopId: LogisticsStopId, e
       contract.paymentTotal += payment;
       moved += shipped;
       if (contract.deliveredUnits >= contract.units) {
-        contract.status = 'completed';
-        if (qaImpact.defectiveDelivered === 0) {
-          state.reputation = Math.min(100, state.reputation + (late ? 1 : 4));
+        const cycles = (contract.completedCycles ?? 0) + 1;
+        contract.completedCycles = cycles;
+        if (contract.isRecurring && cycles < (contract.durationCycles ?? 1)) {
+          contract.deliveredUnits = 0;
+          contract.deadlineMin = Math.max(contract.deadlineMin, state.totalElapsedMin) + (contract.frequencyShifts ?? 1) * 480;
+          if (qaImpact.defectiveDelivered === 0) state.reputation = Math.min(100, state.reputation + 1);
+        } else {
+          contract.status = 'completed';
+          if (qaImpact.defectiveDelivered === 0) {
+            state.reputation = Math.min(100, state.reputation + (late ? 1 : 4));
+          }
         }
       }
     }
@@ -1595,30 +1610,35 @@ export function updateManagement(
   const activeContracts = state.contracts.filter((contract) => contract.status === 'active').length;
   for (const employee of state.employees) { if (employee.active && !employee.hrCaseOpen && ((employee.warnings ?? []).filter((time) => absoluteTimeMin >= time && absoluteTimeMin - time <= 10080).length >= 2 || employee.loyalty < 36)) employee.hrCaseOpen = true; }
   state.adminBacklog = Math.max(0, Math.min(100, state.adminBacklog + dt * (activeContracts * 0.045 + (state.offers.length > 2 ? 0.012 : 0.004) - (adminPresent ? 0.06 : 0.001) - state.managersOnDuty * 0.045 - (hrPresent ? hrOnDuty * 0.012 : 0))));
-  if (salesPresent && salesOnDuty > 0 && absoluteTimeMin - state.lastOfferRefreshMin >= 90 && state.offers.filter((offer) => offer.kind === 'sale').length < 2) {
+  if (salesPresent && salesOnDuty > 0 && absoluteTimeMin - state.lastOfferRefreshMin >= 140 && state.offers.length < 1) {
     const offerId = `PROP-${state.nextOfferId++}`;
     const preferredProduct = state.unlockedProducts.includes(state.currentProduct)
       ? state.currentProduct
       : state.unlockedProducts[state.unlockedProducts.length - 1] ?? 'basic_component';
     const prodDef = getProductDefinition(preferredProduct);
     const premiumPrice = Math.round(prodDef.unitPrice * (1.12 + state.reputation * 0.0018));
+    const batchUnits = 18 + salesOnDuty * 6;
     state.offers.push({
       id: offerId,
       kind: 'sale',
       partner: salesOnDuty > 1 ? 'Grupo Industrial Horizonte' : 'Montadora Aurora',
-      title: `Pedido comercial: ${prodDef.name}`,
+      title: `Contrato contínuo: ${prodDef.name} (${batchUnits} cx/dia)`,
       routeStop: preferredProduct === 'reinforced_panel' ? 'client_rede' : 'client_aurora',
-      units: 16 + salesOnDuty * 5,
+      units: batchUnits,
       productId: preferredProduct,
       unitPrice: premiumPrice,
-      expiresAtMin: absoluteTimeMin + 125,
-      deadlineMin: 165,
+      expiresAtMin: absoluteTimeMin + 150,
+      deadlineMin: absoluteTimeMin + 480,
       leadTimeMin: 0,
       penaltyPerUnit: Math.round(prodDef.unitPrice * 0.14),
-      description: `O time comercial negociou lote de ${prodDef.name} com boa margem.`,
+      description: `Contrato recorrente de ${batchUnits} caixas/dia por 20 dias.`,
+      isRecurring: true,
+      frequencyShifts: 1,
+      durationCycles: 20,
+      recurringNote: `${batchUnits} cx/dia · 20 dias`,
     });
     state.lastOfferRefreshMin = absoluteTimeMin;
-    emitManagementEvent(emit, elapsedMin, 'contract', 'Nova oportunidade comercial', `A divisão de vendas trouxe pedido de ${prodDef.name}.`);
+    emitManagementEvent(emit, elapsedMin, 'contract', 'Proposta comercial estratégica', `${prodDef.name} · ${batchUnits} cx/dia.`);
   }
   if (marketingPresent && marketersOnDuty > 0) state.reputation = Math.min(100, state.reputation + dt * 0.004 * marketersOnDuty);
   if (researchPresent && researchersOnDuty > 0) state.researchPoints += dt * (0.12 + researchersOnDuty * 0.16);
@@ -1829,15 +1849,15 @@ export function updateManagement(
 
   if (absoluteTimeMin - state.lastCandidateRefreshMin >= 150) refreshCandidates(state, absoluteTimeMin);
 
-  // Novas propostas entram ao longo do turno, sem inundar o jogador de notificações.
-  if (absoluteTimeMin - state.lastOfferRefreshMin >= 145 && state.offers.length < 2) {
+  // No máximo 1 proposta estratégica pendente por vez, espaçada em ~150 min para evitar ruído.
+  if (absoluteTimeMin - state.lastOfferRefreshMin >= 150 && state.offers.length < 1) {
     const next = state.nextOfferId++;
     const offer: ContractOffer = next % 2 === 1
-      ? { id: `PROP-${next}`, kind: 'sale', partner: 'Oficina Horizonte', title: 'Reposição de componentes', routeStop: 'client_aurora', units: 22, productId: 'basic_component', unitPrice: 112, expiresAtMin: absoluteTimeMin + 110, deadlineMin: 135, leadTimeMin: 0, penaltyPerUnit: 16, description: 'Lote menor, preço alto e exigência de entrega pontual.' }
-      : { id: `PROP-${next}`, kind: 'purchase', partner: 'Metalúrgica Vale', title: 'Compra spot de chapas', routeStop: 'supplier_steel', units: 60, productId: 'basic_component', unitPrice: 23, expiresAtMin: absoluteTimeMin + 110, deadlineMin: 120, leadTimeMin: 0, penaltyPerUnit: 0, description: 'Reposição rápida, sujeita à retirada pela sua logística.' };
+      ? { id: `PROP-${next}`, kind: 'sale', partner: 'AutoParts S.A.', title: 'Fornecimento recorrente (45 un. / 3 turnos)', routeStop: 'client_aurora', units: 45, productId: 'basic_component', unitPrice: 112, expiresAtMin: absoluteTimeMin + 150, deadlineMin: absoluteTimeMin + 1440, leadTimeMin: 0, penaltyPerUnit: 14, description: 'Contrato contínuo: 1 entrega de 45 caixas a cada 3 turnos durante 10 ciclos.', isRecurring: true, frequencyShifts: 3, durationCycles: 10, recurringNote: '45 cx / 3 turnos · 10 ciclos' }
+      : { id: `PROP-${next}`, kind: 'purchase', partner: 'Metalúrgica Vale', title: 'Suprimento recorrente (60 chapas/ciclo)', routeStop: 'supplier_steel', units: 60, productId: 'basic_component', unitPrice: 21, expiresAtMin: absoluteTimeMin + 150, deadlineMin: absoluteTimeMin + 480, leadTimeMin: 0, penaltyPerUnit: 0, description: 'Abastecimento periódico de chapas com retirada pela logística.', isRecurring: true, frequencyShifts: 1, durationCycles: 15, recurringNote: '60 un./dia · 15 dias' };
     state.offers.push(offer);
     state.lastOfferRefreshMin = absoluteTimeMin;
-    emitManagementEvent(emit, elapsedMin, 'contract', `Nova proposta de ${offer.kind === 'sale' ? 'venda' : 'compra'}`, `${offer.partner} enviou: ${offer.title}.`);
+    emitManagementEvent(emit, elapsedMin, 'contract', `Proposta estratégica: ${offer.partner}`, offer.title);
   }
 
   advanceTrip(state, dt, elapsedMin, emit);
