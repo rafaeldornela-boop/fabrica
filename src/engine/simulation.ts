@@ -139,9 +139,16 @@ import {
 } from './warehouseSystem';
 import { stepAutonomousHierarchy } from './automationHierarchy';
 import {
+  COMPANY_DIRECTIVES,
+  ensureStrategicState,
+  MAX_ACTIVE_DIRECTIVES,
+  ROUTINE_BUDGET_CONFIGS,
+} from './strategicDirectives';
+import {
   ActiveInvestigation,
   AuxMachineType,
   BeltItem,
+  CompanyDirectiveId,
   DiagnosticAssessmentItem,
   EmployeeState,
   EquipmentTechId,
@@ -178,6 +185,7 @@ import {
   MachineUpgradeId,
   OrderState,
   QAAreaId,
+  RoutineBudgetLevel,
   ShiftReport,
   SimulationSnapshot,
   SparePartId,
@@ -1091,6 +1099,304 @@ export class SimulationEngine {
     });
     employee.lastDialogue = quote;
     return quote;
+  }
+
+  /**
+   * Consulta imediata ao colaborador sem custo de tempo nem barra de espera.
+   * Atualiza o relato observável atual para exibição instantânea ao clicar.
+   */
+  public inspectWorkerInstant(workerId: WorkerId): string | null {
+    const worker = this.workers[workerId];
+    if (!worker) return null;
+    const employee = this.management.employees.find(
+      (item) => item.active && item.linkedWorkerId === workerId
+    );
+    const machineId = employee?.assignedMachineId ?? worker.machineId;
+    const machine = machineId ? this.machines[machineId] : undefined;
+    const activeTicket = employee?.activeTicketId
+      ? this.management.maintenanceTickets.find((t) => t.id === employee.activeTicketId) ?? null
+      : null;
+    const quote = buildLivingDialogue({
+      name: worker.name,
+      personality: worker.personality,
+      condition: worker.condition,
+      behavior: worker.behavior,
+      pressured: worker.pressuredUntilMin > this.getAbsoluteNowMin(),
+      onDayOff: worker.onDayOff,
+      pendingRequest: worker.pendingRequest,
+      skill: employee?.skill ?? worker.competence * 100,
+      role: employee?.role,
+      assignedMachineId: employee?.assignedMachineId ?? worker.machineId,
+      machine,
+      incident: this.incident,
+      issues: this.factoryIssues,
+      commissioningStalled: machine?.commissioningStalled,
+      commissioningStallReason: machine?.commissioningStallReason,
+      activeTicket,
+    });
+    worker.lastDialogue = quote;
+    if (employee) employee.lastDialogue = quote;
+    return quote;
+  }
+
+  public inspectEmployeeInstant(employeeId: string): string | null {
+    const employee = this.management.employees.find((item) => item.id === employeeId && item.active);
+    if (!employee) return null;
+    if (employee.linkedWorkerId) return this.inspectWorkerInstant(employee.linkedWorkerId);
+    const machine = employee.assignedMachineId ? this.machines[employee.assignedMachineId] : undefined;
+    const activeTicket = employee.activeTicketId
+      ? this.management.maintenanceTickets.find((t) => t.id === employee.activeTicketId) ?? null
+      : null;
+    const quote = buildLivingDialogue({
+      name: employee.name,
+      personality: employee.personality,
+      condition: employee.condition,
+      behavior: employee.onDayOff ? 'day_off' : (employee.breakBehavior ?? 'working'),
+      pressured: employee.pressuredUntilMin > this.getAbsoluteNowMin(),
+      onDayOff: employee.onDayOff,
+      pendingRequest: employee.pendingRequest,
+      skill: employee.skill,
+      role: employee.role,
+      assignedMachineId: employee.assignedMachineId,
+      machine,
+      incident: this.incident,
+      issues: this.factoryIssues,
+      commissioningStalled: machine?.commissioningStalled,
+      commissioningStallReason: machine?.commissioningStallReason,
+      activeTicket,
+    });
+    employee.lastDialogue = quote;
+    return quote;
+  }
+
+  public declineEmployeeRaise(employeeId: string): boolean {
+    const employee = this.management.employees.find((item) => item.id === employeeId && item.active);
+    if (!employee || employee.pendingRequest !== 'raise') return false;
+    employee.pendingRequest = null;
+    employee.loyalty = Math.max(10, employee.loyalty - 6);
+    employee.condition.motivation = Math.max(12, employee.condition.motivation - 8);
+    employee.lastDialogue = '"Entendi, diretoria. Vou seguir trabalhando, mas espero revê-lo mais adiante."';
+    recordEmployeeHistory(
+      this.management,
+      employee,
+      'Pedido de reajuste salarial recusado pela diretoria',
+      this.clock.elapsedMin
+    );
+    if (employee.linkedWorkerId) {
+      const worker = this.workers[employee.linkedWorkerId];
+      if (worker) {
+        worker.pendingRequest = null;
+        worker.condition = { ...employee.condition };
+        worker.lastDialogue = employee.lastDialogue;
+      }
+    }
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'management',
+      title: `Reajuste mantido: ${employee.name}`,
+      description: 'A diretoria optou por manter a faixa salarial atual neste momento.',
+    });
+    return true;
+  }
+
+  public setCompanyDirectives(directives: CompanyDirectiveId[]): void {
+    ensureStrategicState(this.management);
+    const unique: CompanyDirectiveId[] = [];
+    for (const d of directives) {
+      if (!unique.includes(d) && COMPANY_DIRECTIVES.some((item) => item.id === d)) {
+        unique.push(d);
+      }
+      if (unique.length >= MAX_ACTIVE_DIRECTIVES) break;
+    }
+    this.management.directives = unique;
+    const labels = unique
+      .map((id) => COMPANY_DIRECTIVES.find((item) => item.id === id)?.shortLabel ?? id)
+      .join(', ');
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'management',
+      title: 'Diretrizes estratégicas atualizadas',
+      description:
+        unique.length > 0
+          ? `Prioridades da empresa definidas para: ${labels}. Os gestores ajustarão rotinas e propostas.`
+          : 'Nenhuma diretriz prioritária ativa; a operação segue em modo padrão.',
+    });
+  }
+
+  public toggleCompanyDirective(directive: CompanyDirectiveId): CompanyDirectiveId[] {
+    ensureStrategicState(this.management);
+    const current = [...(this.management.directives ?? [])];
+    const idx = current.indexOf(directive);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    } else {
+      if (current.length >= MAX_ACTIVE_DIRECTIVES) {
+        current.shift();
+      }
+      current.push(directive);
+    }
+    this.setCompanyDirectives(current);
+    return [...(this.management.directives ?? [])];
+  }
+
+  public setRoutineBudgetLevel(level: RoutineBudgetLevel): void {
+    ensureStrategicState(this.management);
+    this.management.routineBudgetLevel = level;
+    const cfg = ROUTINE_BUDGET_CONFIGS[level];
+    this.emitTimelineEvent({
+      timeMin: this.clock.elapsedMin,
+      category: 'management',
+      title: `Autonomia orçamentária: ${cfg.label}`,
+      description: cfg.summary,
+    });
+  }
+
+  public resolveProposal(
+    proposalId: string,
+    decision: 'approve' | 'reject' | 'postpone'
+  ): { ok: boolean; message: string } {
+    ensureStrategicState(this.management);
+    const proposal = (this.management.proposals ?? []).find((p) => p.id === proposalId);
+    if (!proposal || (proposal.status !== 'pending' && proposal.status !== 'postponed')) {
+      return { ok: false, message: 'Proposta não encontrada ou já decidida.' };
+    }
+    const absNow = this.getAbsoluteNowMin();
+
+    if (decision === 'postpone') {
+      proposal.status = 'postponed';
+      proposal.postponedUntilMin = absNow + 60;
+      return { ok: true, message: 'Decisão adiada para reavaliação em 1h.' };
+    }
+
+    if (decision === 'reject') {
+      proposal.status = 'rejected';
+      this.management.proposalCooldownByKey![proposal.key] = absNow + 210;
+      if (proposal.action.kind === 'large_contract') {
+        this.declineContract(proposal.action.offerId);
+      }
+      if (proposal.proposerEmployeeId) {
+        const proposerEmp = this.management.employees.find(
+          (e) => e.id === proposal.proposerEmployeeId && e.active
+        );
+        if (proposerEmp) {
+          proposerEmp.condition.motivation = Math.max(15, proposerEmp.condition.motivation - 4);
+          recordEmployeeHistory(
+            this.management,
+            proposerEmp,
+            `Proposta recusada pela diretoria: ${proposal.title}`,
+            this.clock.elapsedMin
+          );
+        }
+      }
+      this.emitTimelineEvent({
+        timeMin: this.clock.elapsedMin,
+        category: 'management',
+        title: `Proposta recusada: ${proposal.title}`,
+        description: proposal.ifRefused,
+      });
+      return { ok: true, message: 'Proposta recusada.' };
+    }
+
+    // decision === 'approve'
+    const act = proposal.action;
+    let executed = false;
+    switch (act.kind) {
+      case 'machine_upgrade':
+        executed = this.upgradeMachineModel(act.machineId, act.modelId);
+        break;
+      case 'aux_machine':
+        executed = Boolean(this.buyAuxMachine(act.auxType));
+        break;
+      case 'build_facility':
+        executed = this.buildFacility(act.facilityType);
+        break;
+      case 'expand_factory':
+        executed = this.expandFactory();
+        break;
+      case 'large_contract': {
+        const offer = this.management.offers.find((o) => o.id === act.offerId);
+        executed = this.signContract(act.offerId);
+        if (executed && offer && !this.management.route.includes(offer.routeStop)) {
+          this.management.route.push(offer.routeStop);
+        }
+        break;
+      }
+      case 'product_research':
+        executed = this.startProductResearch(act.projectId);
+        break;
+      case 'tech_research':
+        executed = this.startEquipmentTechResearch(act.techId);
+        break;
+      case 'hire_key_role':
+        executed = this.hireEmployee(act.role, act.shift);
+        break;
+      case 'replace_manager': {
+        const target = this.management.employees.find((e) => e.id === act.employeeId && e.active);
+        if (target) {
+          const shift = target.shift;
+          const dismissed = this.dismissEmployee(
+            target.id,
+            target.warnings.length >= 3 ? 'just_cause' : 'without_cause'
+          );
+          if (dismissed) {
+            this.hireEmployee(act.role, shift);
+            executed = true;
+          }
+        }
+        break;
+      }
+      case 'financing': {
+        const loanId = `FIN-D${this.management.companyDay}-${(this.management.activeFinancings?.length ?? 0) + 1}`;
+        postAccounting(
+          this.management,
+          'capital',
+          `Financiamento industrial aprovado (${loanId})`,
+          act.principal,
+          this.clock.elapsedMin
+        );
+        this.management.activeFinancings!.push({
+          id: loanId,
+          principal: act.principal,
+          remainingAmount: act.totalRepayment,
+          dailyInstallment: act.dailyInstallment,
+          daysRemaining: act.days,
+          startedDay: this.management.companyDay,
+        });
+        this.emitTimelineEvent({
+          timeMin: this.clock.elapsedMin,
+          category: 'management',
+          title: `Financiamento liberado: R$ ${act.principal.toLocaleString('pt-BR')}`,
+          description: `Crédito disponível em caixa. ${act.days} parcelas diárias de R$ ${act.dailyInstallment.toLocaleString('pt-BR')} serão debitadas nas viradas de dia.`,
+        });
+        executed = true;
+        break;
+      }
+    }
+
+    if (!executed) {
+      return {
+        ok: false,
+        message: 'Não foi possível executar agora (verifique caixa ou pré-requisitos atuais).',
+      };
+    }
+
+    proposal.status = 'approved';
+    this.management.proposalCooldownByKey![proposal.key] = absNow + 240;
+    if (proposal.proposerEmployeeId) {
+      const proposerEmp = this.management.employees.find(
+        (e) => e.id === proposal.proposerEmployeeId && e.active
+      );
+      if (proposerEmp) {
+        proposerEmp.condition.motivation = Math.min(98, proposerEmp.condition.motivation + 6);
+        recordEmployeeHistory(
+          this.management,
+          proposerEmp,
+          `Proposta aprovada pela diretoria: ${proposal.title}`,
+          this.clock.elapsedMin
+        );
+      }
+    }
+    return { ok: true, message: `Autorizado: ${proposal.title}` };
   }
 
   private pauseMachineForVerification(
@@ -4140,6 +4446,14 @@ export class SimulationEngine {
         buySparePart: (partId) => this.buySparePart(partId),
         buyWarehouseSupply: (itemId, packs) => this.buyWarehouseSupply(itemId, packs),
         resolveFacilityIssue: (facId) => this.resolveFacilityIssue(facId),
+        startTraining: (empId, courseId) => this.startTraining(empId, courseId),
+        startResearch: (project) => this.startResearch(project),
+        grantEmployeeBreak: (empId) => this.grantEmployeeBreak(empId),
+        grantEmployeeDayOff: (empId) => this.grantEmployeeDayOff(empId),
+        signContract: (offerId) => this.signContract(offerId),
+        promoteEmployee: (empId) => this.promoteEmployee(empId),
+        scheduleNightMaintenance: (mId, provider, fallback) =>
+          this.scheduleNightMaintenance(mId, provider, fallback),
         chargeQualityCost: (description, amount) => {
           if (amount > 0) {
             postAccounting(

@@ -899,7 +899,21 @@ export function createInitialManagementState(): ManagementState {
       qaResolutions: 0,
       warehouseCleanups: 0,
       employeeMediations: 0,
+      autoTrainings: 0,
+      autoResearchStarts: 0,
+      autoBreaks: 0,
+      autoContracts: 0,
+      autoMaintenanceScheduled: 0,
+      proposalsGenerated: 0,
     },
+    directives: ['production'],
+    routineBudgetLevel: 'balanced',
+    routineAutoSpentToday: 0,
+    proposals: [],
+    nextProposalSeq: 1,
+    activeFinancings: [],
+    lastProposalAtMin: -60,
+    proposalCooldownByKey: {},
   };
   for (const emp of state.employees) {
     syncLegacySkillFields(emp);
@@ -2146,6 +2160,27 @@ export function advanceToNextCompanyDay(state: ManagementState, previousDayDurat
   state.lastOfferRefreshMin = state.totalElapsedMin;
   state.supervisorAlertFlags = [];
   state.paintCoatedUnitsToday = 0;
+  state.routineAutoSpentToday = 0;
+  if (state.activeFinancings && state.activeFinancings.length > 0) {
+    const remainingFinancings = [];
+    for (const loan of state.activeFinancings) {
+      if (loan.daysRemaining <= 0 || loan.remainingAmount <= 0) continue;
+      const installment = Math.min(loan.dailyInstallment, loan.remainingAmount);
+      postAccounting(
+        state,
+        'investment',
+        `Parcela de financiamento (${loan.id})`,
+        -installment,
+        0
+      );
+      loan.remainingAmount = Math.max(0, loan.remainingAmount - installment);
+      loan.daysRemaining -= 1;
+      if (loan.daysRemaining > 0 && loan.remainingAmount > 0) {
+        remainingFinancings.push(loan);
+      }
+    }
+    state.activeFinancings = remainingFinancings;
+  }
   for (const emp of state.employees) {
     if (!emp.active) continue;
     emp.onDayOff = false;
@@ -2360,6 +2395,11 @@ export function getManagementSnapshot(state: ManagementState): ManagementState {
           warehouseCleanups: 0,
           employeeMediations: 0,
         },
+    directives: [...(state.directives ?? ['production'])],
+    routineBudgetLevel: state.routineBudgetLevel ?? 'balanced',
+    routineAutoSpentToday: state.routineAutoSpentToday ?? 0,
+    proposals: (state.proposals ?? []).map((p) => ({ ...p })),
+    activeFinancings: (state.activeFinancings ?? []).map((f) => ({ ...f })),
     ledger: state.ledger.map((item) => ({ ...item })),
   };
 }

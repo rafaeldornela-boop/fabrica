@@ -1453,6 +1453,86 @@ export interface AccountingEntry {
   balanceAfter: number;
 }
 
+export type CompanyDirectiveId =
+  | 'quality'
+  | 'production'
+  | 'cost'
+  | 'delivery'
+  | 'training'
+  | 'safety'
+  | 'waste'
+  | 'innovation'
+  | 'expansion';
+
+export type RoutineBudgetLevel = 'conservative' | 'balanced' | 'ambitious';
+
+export type ManagerProposalKind =
+  | 'machine_upgrade'
+  | 'aux_machine'
+  | 'build_facility'
+  | 'expand_factory'
+  | 'large_contract'
+  | 'product_research'
+  | 'tech_research'
+  | 'financing'
+  | 'replace_manager'
+  | 'hire_key_role';
+
+export type ManagerProposalStatus = 'pending' | 'approved' | 'rejected' | 'postponed';
+
+export type ManagerProposalAction =
+  | { kind: 'machine_upgrade'; machineId: MachineId; modelId: MachineModelId }
+  | { kind: 'aux_machine'; auxType: AuxMachineType }
+  | { kind: 'build_facility'; facilityType: FacilityType }
+  | { kind: 'expand_factory'; targetLevel: number }
+  | { kind: 'large_contract'; offerId: string }
+  | { kind: 'product_research'; projectId: ProductResearchId }
+  | { kind: 'tech_research'; techId: EquipmentTechId }
+  | {
+      kind: 'financing';
+      principal: number;
+      totalRepayment: number;
+      dailyInstallment: number;
+      days: number;
+    }
+  | { kind: 'replace_manager'; employeeId: string; role: EmployeeRole }
+  | { kind: 'hire_key_role'; role: EmployeeRole; shift: 1 | 2 | 3 };
+
+export interface ManagerProposal {
+  id: string;
+  key: string;
+  kind: ManagerProposalKind;
+  title: string;
+  proposerName: string;
+  proposerRole: string;
+  proposerEmployeeId?: string;
+  createdAtMin: number;
+  status: ManagerProposalStatus;
+  postponedUntilMin?: number;
+  what: string;
+  why: string;
+  cost: number;
+  financialImpact: string;
+  benefits: string;
+  risks: string;
+  ifRefused: string;
+  action: ManagerProposalAction;
+  targetEntity?:
+    | { kind: 'machine'; machineId: MachineId }
+    | { kind: 'employee'; employeeId: string }
+    | { kind: 'raw_stock' }
+    | { kind: 'dispatch_stock' };
+}
+
+export interface ActiveFinancing {
+  id: string;
+  principal: number;
+  remainingAmount: number;
+  dailyInstallment: number;
+  daysRemaining: number;
+  startedDay: number;
+}
+
 export interface AutoHandledSummary {
   routineRestocks: number;
   autoAssignments: number;
@@ -1461,6 +1541,12 @@ export interface AutoHandledSummary {
   qaResolutions: number;
   warehouseCleanups: number;
   employeeMediations: number;
+  autoTrainings?: number;
+  autoResearchStarts?: number;
+  autoBreaks?: number;
+  autoContracts?: number;
+  autoMaintenanceScheduled?: number;
+  proposalsGenerated?: number;
 }
 
 export interface ManagementState {
@@ -1568,6 +1654,14 @@ export interface ManagementState {
   nextQASeq: number;
   warehouse: WarehouseState;
   autoHandledSummary?: AutoHandledSummary;
+  directives?: CompanyDirectiveId[];
+  routineBudgetLevel?: RoutineBudgetLevel;
+  routineAutoSpentToday?: number;
+  proposals?: ManagerProposal[];
+  nextProposalSeq?: number;
+  activeFinancings?: ActiveFinancing[];
+  lastProposalAtMin?: number;
+  proposalCooldownByKey?: Record<string, number>;
 }
 
 export interface SimulationSnapshot {

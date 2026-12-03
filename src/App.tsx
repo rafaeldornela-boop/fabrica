@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FactoryCanvas } from './canvas/FactoryCanvas';
 import { SelectedEntity } from './canvas/factoryRenderer';
 import { ContextualSheet, ManagementTabId } from './components/ContextualSheet';
+import { DirectivesSheet } from './components/DirectivesSheet';
 import { AlertTriangleIcon, EyeIcon, RecenterIcon, SlidersIcon } from './components/Icons';
 import { ManagementPanel } from './components/ManagementPanel';
+import { ProposalModal } from './components/ProposalModal';
 import { ShiftReportModal } from './components/ShiftReportModal';
 import { StartScreen } from './components/StartScreen';
 import { TopClockBar } from './components/TopClockBar';
@@ -12,6 +14,7 @@ import { getPlayerAttentionItems } from './engine/automationHierarchy';
 import { SimulationEngine } from './engine/simulation';
 import {
   AuxMachineType,
+  CompanyDirectiveId,
   EmployeeRole,
   EquipmentTechId,
   FacilityType,
@@ -29,6 +32,7 @@ import {
   ProductId,
   ProductResearchId,
   ResearchProjectId,
+  RoutineBudgetLevel,
   ShiftReport,
   SimulationSnapshot,
   SparePartId,
@@ -36,7 +40,6 @@ import {
   SpeedMultiplier,
   TrainingCourseId,
   WarehouseItemId,
-  WorkerId,
 } from './engine/types';
 
 function shouldAutostart(): boolean {
@@ -67,6 +70,8 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [managementOpen, setManagementOpen] = useState(false);
   const [managementTab, setManagementTab] = useState<ManagementTabId>('structure');
+  const [directivesOpen, setDirectivesOpen] = useState(false);
+  const [forcedProposalId, setForcedProposalId] = useState<string | null>(null);
   const [cameraMoved, setCameraMoved] = useState(false);
   const [recenterNonce, setRecenterNonce] = useState(0);
 
@@ -187,128 +192,70 @@ export default function App() {
     industrialAudio.playShiftBell();
   }, [engine]);
 
-  const handleSelectEntity = useCallback((entity: SelectedEntity | null) => {
-    if (entity) {
-      industrialAudio.playSelect();
-    }
-    setSelectedEntity(entity);
-    setDrawerInitialTool(
-      entity?.kind === 'machine' && entity.openTalk ? 'talk' : null
-    );
-  }, []);
+  const handleSelectEntity = useCallback(
+    (entity: SelectedEntity | null) => {
+      if (entity) {
+        industrialAudio.playSelect();
+        setDirectivesOpen(false);
+        if (entity.kind === 'employee') {
+          engine.inspectEmployeeInstant(entity.employeeId);
+          setSnapshot(engine.getSnapshot());
+        } else if (entity.kind === 'worker') {
+          engine.inspectWorkerInstant(entity.workerId);
+          setSnapshot(engine.getSnapshot());
+        }
+      }
+      setSelectedEntity(entity);
+      setDrawerInitialTool(
+        entity?.kind === 'machine' && entity.openTalk ? 'talk' : null
+      );
+    },
+    [engine]
+  );
 
   const handleOpenManagement = useCallback((tab: ManagementTabId = 'structure') => {
     industrialAudio.playSelect();
     setSelectedEntity(null);
+    setDirectivesOpen(false);
     setManagementTab(tab);
     setManagementOpen(true);
   }, []);
 
-  const handleCallWorkerBack = useCallback(
-    (workerId: WorkerId) => {
-      engine.callWorkerBack(workerId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
+  const handleToggleDirectivesSheet = useCallback(() => {
+    industrialAudio.playSelect();
+    setSelectedEntity(null);
+    setManagementOpen(false);
+    setDirectivesOpen((open) => !open);
+  }, []);
 
-  const handleCallEmployeeBack = useCallback(
-    (employeeId: string) => {
-      engine.callEmployeeBack(employeeId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleAskSupervisorCallWorkerBack = useCallback(
-    (workerId: WorkerId) => {
+  const handleToggleDirective = useCallback(
+    (directive: CompanyDirectiveId) => {
       industrialAudio.playSelect();
-      engine.askSupervisorToCallWorkerBack(workerId);
+      engine.toggleCompanyDirective(directive);
       setSnapshot(engine.getSnapshot());
     },
     [engine]
   );
 
-  const handleAskSupervisorCallEmployeeBack = useCallback(
-    (employeeId: string) => {
+  const handleChangeBudgetLevel = useCallback(
+    (level: RoutineBudgetLevel) => {
       industrialAudio.playSelect();
-      engine.askSupervisorToCallEmployeeBack(employeeId);
+      engine.setRoutineBudgetLevel(level);
       setSnapshot(engine.getSnapshot());
     },
     [engine]
   );
 
-  const handleResolveSupervisorAdvisory = useCallback(
-    (advisoryId: string, decision: 'delegate' | 'handle_personally' | 'dismiss') => {
-      industrialAudio.playSelect();
-      engine.resolveSupervisorAdvisory(advisoryId, decision);
+  const handleResolveProposal = useCallback(
+    (proposalId: string, decision: 'approve' | 'reject' | 'postpone') => {
+      if (decision === 'approve') industrialAudio.playIntervention();
+      else industrialAudio.playSelect();
+      const result = engine.resolveProposal(proposalId, decision);
+      if (result.ok) {
+        setForcedProposalId(null);
+      }
       setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleResolveQAInspection = useCallback(
-    (
-      recordId: string,
-      action: 'rework' | 'scrap' | 'resample' | 'call_supervisor' | 'release'
-    ) => {
-      industrialAudio.playSelect();
-      engine.resolveQAInspection(recordId, action);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleGrantWorkerBreak = useCallback(
-    (workerId: WorkerId) => {
-      industrialAudio.playSelect();
-      engine.grantWorkerBreak(workerId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleGrantEmployeeBreak = useCallback(
-    (employeeId: string) => {
-      industrialAudio.playSelect();
-      engine.grantEmployeeBreak(employeeId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleGrantWorkerDayOff = useCallback(
-    (workerId: WorkerId) => {
-      industrialAudio.playIntervention();
-      engine.grantWorkerDayOff(workerId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleGrantEmployeeDayOff = useCallback(
-    (employeeId: string) => {
-      industrialAudio.playIntervention();
-      engine.grantEmployeeDayOff(employeeId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handlePressureWorker = useCallback(
-    (workerId: WorkerId) => {
-      industrialAudio.playSelect();
-      engine.pressureWorker(workerId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handlePressureEmployee = useCallback(
-    (employeeId: string) => {
-      industrialAudio.playSelect();
-      engine.pressureEmployee(employeeId);
-      setSnapshot(engine.getSnapshot());
+      return result;
     },
     [engine]
   );
@@ -322,37 +269,10 @@ export default function App() {
     [engine]
   );
 
-  const handleAssignEmployeeMachine = useCallback(
-    (employeeId: string, machineId: MachineId | null) => {
-      industrialAudio.playSelect();
-      engine.assignEmployeeToMachine(employeeId, machineId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleChangeEmployeeRole = useCallback(
-    (employeeId: string, newRole: EmployeeRole) => {
-      industrialAudio.playSelect();
-      engine.changeEmployeeRole(employeeId, newRole);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleTalkToWorker = useCallback(
-    (workerId: WorkerId) => {
-      industrialAudio.playDialogueCue();
-      engine.talkToWorker(workerId);
-      setSnapshot(engine.getSnapshot());
-    },
-    [engine]
-  );
-
-  const handleTalkToEmployee = useCallback(
+  const handleDeclineEmployeeRaise = useCallback(
     (employeeId: string) => {
-      industrialAudio.playDialogueCue();
-      engine.talkToEmployee(employeeId);
+      industrialAudio.playSelect();
+      engine.declineEmployeeRaise(employeeId);
       setSnapshot(engine.getSnapshot());
     },
     [engine]
@@ -815,6 +735,17 @@ export default function App() {
   );
   const managementAttentionCount = attentionItems.length;
 
+  const activeDirectives = snapshot.management.directives ?? ['production'];
+  const allOpenProposals = (snapshot.management.proposals ?? []).filter(
+    (p) => p.status === 'pending' || p.status === 'postponed'
+  );
+  const pendingProposals = allOpenProposals.filter((p) => p.status === 'pending');
+  const activeModalProposal = forcedProposalId
+    ? allOpenProposals.find((p) => p.id === forcedProposalId) ?? null
+    : !managementOpen && !selectedEntity && !directivesOpen
+      ? pendingProposals[0] ?? null
+      : null;
+
   const showFloatingBgInvestigation =
     snapshot.activeInvestigation !== null &&
     !(
@@ -862,8 +793,8 @@ export default function App() {
           {!managementOpen && (
             <>
               <div
-                className={`fixed left-2.5 sm:left-4 bottom-3 sm:bottom-4 z-20 flex items-center gap-2 ${
-                  selectedEntity ? 'hidden md:flex' : 'flex'
+                className={`fixed left-2.5 sm:left-4 bottom-3 sm:bottom-4 z-20 flex flex-wrap items-center gap-2 ${
+                  selectedEntity || directivesOpen ? 'hidden md:flex' : 'flex'
                 }`}
               >
                 {cameraMoved && (
@@ -905,6 +836,26 @@ export default function App() {
                   </button>
                 )}
 
+                {allOpenProposals.length > 0 && !activeModalProposal && (
+                  <button
+                    type="button"
+                    data-testid="pending-proposal-pill"
+                    onClick={() => {
+                      setSelectedEntity(null);
+                      setDirectivesOpen(false);
+                      setForcedProposalId(allOpenProposals[0].id);
+                    }}
+                    className="min-h-[44px] max-w-[240px] px-3 rounded-xl bg-[#272013]/95 border border-[#eba030]/75 text-[#fef3c7] hover:bg-[#352b19] flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.4)] cursor-pointer"
+                  >
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#eba030] text-[#111722] font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                      {allOpenProposals.length}
+                    </span>
+                    <span className="text-xs font-bold truncate whitespace-nowrap">
+                      Proposta: {allOpenProposals[0].title}
+                    </span>
+                  </button>
+                )}
+
                 {attentionItems.length > 0 && (() => {
                   const topAlert = attentionItems[0];
                   const isUrgent = topAlert.severity === 'urgent';
@@ -937,26 +888,59 @@ export default function App() {
                 })()}
               </div>
 
-              <button
-                type="button"
-                data-testid="open-management"
-                onClick={() => handleOpenManagement('structure')}
-                aria-label="Abrir gestão da fábrica"
-                className={`fixed right-2.5 sm:right-4 bottom-3 sm:bottom-4 z-20 min-h-[48px] px-3.5 rounded-xl border border-[#eba030]/50 bg-[#111722]/95 text-[#f0c77f] text-xs font-bold shadow-[0_6px_22px_rgba(0,0,0,0.42)] hover:bg-[#1e2938] items-center gap-2 cursor-pointer ${
-                  selectedEntity ? 'hidden md:flex' : 'flex'
+              <div
+                className={`fixed right-2.5 sm:right-4 bottom-3 sm:bottom-4 z-20 items-center gap-2 ${
+                  selectedEntity || directivesOpen ? 'hidden md:flex' : 'flex'
                 }`}
               >
-                <SlidersIcon className="w-4 h-4 text-[#eba030]" />
-                <span className="font-mono tabular-nums">
-                  R$ {Math.round(snapshot.management.cash / 1000)}k
-                </span>
-                {managementAttentionCount > 0 && (
-                  <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#ef4444] text-white font-mono text-[10px] font-bold flex items-center justify-center">
-                    {managementAttentionCount}
+                <button
+                  type="button"
+                  data-testid="open-directives"
+                  onClick={handleToggleDirectivesSheet}
+                  aria-label="Abrir diretrizes estratégicas"
+                  className={`min-h-[48px] px-3.5 rounded-xl border text-xs font-bold shadow-[0_6px_22px_rgba(0,0,0,0.42)] flex items-center gap-2 cursor-pointer ${
+                    directivesOpen
+                      ? 'border-[#eba030] bg-[#2a2113]/95 text-[#fde68a]'
+                      : 'border-[#4ab2d4]/45 bg-[#111722]/95 text-[#bae6fd] hover:bg-[#1a2636]'
+                  }`}
+                >
+                  <span>Diretrizes</span>
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#1f3448] text-[#7dd3fc] font-mono text-[10px] font-bold flex items-center justify-center">
+                    {activeDirectives.length}
                   </span>
-                )}
-              </button>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="open-management"
+                  onClick={() => handleOpenManagement('structure')}
+                  aria-label="Abrir gestão da fábrica"
+                  className="min-h-[48px] px-3.5 rounded-xl border border-[#eba030]/50 bg-[#111722]/95 text-[#f0c77f] text-xs font-bold shadow-[0_6px_22px_rgba(0,0,0,0.42)] hover:bg-[#1e2938] flex items-center gap-2 cursor-pointer"
+                >
+                  <SlidersIcon className="w-4 h-4 text-[#eba030]" />
+                  <span className="font-mono tabular-nums">
+                    R$ {Math.round(snapshot.management.cash / 1000)}k
+                  </span>
+                  {managementAttentionCount > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-[#ef4444] text-white font-mono text-[10px] font-bold flex items-center justify-center">
+                      {managementAttentionCount}
+                    </span>
+                  )}
+                </button>
+              </div>
             </>
+          )}
+
+          {/* Diretrizes estratégicas da empresa */}
+          {directivesOpen && !managementOpen && (
+            <DirectivesSheet
+              activeDirectives={activeDirectives}
+              routineBudgetLevel={snapshot.management.routineBudgetLevel ?? 'balanced'}
+              activeFinancings={snapshot.management.activeFinancings ?? []}
+              onToggleDirective={handleToggleDirective}
+              onChangeBudgetLevel={handleChangeBudgetLevel}
+              onClose={() => setDirectivesOpen(false)}
+            />
           )}
 
           {/* Bottom sheet contextual ao tocar em qualquer objeto da fábrica */}
@@ -972,24 +956,11 @@ export default function App() {
               onGuideCommissioning={handleGuideCommissioning}
               onFollowUpCommissioning={handleFollowUpCommissioning}
               onBuyMachineUpgrade={handleBuyMachineUpgrade}
-              onCallWorkerBack={handleCallWorkerBack}
-              onCallEmployeeBack={handleCallEmployeeBack}
-              onAskSupervisorCallWorkerBack={handleAskSupervisorCallWorkerBack}
-              onAskSupervisorCallEmployeeBack={handleAskSupervisorCallEmployeeBack}
-              onGrantWorkerBreak={handleGrantWorkerBreak}
-              onGrantEmployeeBreak={handleGrantEmployeeBreak}
-              onGrantWorkerDayOff={handleGrantWorkerDayOff}
-              onGrantEmployeeDayOff={handleGrantEmployeeDayOff}
-              onPressureWorker={handlePressureWorker}
-              onPressureEmployee={handlePressureEmployee}
               onGrantEmployeeRaise={handleGrantEmployeeRaise}
-              onAssignEmployeeMachine={handleAssignEmployeeMachine}
-              onChangeEmployeeRole={handleChangeEmployeeRole}
+              onDeclineEmployeeRaise={handleDeclineEmployeeRaise}
+              onPromoteEmployee={handlePromoteEmployee}
               onWarnEmployee={handleWarnEmployee}
               onDismissEmployee={handleDismissEmployee}
-              onStartTraining={handleStartTraining}
-              onTalkToWorker={handleTalkToWorker}
-              onTalkToEmployee={handleTalkToEmployee}
               onDispatchVehicle={handleDispatchVehicle}
               onResolveFacilityIssue={handleResolveFacilityIssue}
               onBuyAuxMachine={handleBuyAuxMachine}
@@ -1001,16 +972,26 @@ export default function App() {
               onReprioritizeWarehouseRequest={handleReprioritizeWarehouseRequest}
               onBuySpecialTool={handleBuySpecialTool}
               onCreateMaintenanceCall={handleCreateMaintenanceCall}
-              onAssignTicket={handleAssignTicket}
-              onReprioritizeTicket={handleReprioritizeTicket}
               onApproveWorkaround={handleApproveWorkaround}
               onOutsourceTicket={handleOutsourceTicket}
               onVerifyMechanicService={handleVerifyMechanicService}
-              onResolveSupervisorAdvisory={handleResolveSupervisorAdvisory}
-              onResolveQAInspection={handleResolveQAInspection}
               onSelectEntity={handleSelectEntity}
               onOpenManagement={handleOpenManagement}
               onClose={() => setSelectedEntity(null)}
+            />
+          )}
+
+          {/* Pop-up de autorização da diretoria (apenas para decisões relevantes acima da autonomia rotineira) */}
+          {activeModalProposal && (
+            <ProposalModal
+              proposal={activeModalProposal}
+              currentCash={snapshot.management.cash}
+              pendingCount={allOpenProposals.length}
+              onDecide={handleResolveProposal}
+              onInspectTarget={(target) => {
+                setForcedProposalId(null);
+                handleSelectEntity(target);
+              }}
             />
           )}
 
@@ -1046,16 +1027,10 @@ export default function App() {
               onStartResearch={handleStartResearch}
               onStartProductResearch={handleStartProductResearch}
               onStartEquipmentTechResearch={handleStartEquipmentTechResearch}
-              onTalkToEmployee={handleTalkToEmployee}
-              onGrantEmployeeBreak={handleGrantEmployeeBreak}
-              onGrantEmployeeDayOff={handleGrantEmployeeDayOff}
-              onPressureEmployee={handlePressureEmployee}
               onGrantEmployeeRaise={handleGrantEmployeeRaise}
-              onAssignEmployeeMachine={handleAssignEmployeeMachine}
-              onChangeEmployeeRole={handleChangeEmployeeRole}
               onInspectEmployee={(employeeId) => {
                 setManagementOpen(false);
-                setSelectedEntity({ kind: 'employee', employeeId });
+                handleSelectEntity({ kind: 'employee', employeeId });
               }}
               onUpgradeMachine={handleUpgradeMachine}
               onBuyAuxMachine={handleBuyAuxMachine}

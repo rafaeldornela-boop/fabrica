@@ -117,13 +117,7 @@ interface ManagementPanelProps {
   onStartResearch: (project: ResearchProjectId) => void;
   onStartProductResearch: (project: ProductResearchId) => void;
   onStartEquipmentTechResearch: (techId: EquipmentTechId) => void;
-  onTalkToEmployee: (employeeId: string) => void;
-  onGrantEmployeeBreak: (employeeId: string) => void;
-  onGrantEmployeeDayOff: (employeeId: string) => void;
-  onPressureEmployee: (employeeId: string) => void;
   onGrantEmployeeRaise: (employeeId: string) => void;
-  onAssignEmployeeMachine: (employeeId: string, machineId: MachineId | null) => void;
-  onChangeEmployeeRole: (employeeId: string, newRole: EmployeeRole) => void;
   onInspectEmployee: (employeeId: string) => void;
   onUpgradeMachine: (machineId: MachineId, modelId: MachineModelId) => void;
   onBuyAuxMachine: (
@@ -192,13 +186,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
   onStartResearch,
   onStartProductResearch,
   onStartEquipmentTechResearch,
-  onTalkToEmployee,
-  onGrantEmployeeBreak,
-  onGrantEmployeeDayOff,
-  onPressureEmployee,
   onGrantEmployeeRaise,
-  onAssignEmployeeMachine,
-  onChangeEmployeeRole,
   onInspectEmployee,
   onUpgradeMachine,
   onBuyAuxMachine,
@@ -935,38 +923,6 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                           >
                             Abrir ficha
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onTalkToEmployee(employee.id)}
-                            className="min-h-[40px] px-3 rounded-lg bg-[#eba030] text-[#111722] text-xs font-bold cursor-pointer"
-                          >
-                            Conversar · 2m
-                          </button>
-                          {!employee.onDayOff && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => onGrantEmployeeBreak(employee.id)}
-                                className="min-h-[40px] px-3 rounded-lg bg-[#1c2f40] text-xs font-semibold text-[#bde8f5] cursor-pointer"
-                              >
-                                Pausa
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onGrantEmployeeDayOff(employee.id)}
-                                className="min-h-[40px] px-3 rounded-lg bg-[#222f40] text-xs font-semibold text-[#dce5ef] cursor-pointer"
-                              >
-                                Folga
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onPressureEmployee(employee.id)}
-                                className="min-h-[40px] px-3 rounded-lg bg-[#3a221d] text-xs font-semibold text-[#fca5a5] cursor-pointer"
-                              >
-                                Pressionar
-                              </button>
-                            </>
-                          )}
                           {canPromoteEmployee(employee) && (
                               <button
                                 type="button"

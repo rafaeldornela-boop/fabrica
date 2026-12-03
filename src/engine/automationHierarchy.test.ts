@@ -230,7 +230,7 @@ test('4. PlayerAttentionItem text never exposes hidden percentages, multipliers,
   const items = getPlayerAttentionItems(engine.management, engine.machines, 12);
   assert.ok(items.length >= 3);
 
-  const forbiddenPattern = /%|multiplicador|confiabilidade|desconforto|\b(lazy|dedicated|stubborn|neurotic)\b/i;
+  const forbiddenPattern = /%|multiplicador|confiabilidade|desconforto|\b(lazy|dedicated|stubborn|neurotic|slacker|explosive|grumpy)\b/i;
   for (const item of items) {
     const joined = `${item.title} | ${item.description} | ${item.recommendedAction}`;
     assert.equal(
@@ -240,3 +240,181 @@ test('4. PlayerAttentionItem text never exposes hidden percentages, multipliers,
     );
   }
 });
+
+test('5. Instant employee consultation updates dialogue with zero time advance', () => {
+  const engine = new SimulationEngine();
+  const beforeElapsed = engine.clock.elapsedMin;
+  const marcos = engine.management.employees.find((e) => e.linkedWorkerId === 'marcos');
+  assert.ok(marcos);
+  const quote = engine.inspectEmployeeInstant(marcos.id);
+  assert.ok(quote && quote.length > 5);
+  assert.equal(engine.clock.elapsedMin, beforeElapsed, 'instant consultation must not advance game clock');
+  assert.equal(marcos.lastDialogue, quote);
+});
+
+test('6. Strategic directives alter real decisions: safety breaks, HR training, R&D selection, and delivery routing', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 30000;
+
+  // Monta estrutura de RH e P&D pronta para testar contratação e decisões orientadas por diretriz
+  engine.management.facilities.push(
+    {
+      id: 'FAC-HR-TEST',
+      type: 'hr_office',
+      name: 'Departamento de RH',
+      level: 1,
+      condition: 100,
+      constructionRemainingMin: 0,
+      repairRemainingMin: 0,
+      issue: null,
+      issueSeverity: 0,
+    },
+    {
+      id: 'FAC-RES-TEST',
+      type: 'research_office',
+      name: 'Divisão de pesquisas',
+      level: 1,
+      condition: 100,
+      constructionRemainingMin: 0,
+      repairRemainingMin: 0,
+      issue: null,
+      issueSeverity: 0,
+    },
+    {
+      id: 'FAC-RD-TEST',
+      type: 'rd_lab',
+      name: 'Pesquisa e desenvolvimento',
+      level: 1,
+      condition: 100,
+      constructionRemainingMin: 0,
+      repairRemainingMin: 0,
+      issue: null,
+      issueSeverity: 0,
+    }
+  );
+
+  assert.equal(engine.hireEmployee('supervisor', 1), true);
+  assert.equal(engine.hireEmployee('hr', 1), true);
+  assert.equal(engine.hireEmployee('mechanic', 1), true);
+  assert.equal(engine.hireEmployee('researcher', 1), true);
+
+  // Garante supervisor colaborativo para não bloquear pausas preventivas
+  const sup = engine.management.employees.find((e) => e.role === 'supervisor');
+  if (sup) sup.personality = 'calm';
+
+  // Ativa diretrizes de segurança, capacitação e qualidade
+  engine.setCompanyDirectives(['safety', 'training', 'quality']);
+
+  // Simula operador fatigado e prensa desgastada
+  const marcos = engine.management.employees.find((e) => e.linkedWorkerId === 'marcos');
+  assert.ok(marcos);
+  marcos.condition.sleep = 76;
+  engine.workers.marcos.condition.sleep = 76;
+  engine.machines.press.wear = 70;
+
+  advanceMinutes(engine, 20);
+
+  assert.equal(
+    engine.management.activeResearch,
+    'defect_prevention',
+    'quality directive should steer R&D to defect_prevention automatically'
+  );
+  assert.ok(
+    (engine.management.autoHandledSummary?.autoBreaks ?? 0) >= 1,
+    'safety directive should proactively trigger preventive breaks for fatigued staff'
+  );
+  assert.ok(
+    (engine.management.autoHandledSummary?.autoTrainings ?? 0) >= 1,
+    'HR under training directive should automatically enroll routine training'
+  );
+  assert.ok(
+    engine.management.pendingNightMaintenance.some((j) => j.machineId === 'press'),
+    'safety/quality directive should auto-schedule preventive night maintenance on worn press'
+  );
+});
+
+test('7. Imperfect leadership: explosive supervisor under production-only ignores fatigue; troubled lead triggers replace_manager proposal', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 18000;
+  assert.equal(engine.hireEmployee('supervisor', 1), true);
+  const sup = engine.management.employees.find((e) => e.role === 'supervisor');
+  assert.ok(sup);
+  sup.personality = 'explosive';
+
+  engine.setCompanyDirectives(['production']);
+  const marcos = engine.management.employees.find((e) => e.linkedWorkerId === 'marcos');
+  assert.ok(marcos);
+  marcos.condition.sleep = 92;
+  engine.workers.marcos.condition.sleep = 92;
+
+  advanceMinutes(engine, 5);
+  assert.equal(
+    engine.management.autoHandledSummary?.autoBreaks ?? 0,
+    0,
+    'explosive supervisor under production-only without HR should neglect preventive fatigue break'
+  );
+
+  // Acumula advertências no supervisor para acionar proposta de substituição de gestor
+  sup.warnings = [1, 4];
+  advanceMinutes(engine, 16);
+
+  const replaceProp = (engine.management.proposals ?? []).find(
+    (p) => p.kind === 'replace_manager' && p.status === 'pending'
+  );
+  assert.ok(replaceProp, 'troubled supervisor should trigger a replace_manager proposal');
+  assert.ok(replaceProp.what && replaceProp.why && replaceProp.benefits && replaceProp.risks && replaceProp.ifRefused);
+
+  // Testa adiamento e aprovação
+  const postponed = engine.resolveProposal(replaceProp.id, 'postpone');
+  assert.equal(postponed.ok, true);
+  assert.equal(replaceProp.status, 'postponed');
+
+  const approved = engine.resolveProposal(replaceProp.id, 'approve');
+  assert.equal(approved.ok, true);
+  assert.equal(replaceProp.status, 'approved');
+  assert.equal(sup.active, false, 'approving replace_manager should dismiss the troubled supervisor');
+  assert.ok(
+    engine.management.employees.some((e) => e.active && e.role === 'supervisor' && e.id !== sup.id),
+    'approving replace_manager should hire a replacement supervisor'
+  );
+});
+
+test('8. Hands-off director test: factory operates and evolves over hours with only directives and proposal approvals', () => {
+  const engine = new SimulationEngine();
+  engine.management.cash = 24000;
+  engine.setCompanyDirectives(['production', 'training', 'delivery']);
+  engine.setRoutineBudgetLevel('balanced');
+
+  const forbiddenPattern = /%|multiplicador|confiabilidade|desconforto|\b(lazy|slacker|explosive|grumpy|neurotic|stubborn)\b/i;
+  let approvedProposals = 0;
+
+  // Simula 3 horas de turno (180 min) com o jogador APENAS aprovando propostas relevantes
+  for (let block = 0; block < 18; block++) {
+    advanceMinutes(engine, 10);
+    const pending = (engine.management.proposals ?? []).filter((p) => p.status === 'pending');
+    for (const prop of pending) {
+      const text = `${prop.title} | ${prop.what} | ${prop.why} | ${prop.financialImpact} | ${prop.benefits} | ${prop.risks} | ${prop.ifRefused}`;
+      assert.equal(
+        forbiddenPattern.test(text),
+        false,
+        `proposal exposed hidden trait/formula: ${text}`
+      );
+      const res = engine.resolveProposal(prop.id, 'approve');
+      if (res.ok) approvedProposals += 1;
+    }
+  }
+
+  const snap = engine.getSnapshot();
+  assert.ok(snap.goodPacked > 0, 'factory should keep producing finished goods hands-off');
+  assert.ok(approvedProposals >= 2, `managers should surface actionable proposals over time (got ${approvedProposals})`);
+  assert.ok(
+    snap.management.employees.some((e) => e.active && e.role === 'supervisor'),
+    'approved proposals should have staffed key roles like supervisor'
+  );
+  assert.ok(
+    (snap.management.autoHandledSummary?.autoTrainings ?? 0) >= 1 ||
+      snap.management.trainingAssignments.length > 0,
+    'autonomous HR/leadership should start routine training without player micromanagement'
+  );
+});
+

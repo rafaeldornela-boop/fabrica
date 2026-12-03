@@ -1,16 +1,33 @@
-import { isEmployeeAvailableForDuty } from './employeeEngine';
-import { dispatchVehicle } from './factoryManagement';
+import { canPromoteEmployee, isEmployeeAvailableForDuty } from './employeeEngine';
+import {
+  dispatchVehicle,
+  TRAINING_COURSES,
+} from './factoryManagement';
 import { getSparePartDefinition } from './maintenanceSystem';
 import { resolveQAInspectionByPlayer } from './qualitySystem';
+import {
+  canSpendRoutineBudget,
+  ensureStrategicState,
+  evaluateManagerProposal,
+  getEffectiveCashReserve,
+  hasDirective,
+  pickResearchProjectByDirectives,
+  pickTrainingCourseForEmployee,
+  recordRoutineSpend,
+} from './strategicDirectives';
 import { getSupervisorStyle } from './supervisorSystem';
 import {
   AutoHandledSummary,
   FactoryIssues,
   MachineId,
   MachineState,
+  MaintenanceFallback,
+  MaintenanceProvider,
   ManagementState,
+  ResearchProjectId,
   SparePartId,
   TimelineEvent,
+  TrainingCourseId,
   WarehouseItemId,
 } from './types';
 import {
@@ -19,7 +36,6 @@ import {
   resolveWarehouseAlert,
 } from './warehouseSystem';
 
-const AUTO_CASH_RESERVE = 750;
 
 export function ensureAutoHandledSummary(state: ManagementState): AutoHandledSummary {
   if (!state.autoHandledSummary) {
@@ -31,6 +47,12 @@ export function ensureAutoHandledSummary(state: ManagementState): AutoHandledSum
       qaResolutions: 0,
       warehouseCleanups: 0,
       employeeMediations: 0,
+      autoTrainings: 0,
+      autoResearchStarts: 0,
+      autoBreaks: 0,
+      autoContracts: 0,
+      autoMaintenanceScheduled: 0,
+      proposalsGenerated: 0,
     };
   }
   return state.autoHandledSummary;
@@ -48,6 +70,17 @@ export interface AutonomousHierarchyContext {
   buyWarehouseSupply: (itemId: WarehouseItemId, packCount?: number) => boolean;
   resolveFacilityIssue: (facilityId: string) => boolean;
   chargeQualityCost: (description: string, amount: number) => void;
+  startTraining?: (employeeId: string, courseId: TrainingCourseId) => boolean;
+  startResearch?: (project: ResearchProjectId) => boolean;
+  grantEmployeeBreak?: (employeeId: string) => boolean;
+  grantEmployeeDayOff?: (employeeId: string) => boolean;
+  signContract?: (offerId: string) => boolean;
+  promoteEmployee?: (employeeId: string) => boolean;
+  scheduleNightMaintenance?: (
+    machineId: MachineId,
+    provider: MaintenanceProvider,
+    fallback: MaintenanceFallback
+  ) => boolean;
   emit: (event: Omit<TimelineEvent, 'id'>) => void;
 }
 
@@ -98,15 +131,18 @@ function hasPendingInboundForItem(management: ManagementState, itemId: Warehouse
 }
 
 /**
- * Hierarquia operacional autônoma:
- * - Operadores, Almoxarife, Mecânico, QA, RH, Supervisores e Gerente absorvem rotinas normais
- *   sem inundar o jogador com avisos nem exigir microgerência constante.
- * - Falhas crônicas, falta de caixa, ausência de cargo-chave ou decisões estratégicas escalam ao jogador.
+ * Hierarquia operacional autônoma orientada por diretrizes estratégicas:
+ * - Operadores, Almoxarife, Mecânico, QA, RH, Supervisores, P&D, Comercial e Gerente
+ *   absorvem rotinas conforme as prioridades definidas pela diretoria.
+ * - Competências e personalidades dos gestores produzem acertos, atrasos e erros emergentes.
+ * - Decisões que excedem a autonomia rotineira geram propostas formais para autorização do diretor.
  */
 export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
   const { management, machines, elapsedMin, absNow } = ctx;
+  ensureStrategicState(management);
   const summary = ensureAutoHandledSummary(management);
   const wh = ensureWarehouseState(management);
+  const effectiveReserve = getEffectiveCashReserve(management);
 
   const supervisors = getActiveDutyRole(management, 'supervisor', absNow);
   const managers = getActiveDutyRole(management, 'manager', absNow);
@@ -114,10 +150,23 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
   const mechanics = getActiveDutyRole(management, 'mechanic', absNow);
   const cleaners = getActiveDutyRole(management, 'cleaner', absNow);
   const hrStaff = getActiveDutyRole(management, 'hr', absNow);
+  const trainers = getActiveDutyRole(management, 'trainer', absNow);
+  const salesStaff = getActiveDutyRole(management, 'sales', absNow);
+  const researchers = getActiveDutyRole(management, 'researcher', absNow);
+  const engineers = getActiveDutyRole(management, 'engineer', absNow);
 
   const hasFloorLead = supervisors.length > 0 || managers.length > 0;
   const hasResponsibleBuyer =
     storekeepers.length > 0 || supervisors.length > 0 || managers.length > 0;
+
+  const isQualityFocus = hasDirective(management, 'quality');
+  const isProductionFocus = hasDirective(management, 'production');
+  const isCostFocus = hasDirective(management, 'cost');
+  const isDeliveryFocus = hasDirective(management, 'delivery');
+  const isTrainingFocus = hasDirective(management, 'training');
+  const isSafetyFocus = hasDirective(management, 'safety');
+  const isWasteFocus = hasDirective(management, 'waste');
+  const isInnovationFocus = hasDirective(management, 'innovation');
 
   // 1. Supervisor / Gerente cobre posto sem operador automaticamente se houver operador ocioso
   if (hasFloorLead) {
@@ -164,7 +213,7 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
     }
   }
 
-  // 3. Almoxarife / Supervisor / Gerente repõe peças em espera e insumos críticos quando o caixa comporta
+  // 3. Almoxarife / Supervisor / Gerente repõe peças em espera e insumos críticos conforme diretrizes e caixa
   if (hasResponsibleBuyer) {
     for (const ticket of management.maintenanceTickets) {
       if (ticket.stage !== 'awaiting_parts') continue;
@@ -174,7 +223,7 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
         if (hasPendingInboundForItem(management, reqPart.partId)) continue;
         const partDef = getSparePartDefinition(reqPart.partId);
         const packCost = partDef.unitCost * partDef.packQty;
-        if (management.cash >= packCost + AUTO_CASH_RESERVE) {
+        if (management.cash >= packCost + effectiveReserve) {
           if (ctx.buySparePart(reqPart.partId)) {
             summary.routineRestocks += 1;
           }
@@ -183,18 +232,29 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
     }
 
     const criticalSupplies: WarehouseItemId[] = ['raw_material', 'packaging_box', 'tape_roll'];
+    // Comprador com baixa organização sob diretriz de custo tende a atrasar reposição ao limite
+    const weakBuyer =
+      isCostFocus &&
+      storekeepers.length > 0 &&
+      storekeepers.every((s) => (s.competencies?.organization ?? 60) < 48);
+
     for (const itemId of criticalSupplies) {
       const whItem = wh.items[itemId];
       if (!whItem) continue;
-      const lowTrigger =
+      let lowTrigger =
         itemId === 'raw_material'
           ? Math.min(whItem.criticalThreshold, 18)
           : whItem.criticalThreshold;
+      if (isProductionFocus || isDeliveryFocus) {
+        lowTrigger = Math.round(lowTrigger * 1.2);
+      } else if (weakBuyer || isWasteFocus) {
+        lowTrigger = Math.max(4, Math.round(lowTrigger * 0.78));
+      }
       if (whItem.available > lowTrigger) continue;
       if (hasPendingInboundForItem(management, itemId)) continue;
       const def = getWarehouseItemDef(itemId);
       const packCost = def.unitCost * def.packQty;
-      if (management.cash >= packCost + AUTO_CASH_RESERVE) {
+      if (management.cash >= packCost + effectiveReserve) {
         if (ctx.buyWarehouseSupply(itemId, 1)) {
           summary.routineRestocks += 1;
         }
@@ -204,10 +264,10 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
 
   // 4. Almoxarife / Supervisor concilia rotinas internas do almoxarifado após janela operacional
   if (hasResponsibleBuyer) {
-    // Reprocessa separações erradas automaticamente quando supervisão/gerência acompanha
+    const retryWaitMin = isWasteFocus ? 0.5 : 2;
     if (hasFloorLead || storekeepers.length > 1) {
       for (const req of wh.requests) {
-        if (req.status === 'error_wrong_part' && elapsedMin - req.createdAtMin >= 2) {
+        if (req.status === 'error_wrong_part' && elapsedMin - req.createdAtMin >= retryWaitMin) {
           req.status = 'queued';
           req.needsRetryAfterError = true;
           req.priority = 1;
@@ -217,10 +277,10 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
       }
     }
 
-    // Concilia alertas rotineiros após >= 20 min para preservar checagem imediata sem acumular ruído
+    const alertWindowMin = isWasteFocus ? 10 : 20;
     for (const alert of wh.alerts) {
       if (alert.resolved) continue;
-      if (elapsedMin - alert.timeMin < 20) continue;
+      if (elapsedMin - alert.timeMin < alertWindowMin) continue;
       if (alert.kind === 'divergence' || alert.kind === 'misplaced' || alert.kind === 'queue') {
         if (resolveWarehouseAlert(management, alert.id, 'reconcile_ledger', elapsedMin)) {
           summary.warehouseCleanups += 1;
@@ -235,10 +295,11 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
 
   // 5. Limpeza / Mecânico / Supervisão resolve pequenos reparos prediais se houver reserva em caixa
   if (cleaners.length > 0 || mechanics.length > 0 || hasFloorLead) {
+    const maxAutoRepair = isSafetyFocus ? 420 : isCostFocus ? 260 : 320;
     for (const fac of management.facilities) {
       if (!fac.issue || fac.repairRemainingMin > 0) continue;
       const repairCost = 180 + Math.round(fac.issueSeverity * 120);
-      if (repairCost <= 320 && management.cash >= repairCost + AUTO_CASH_RESERVE) {
+      if (repairCost <= maxAutoRepair && management.cash >= repairCost + effectiveReserve) {
         if (ctx.resolveFacilityIssue(fac.id)) {
           summary.facilityRepairs += 1;
         }
@@ -246,8 +307,18 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
     }
   }
 
-  // 6. QA + Supervisor / Gerente decide desvios rotineiros de qualidade após maturação mínima
+  // 6. QA + Supervisor / Gerente decide desvios rotineiros de qualidade conforme diretrizes e perfil da liderança
   if (hasFloorLead) {
+    const leadQualitySkill = Math.max(
+      ...supervisors.concat(managers).map((l) => l.competencies?.quality ?? l.skill ?? 55),
+      45
+    );
+    const harshProductionOnly =
+      isProductionFocus &&
+      !isQualityFocus &&
+      !isWasteFocus &&
+      leadQualitySkill < 52;
+
     for (const rec of management.qaInspections) {
       if (rec.status !== 'open') continue;
       if (absNow - rec.timeMin < 4) continue;
@@ -262,14 +333,31 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
           rec.timeMin - prev.timeMin <= 180
       ).length;
 
-      // Recorrências ou defeitos evidentes repetidos ficam para decisão estratégica do jogador
       if (priorIssuesOnArea >= 1 && rec.outcome === 'evident_defect') continue;
       if (priorIssuesOnArea >= 2) continue;
 
-      let chosenAction: 'release' | 'rework' | 'scrap' | null = null;
+      let chosenAction: 'release' | 'rework' | 'scrap' | 'resample' | null = null;
       if (rec.outcome === 'conforming') {
         chosenAction = 'release';
-      } else if (management.cash >= 120 + AUTO_CASH_RESERVE) {
+      } else if (
+        harshProductionOnly &&
+        (rec.outcome === 'quality_variation' || rec.outcome === 'subtle_defect')
+      ) {
+        // Decisão apressada de gestor focado só em volume: libera desvio menor para não travar linha
+        chosenAction = 'release';
+      } else if (isQualityFocus || isWasteFocus) {
+        if (management.cash >= 120 + Math.max(300, effectiveReserve - 300)) {
+          chosenAction = 'rework';
+        } else {
+          chosenAction = 'resample';
+        }
+      } else if (isCostFocus) {
+        if (management.finishedGoods > 0 || management.qaMetrics.quarantinedBoxes > 0) {
+          chosenAction = 'scrap';
+        } else if (management.cash >= 120 + effectiveReserve) {
+          chosenAction = 'rework';
+        }
+      } else if (management.cash >= 120 + effectiveReserve) {
         chosenAction = 'rework';
       } else if (management.finishedGoods > 0 || management.qaMetrics.quarantinedBoxes > 0) {
         chosenAction = 'scrap';
@@ -289,8 +377,12 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
     }
   }
 
-  // 7. RH / Supervisor media ocorrências rotineiras não urgentes após tempo de maturação (>= 14m)
-  if (hrStaff.length > 0 || supervisors.some((s) => getSupervisorStyle(s.personality) !== 'insecure_hesitant') || managers.length > 0) {
+  // 7. RH / Supervisor media ocorrências rotineiras não urgentes após tempo de maturação
+  if (
+    hrStaff.length > 0 ||
+    supervisors.some((s) => getSupervisorStyle(s.personality) !== 'insecure_hesitant') ||
+    managers.length > 0
+  ) {
     for (const adv of management.supervisorAdvisories) {
       if (adv.status !== 'open') continue;
       if (!adv.canDelegateToSupervisor) continue;
@@ -304,25 +396,219 @@ export function stepAutonomousHierarchy(ctx: AutonomousHierarchyContext): void {
     }
   }
 
-  // 8. Expedição e despacho automático quando há liderança/comercial e carga pronta para contrato ativo
-  const salesStaff = getActiveDutyRole(management, 'sales', absNow);
+  // 8. Gestão autônoma de pausas preventivas e folgas por esgotamento (RH / Supervisão / Gerência)
+  if ((hasFloorLead || hrStaff.length > 0) && ctx.grantEmployeeBreak) {
+    // Supervisor explosivo/rígido sob diretriz de produção ignora fadiga preventiva (conflito emergente)
+    const ignoresFatigue =
+      isProductionFocus &&
+      !isSafetyFocus &&
+      hrStaff.length === 0 &&
+      supervisors.length > 0 &&
+      supervisors.every((s) => s.personality === 'explosive' || s.personality === 'grumpy');
+
+    if (!ignoresFatigue) {
+      const fatigueThreshold = isSafetyFocus ? 70 : isProductionFocus ? 88 : 80;
+      const exhausted = management.employees.find(
+        (e) =>
+          e.active &&
+          e.shift === management.activeShift &&
+          isEmployeeAvailableForDuty(e) &&
+          (e.breakBehavior ?? 'working') === 'working' &&
+          !e.activeLogisticsTaskId &&
+          !e.activeTicketId &&
+          e.restBreakUntilMin <= absNow &&
+          ((e.condition?.sleep ?? 0) >= fatigueThreshold ||
+            (e.condition?.stress ?? 0) >= fatigueThreshold)
+      );
+      if (exhausted) {
+        if (
+          exhausted.pendingRequest === 'day_off' &&
+          (isSafetyFocus || hrStaff.length > 0) &&
+          ctx.grantEmployeeDayOff &&
+          ((exhausted.condition?.sleep ?? 0) >= 82 || (exhausted.condition?.stress ?? 0) >= 84)
+        ) {
+          if (ctx.grantEmployeeDayOff(exhausted.id)) {
+            summary.autoBreaks = (summary.autoBreaks ?? 0) + 1;
+          }
+        } else if (ctx.grantEmployeeBreak(exhausted.id)) {
+          summary.autoBreaks = (summary.autoBreaks ?? 0) + 1;
+        }
+      }
+    }
+  }
+
+  // 9. RH / Instrutor / Gerência agenda treinamentos rotineiros dentro do orçamento e vagas
+  const hasTrainingOwner =
+    hrStaff.length > 0 || trainers.length > 0 || managers.length > 0 || (isTrainingFocus && hasFloorLead);
+  if (hasTrainingOwner && ctx.startTraining && elapsedMin >= 15) {
+    const hasCenter = management.facilities.some(
+      (f) =>
+        f.type === 'training_center' &&
+        f.constructionRemainingMin <= 0 &&
+        !f.issue &&
+        f.repairRemainingMin <= 0
+    );
+    const maxSlots = hasCenter ? 3 : 1;
+    const activeTrainingIds = new Set(management.trainingAssignments.map((t) => t.employeeId));
+    const operatorsInTraining = management.trainingAssignments.filter((t) => {
+      const e = management.employees.find((emp) => emp.id === t.employeeId);
+      return e?.role === 'operator';
+    }).length;
+
+    if (
+      management.trainingAssignments.length < maxSlots &&
+      (!isCostFocus || isTrainingFocus)
+    ) {
+      // Escolhe funcionário do turno ativo que se beneficia de capacitação sem esvaziar toda a linha
+      const candidates = management.employees
+        .filter(
+          (e) =>
+            e.active &&
+            e.shift === management.activeShift &&
+            isEmployeeAvailableForDuty(e) &&
+            !activeTrainingIds.has(e.id) &&
+            (e.breakBehavior ?? 'working') === 'working' &&
+            !e.activeTicketId &&
+            !e.activeLogisticsTaskId &&
+            (e.role !== 'operator' || operatorsInTraining === 0 || hasCenter)
+        )
+        .sort((a, b) => (a.skill ?? 50) - (b.skill ?? 50));
+
+      for (const emp of candidates) {
+        const courseId = pickTrainingCourseForEmployee(management, emp);
+        if (!courseId) continue;
+        const courseDef = TRAINING_COURSES.find((c) => c.id === courseId);
+        if (!courseDef) continue;
+        const cost = Math.ceil(courseDef.cost * (hasCenter ? 1 : 1.25));
+        if (!canSpendRoutineBudget(management, cost)) continue;
+        if (ctx.startTraining(emp.id, courseId)) {
+          recordRoutineSpend(management, cost);
+          summary.autoTrainings = (summary.autoTrainings ?? 0) + 1;
+          break;
+        }
+      }
+    }
+
+    // Promoção rotineira pelo RH quando diretriz de capacitação está ativa e colaborador está maduro
+    if (isTrainingFocus && hrStaff.length > 0 && ctx.promoteEmployee && management.promotionsToday < 1) {
+      const promotable = management.employees.find(
+        (e) =>
+          e.active &&
+          e.role !== 'manager' &&
+          e.role !== 'supervisor' &&
+          canPromoteEmployee(e) &&
+          canSpendRoutineBudget(management, Math.ceil(e.salaryPerShift * 0.1))
+      );
+      if (promotable && ctx.promoteEmployee(promotable.id)) {
+        recordRoutineSpend(management, Math.ceil(promotable.salaryPerShift * 0.05));
+      }
+    }
+  }
+
+  // 10. P&D inicia pesquisas operacionais gratuitas automaticamente conforme diretrizes
+  if (
+    ctx.startResearch &&
+    !management.activeResearch &&
+    (researchers.length > 0 || engineers.length > 0 || managers.length > 0 || isInnovationFocus)
+  ) {
+    const hasResearch = management.facilities.some(
+      (f) => f.type === 'research_office' && f.constructionRemainingMin <= 0 && !f.issue
+    );
+    const hasRd = management.facilities.some(
+      (f) => f.type === 'rd_lab' && f.constructionRemainingMin <= 0 && !f.issue
+    );
+    if (hasResearch && hasRd) {
+      const nextProject = pickResearchProjectByDirectives(management);
+      if (nextProject && ctx.startResearch(nextProject)) {
+        summary.autoResearchStarts = (summary.autoResearchStarts ?? 0) + 1;
+      }
+    }
+  }
+
+  // 11. Manutenção preventiva noturna agendada automaticamente sob diretriz de segurança ou qualidade
+  if (
+    (isSafetyFocus || isQualityFocus) &&
+    (mechanics.length > 0 || managers.length > 0) &&
+    ctx.scheduleNightMaintenance
+  ) {
+    const wearLimit = isSafetyFocus ? 64 : 72;
+    for (const mId of ['press', 'assembly', 'packaging'] as MachineId[]) {
+      const m = machines[mId];
+      if (m.wear < wearLimit) continue;
+      if (management.pendingNightMaintenance.some((j) => j.machineId === mId)) continue;
+      if (management.cash < 260 + effectiveReserve) continue;
+      if (ctx.scheduleNightMaintenance(mId, 'internal', 'stop')) {
+        summary.autoMaintenanceScheduled = (summary.autoMaintenanceScheduled ?? 0) + 1;
+        break;
+      }
+    }
+  }
+
+  // 12. Comercial / Gerência assina contratos rotineiros pequenos/médios e alinha rota de entrega
+  if ((salesStaff.length > 0 || managers.length > 0) && ctx.signContract) {
+    const activeSaleContracts = management.contracts.filter(
+      (c) => c.status === 'active' && c.kind === 'sale'
+    );
+    if (activeSaleContracts.length < 2 && elapsedMin >= 10) {
+      const routineSaleOffer = management.offers.find(
+        (o) =>
+          o.kind === 'sale' &&
+          o.units < 26 &&
+          o.units * o.unitPrice < 2600 &&
+          o.productId === management.currentProduct
+      );
+      if (routineSaleOffer && ctx.signContract(routineSaleOffer.id)) {
+        if (!management.route.includes(routineSaleOffer.routeStop)) {
+          management.route.push(routineSaleOffer.routeStop);
+        }
+        summary.autoContracts = (summary.autoContracts ?? 0) + 1;
+      }
+    }
+
+    // Garante que paradas de clientes de contratos ativos estejam incluídas na rota sob diretriz de entregas
+    if (isDeliveryFocus || salesStaff.length > 0) {
+      for (const c of management.contracts) {
+        if (c.status === 'active' && c.kind === 'sale' && !management.route.includes(c.routeStop)) {
+          management.route.push(c.routeStop);
+        }
+      }
+    }
+  }
+
+  // 13. Expedição e despacho automático conforme diretriz de entregas
   if (
     (hasFloorLead || salesStaff.length > 0) &&
     management.vehicleAvailable &&
     !management.trip.active &&
     management.route.length > 0 &&
-    management.cash >= AUTO_CASH_RESERVE + 180
+    management.cash >= effectiveReserve + 180
   ) {
+    const dispatchBatchMin = isDeliveryFocus ? 4 : isCostFocus ? 14 : 10;
     const readySaleContract = management.contracts.find(
       (c) =>
         c.status === 'active' &&
         c.kind === 'sale' &&
         management.route.includes(c.routeStop) &&
-        management.logisticsZones.expeditionBoxes >= Math.min(10, Math.max(1, c.units - c.deliveredUnits))
+        management.logisticsZones.expeditionBoxes >=
+          Math.min(dispatchBatchMin, Math.max(1, c.units - c.deliveredUnits))
     );
     if (readySaleContract) {
       dispatchVehicle(management);
     }
+  }
+
+  // 14. Avaliação de propostas estratégicas que exigem autorização da diretoria
+  const newProposal = evaluateManagerProposal(management, machines, elapsedMin, absNow);
+  if (newProposal) {
+    management.proposals!.push(newProposal);
+    management.lastProposalAtMin = absNow;
+    summary.proposalsGenerated = (summary.proposalsGenerated ?? 0) + 1;
+    ctx.emit({
+      timeMin: elapsedMin,
+      category: 'management',
+      title: `Proposta da equipe: ${newProposal.title}`,
+      description: `${newProposal.proposerName} (${newProposal.proposerRole}) submeteu uma decisão para autorização da diretoria.`,
+    });
   }
 }
 
@@ -393,7 +679,10 @@ export function getPlayerAttentionItems(
               o.status === 'awaiting_putaway')
         )
       );
-      if (!pendingOrder && (!hasBuyer || management.cash < missingCost + AUTO_CASH_RESERVE)) {
+      if (
+        !pendingOrder &&
+        (!hasBuyer || management.cash < missingCost + getEffectiveCashReserve(management))
+      ) {
         items.push({
           id: `maint-parts-${ticket.id}`,
           severity: 'urgent',
@@ -588,7 +877,16 @@ export function getPlayerAttentionItems(
   for (const fac of management.facilities) {
     if (!fac.issue || fac.repairRemainingMin > 0) continue;
     const cost = 180 + Math.round(fac.issueSeverity * 120);
-    if (!hasFacilityMaintainers || cost > 320 || management.cash < cost + AUTO_CASH_RESERVE) {
+    const maxAutoRepair = hasDirective(management, 'safety')
+      ? 420
+      : hasDirective(management, 'cost')
+        ? 260
+        : 320;
+    if (
+      !hasFacilityMaintainers ||
+      cost > maxAutoRepair ||
+      management.cash < cost + getEffectiveCashReserve(management)
+    ) {
       items.push({
         id: `fac-${fac.id}`,
         severity: 'attention',
