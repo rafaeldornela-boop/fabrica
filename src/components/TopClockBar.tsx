@@ -12,6 +12,7 @@ interface TopClockBarProps {
   goodPacked: number;
   muted: boolean;
   shiftCount: 1 | 2 | 3;
+  dockUnlocked?: boolean;
   onChangeSpeed: (speed: SpeedMultiplier) => void;
   onToggleMute: () => void;
   onTapOrderSummary: () => void;
@@ -25,6 +26,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
   goodPacked,
   muted,
   shiftCount,
+  dockUnlocked = true,
   onChangeSpeed,
   onToggleMute,
   onTapOrderSummary,
@@ -132,9 +134,10 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
 
         {/* Direita: Indicador numérico compacto de pedido + áudio */}
         <div className="pointer-events-auto flex items-center gap-1 bg-white/95 border border-slate-900/14 rounded-xl px-2 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)]">
-          {activeOrder && (
+          {activeOrder && dockUnlocked && (
             <button
               type="button"
+              data-testid="hud-order-summary-btn"
               onClick={onTapOrderSummary}
               aria-label={`Pedidos do turno: ${orderDelivered} de ${orderTarget}`}
               className="min-h-[36px] px-2 flex items-center gap-1.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
@@ -163,6 +166,26 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
                 · {formatShiftTime(activeOrder.deadlineMin)}
               </span>
             </button>
+          )}
+          {activeOrder && !dockUnlocked && (
+            <div
+              data-testid="hud-order-summary-readonly"
+              aria-label={`Pedidos do turno: ${orderDelivered} de ${orderTarget}`}
+              className="min-h-[36px] px-2 flex items-center gap-1.5"
+            >
+              <PackageIcon
+                className={`w-4 h-4 shrink-0 ${
+                  orderLate
+                    ? 'text-red-500'
+                    : orderNear
+                      ? 'text-amber-600'
+                      : 'text-emerald-600'
+                }`}
+              />
+              <span className="font-mono tabular-nums text-xs font-bold text-slate-800 whitespace-nowrap">
+                {orderDelivered}/{orderTarget}
+              </span>
+            </div>
           )}
 
           <button

@@ -12,33 +12,47 @@ import {
 import { createInitialManagementState } from '../engine/factoryManagement';
 import { ManagerProposal, ManagerProposalAction } from '../engine/types';
 
-const PLAYER_UI_FILES = [
-  'src/App.tsx',
-  'src/components/TopClockBar.tsx',
-  'src/components/StartScreen.tsx',
-  'src/components/ProposalModal.tsx',
-  'src/components/DirectivesSheet.tsx',
-  'src/components/ContextualSheet.tsx',
-  'src/components/PlayerWorldBodies.tsx',
-  'src/components/ShiftReportModal.tsx',
-  'src/components/WorldActionCard.tsx',
-  'src/components/playerCardFormatters.ts',
-];
+const AUDITOR_AND_TEST_EXCLUDES = new Set([
+  'AuditorContextualSheet.tsx',
+  'AuditorShiftReport.tsx',
+  'ManagementPanel.tsx',
+]);
 
-const NO_TAB_NO_SCROLL_FILES = [
-  'src/components/ProposalModal.tsx',
-  'src/components/DirectivesSheet.tsx',
-  'src/components/ContextualSheet.tsx',
-  'src/components/PlayerWorldBodies.tsx',
-  'src/components/ShiftReportModal.tsx',
-  'src/components/WorldActionCard.tsx',
-];
+function discoverPlayerComponentFiles(): string[] {
+  const dir = path.resolve(process.cwd(), 'src/components');
+  const entries = fs.readdirSync(dir);
+  const componentFiles = entries
+    .filter(
+      (name) =>
+        (name.endsWith('.tsx') || name.endsWith('.ts')) &&
+        !name.endsWith('.test.ts') &&
+        !AUDITOR_AND_TEST_EXCLUDES.has(name)
+    )
+    .map((name) => `src/components/${name}`)
+    .sort();
+  return ['src/App.tsx', ...componentFiles];
+}
+
+const PLAYER_UI_FILES = discoverPlayerComponentFiles();
+const NO_TAB_NO_SCROLL_FILES = PLAYER_UI_FILES.filter(
+  (file) => file.endsWith('.tsx') && file !== 'src/App.tsx'
+);
 
 function readWorkspaceFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
 describe('Orçamento de texto e disciplina visual do jogador', () => {
+  it('inclui todos os arquivos de componentes do jogador (sem exclusões acidentais)', () => {
+    assert.ok(PLAYER_UI_FILES.includes('src/components/SectorQuickNav.tsx'));
+    assert.ok(PLAYER_UI_FILES.includes('src/components/progressionFlags.ts'));
+    assert.equal(
+      fs.existsSync(path.resolve(process.cwd(), 'src/components/InvestigationDrawer.tsx')),
+      false,
+      'InvestigationDrawer morto deve permanecer removido'
+    );
+  });
+
   it('nenhum componente do jogador usa text-[9px], text-[10px] ou text-[11px]', () => {
     for (const file of PLAYER_UI_FILES) {
       const content = readWorkspaceFile(file);

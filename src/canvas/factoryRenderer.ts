@@ -52,6 +52,12 @@ import {
   renderWorkshopEnvironment,
   SecondaryRenderHelpers,
 } from './secondaryEnvironments';
+import {
+  getFloorMigrationState,
+  getObserveVisualSignals,
+  getPortalVisualState,
+  PortalVisualState,
+} from '../components/progressionFlags';
 
 export type ExpansionPlotDirection = 'east' | 'north' | 'west';
 
@@ -131,6 +137,10 @@ export interface RenderContextState {
   activeEnvironment?: FactoryEnvironmentId;
   isTitleScreen: boolean;
   realTimeSec: number;
+  uiTalkBubbles?: Partial<
+    Record<MachineId, { text: string; createdAtMin: number; expiresAtMin: number }>
+  >;
+  showExpansionLots?: boolean;
 }
 
 interface PendingSpeechBubble {
@@ -263,11 +273,24 @@ export function renderFactoryDiorama(
     activeEnv === 'support'
   ) {
     const absNow = engine.management.totalElapsedMin + engine.clock.elapsedMin;
+    const secondaryPortalSnapshot = {
+      management: engine.management,
+      machines: engine.machines,
+      orders: engine.orders,
+      elapsedMin: engine.clock.elapsedMin,
+    };
     const secondaryHelpers: SecondaryRenderHelpers = {
       drawEmployee: (c, cm, emp, x, y, nowMin, eng) =>
         drawManagementEmployee(c, cm, emp, x, y, nowMin, uiState, eng, pendingBubbles),
       drawPortal: (c, cm, portal, hoveredKey, rTime) =>
-        drawEnvironmentPortal(c, cm, portal, hoveredKey, rTime),
+        drawEnvironmentPortal(
+          c,
+          cm,
+          portal,
+          hoveredKey,
+          rTime,
+          getPortalVisualState(secondaryPortalSnapshot, portal.targetEnv)
+        ),
       drawBadge: (c, cm, wx, wy, wz, text, bg, fg) =>
         drawCompactCanvasBadge(c, cm, wx, wy, wz, text, bg, fg),
       computeBounds: (cm, x0, y0, x1, y1, zMax) =>
@@ -300,6 +323,13 @@ export function renderFactoryDiorama(
   const totalWidth = getCampusWidth(expansionLevel);
   const allHalls = getAllModularHalls(engine.management.facilities);
   const operationalHalls = allHalls.filter((h) => h.operational);
+  const floorMigration = getFloorMigrationState(engine.management);
+  const portalSnapshotLike = {
+    management: engine.management,
+    machines: engine.machines,
+    orders: engine.orders,
+    elapsedMin: engine.clock.elapsedMin,
+  };
 
   // Painter's sort por profundidade (wx + wy crescente)
   const drawables: Array<{ depth: number; draw: () => void }> = [];
@@ -333,23 +363,27 @@ export function renderFactoryDiorama(
     );
   }
 
-  // Bancada fixa da Oficina de Manutenção (área separada no canto nordeste da planta inicial)
-  drawables.push({
-    depth: 11.1,
-    draw: () => drawMaintenanceWorkshopProps(ctx, cam, engine),
-  });
+  // Bancada fixa da Oficina de Manutenção permanece no chão só enquanto a Oficina não migrou
+  if (!floorMigration.workshopMigrated) {
+    drawables.push({
+      depth: 11.1,
+      draw: () => drawMaintenanceWorkshopProps(ctx, cam, engine),
+    });
+  }
 
-  drawables.push({
-    depth: 2.35,
-    draw: () => {
-      drawWarehouseBackRacks(ctx, cam, engine);
-    },
-  });
+  if (!floorMigration.warehouseMigrated) {
+    drawables.push({
+      depth: 2.35,
+      draw: () => {
+        drawWarehouseBackRacks(ctx, cam, engine);
+      },
+    });
+  }
 
   drawables.push({
     depth: 5.05,
     draw: () => {
-      const box = drawRawStockPallet(ctx, cam, engine, uiState);
+      const box = drawRawStockPallet(ctx, cam, engine, uiState, floorMigration.warehouseMigrated);
       pickTargets.push({ kind: 'raw_stock', bounds: box });
     },
   });
@@ -397,13 +431,15 @@ export function renderFactoryDiorama(
     },
   });
 
-  drawables.push({
-    depth: 17.55,
-    draw: () => {
-      const box = drawDispatchPallet(ctx, cam, engine, uiState);
-      pickTargets.push({ kind: 'dispatch_stock', bounds: box });
-    },
-  });
+  if (!floorMigration.dispatchMigrated) {
+    drawables.push({
+      depth: 17.55,
+      draw: () => {
+        const box = drawDispatchPallet(ctx, cam, engine, uiState);
+        pickTargets.push({ kind: 'dispatch_stock', bounds: box });
+      },
+    });
+  }
 
   // Empilhadeira real conduzida por tarefas físicas de logística
   const forkliftPos = computeForkliftPose(uiState.realTimeSec, expansionLevel, engine);
@@ -441,6 +477,7 @@ export function renderFactoryDiorama(
   // Portas e acessos físicos para Almoxarifado, Expedição e Setores Administrativos/Apoio
   if (!uiState.isTitleScreen) {
     ENVIRONMENT_PORTALS.filter((p) => p.sourceEnv === 'factory').forEach((portal) => {
+      const portalState = getPortalVisualState(portalSnapshotLike, portal.targetEnv);
       drawables.push({
         depth:
           portal.orientation === 'south_arch'
@@ -452,7 +489,8 @@ export function renderFactoryDiorama(
             cam,
             portal,
             uiState.hoveredEntityKey,
-            uiState.realTimeSec
+            uiState.realTimeSec,
+            portalState
           );
           pickTargets.push({
             kind: 'portal',
@@ -668,6 +706,34 @@ export function renderFactoryDiorama(
 
   // Balões de fala engraçados em passe superior para nunca serem cortados por máquinas ou paredes
   if (!uiState.isTitleScreen) {
+    if (uiState.uiTalkBubbles) {
+      (['press', 'assembly', 'packaging'] as MachineId[]).forEach((mId) => {
+        const uiBubble = uiState.uiTalkBubbles?.[mId];
+        if (!uiBubble || absNow >= uiBubble.expiresAtMin) return;
+        const hasStaffOnStation = engine.management.employees.some(
+          (e) =>
+            e.active &&
+            !e.onDayOff &&
+            e.shift === engine.management.activeShift &&
+            e.assignedMachineId === mId
+        );
+        if (!hasStaffOnStation) {
+          const spot = STATION_COORDS[mId];
+          pendingBubbles.push({
+            wx: spot.x,
+            wy: spot.y,
+            wz: 1.9,
+            bubble: {
+              text: uiBubble.text,
+              kind: 'alert',
+              unreliable: false,
+              createdAtMin: uiBubble.createdAtMin,
+              expiresAtMin: uiBubble.expiresAtMin,
+            },
+          });
+        }
+      });
+    }
     for (let i = 0; i < pendingBubbles.length; i++) {
       const b = pendingBubbles[i];
       drawSpeechBubble(ctx, cam, b.wx, b.wy, b.wz, b.bubble, absNow);
@@ -1065,7 +1131,7 @@ function drawMultiDirectionalExpansionLots(
   totalWidth: number,
   pickTargets: PickTarget[]
 ): void {
-  if (uiState.isTitleScreen) return;
+  if (uiState.isTitleScreen || uiState.showExpansionLots === false) return;
   const plots: Array<{
     direction: 'east' | 'north' | 'west';
     x: number;
@@ -1075,6 +1141,7 @@ function drawMultiDirectionalExpansionLots(
     label: string;
     sublabel: string;
     accent: string;
+    isWing: boolean;
   }> = [
     {
       direction: 'north',
@@ -1082,9 +1149,10 @@ function drawMultiDirectionalExpansionLots(
       y: -7.1,
       w: 11.0,
       d: 5.55,
-      label: 'EXPANSÃO NORTE ↑',
-      sublabel: 'TERRENO DISPONÍVEL',
+      label: 'CONSTRUIR SETOR ↑',
+      sublabel: 'SALAS DE APOIO',
       accent: '#0284c7',
+      isWing: false,
     },
     {
       direction: 'west',
@@ -1092,9 +1160,10 @@ function drawMultiDirectionalExpansionLots(
       y: 0.6,
       w: 5.75,
       d: 8.6,
-      label: '← ANEXO OESTE',
-      sublabel: 'ÁREA LOGÍSTICA / APOIO',
+      label: '← CONSTRUIR SETOR',
+      sublabel: 'APOIO / LOGÍSTICA',
       accent: '#059669',
+      isWing: false,
     },
   ];
 
@@ -1108,9 +1177,10 @@ function drawMultiDirectionalExpansionLots(
       y: 0.35,
       w: 8.4,
       d: 9.2,
-      label: 'EXPANSÃO LESTE →',
-      sublabel: `ALA ${engine.management.expansionLevel + 2} · PRONTA P/ OBRA`,
+      label: 'AMPLIAR ALA →',
+      sublabel: `ALA ${engine.management.expansionLevel + 2} · FÁBRICA`,
       accent: '#d97706',
+      isWing: true,
     });
   }
 
@@ -1133,10 +1203,57 @@ function drawMultiDirectionalExpansionLots(
       plot.w - 0.44,
       plot.d - 0.44,
       -0.028,
-      isHovered ? 'rgba(245, 158, 11, 0.14)' : 'rgba(255, 255, 255, 0.18)',
-      isHovered ? '#f59e0b' : plot.accent,
-      isHovered ? 2.1 : 1.35
+      isHovered
+        ? plot.isWing
+          ? 'rgba(245, 158, 11, 0.18)'
+          : 'rgba(2, 132, 199, 0.16)'
+        : 'rgba(255, 255, 255, 0.18)',
+      isHovered ? '#0f172a' : plot.accent,
+      isHovered ? 2.2 : plot.isWing ? 1.85 : 1.35
     );
+
+    if (plot.isWing) {
+      // Marcação visual clara de ampliação industrial (setas de extensão + grade de galpão)
+      for (let gx = 1.4; gx < plot.w - 1.2; gx += 2.2) {
+        drawIsoFloorRect(
+          ctx,
+          cam,
+          plot.x + gx,
+          plot.y + 1.1,
+          1.4,
+          plot.d - 2.2,
+          -0.024,
+          'rgba(245, 158, 11, 0.07)',
+          'rgba(217, 119, 6, 0.35)',
+          1
+        );
+      }
+      const arrowStart = worldToScreen(cam, plot.x + 1.1, plot.y + plot.d * 0.5, -0.02);
+      const arrowEnd = worldToScreen(cam, plot.x + plot.w - 1.1, plot.y + plot.d * 0.5, -0.02);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(180, 83, 9, 0.45)';
+      ctx.lineWidth = Math.max(2, 3 * cam.zoom);
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(arrowStart.x, arrowStart.y);
+      ctx.lineTo(arrowEnd.x, arrowEnd.y);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      // Módulos tracejados indicando salas de setor
+      drawIsoFloorRect(
+        ctx,
+        cam,
+        plot.x + 0.75,
+        plot.y + 0.75,
+        plot.w - 1.5,
+        plot.d - 1.5,
+        -0.024,
+        'rgba(15, 23, 42, 0.04)',
+        'rgba(71, 85, 105, 0.3)',
+        1
+      );
+    }
 
     // Balizadores nos 4 cantos do terreno
     [
@@ -1146,9 +1263,9 @@ function drawMultiDirectionalExpansionLots(
       [plot.x + plot.w - 0.28, plot.y + plot.d - 0.28],
     ].forEach(([bx, by]) => {
       drawIsoBox(ctx, cam, bx - 0.08, by - 0.08, -0.04, 0.16, 0.16, 0.32, {
-        top: '#f59e0b',
-        right: '#d97706',
-        left: '#b45309',
+        top: plot.isWing ? '#f59e0b' : '#38bdf8',
+        right: plot.isWing ? '#d97706' : '#0284c7',
+        left: plot.isWing ? '#b45309' : '#0369a1',
       });
     });
 
@@ -1167,7 +1284,7 @@ function drawMultiDirectionalExpansionLots(
       plot.x + plot.w * 0.5,
       plot.y + plot.d * 0.62,
       plot.sublabel,
-      'rgba(51, 65, 85, 0.72)',
+      'rgba(51, 65, 85, 0.78)',
       6.8
     );
 
@@ -1688,103 +1805,123 @@ function drawSectorFloorMarkings(
     1
   );
 
-  // Área física completa do Almoxarifado (Noroeste)
+  const floorMigration = getFloorMigrationState(engine.management);
+
+  // Área física do Almoxarifado (Noroeste) migra para sala dedicada ao crescer
   const rawSelected = uiState.selectedEntity?.kind === 'raw_stock';
   const rawHovered = uiState.hoveredEntityKey === 'raw_stock';
   const whCongested = Boolean(engine.management.warehouse?.aisleCongested);
-  drawIsoFloorRect(
-    ctx,
-    cam,
-    0.16,
-    0.32,
-    1.58,
-    4.72,
-    0.008,
-    rawSelected
-      ? 'rgba(14, 165, 233, 0.16)'
-      : whCongested
-        ? 'rgba(245, 158, 11, 0.18)'
-        : 'rgba(100, 116, 139, 0.11)',
-    rawSelected
-      ? '#0284c7'
-      : rawHovered
-        ? '#0f172a'
+  if (!floorMigration.warehouseMigrated) {
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      0.16,
+      0.32,
+      1.58,
+      4.72,
+      0.008,
+      rawSelected
+        ? 'rgba(14, 165, 233, 0.16)'
         : whCongested
-          ? '#d97706'
-          : 'rgba(71, 85, 105, 0.52)',
-    rawSelected ? 2.2 : 1.25
-  );
-  // Subzona de separação / balcão
-  drawIsoFloorRect(
-    ctx,
-    cam,
-    0.22,
-    3.44,
-    0.96,
-    0.58,
-    0.009,
-    'rgba(14, 165, 233, 0.12)',
-    'rgba(2, 132, 199, 0.45)',
-    0.95
-  );
-  // Subzona de recebimento / conferência na entrada do corredor
-  drawIsoFloorRect(
-    ctx,
-    cam,
-    0.22,
-    4.52,
-    1.04,
-    0.46,
-    0.009,
-    'rgba(245, 158, 11, 0.14)',
-    'rgba(217, 119, 6, 0.5)',
-    0.95
-  );
-  // Faixa de circulação interna do almoxarifado
-  drawIsoFloorRect(
-    ctx,
-    cam,
-    1.26,
-    0.4,
-    0.42,
-    4.56,
-    0.009,
-    'rgba(71, 85, 105, 0.14)',
-    'rgba(217, 119, 6, 0.42)',
-    0.85
-  );
-  drawIsoText(
-    ctx,
-    cam,
-    0.94,
-    4.92,
-    'ALMOXARIFADO',
-    rawSelected ? '#0f172a' : '#334155',
-    6.7
-  );
+          ? 'rgba(245, 158, 11, 0.18)'
+          : 'rgba(100, 116, 139, 0.11)',
+      rawSelected
+        ? '#0284c7'
+        : rawHovered
+          ? '#0f172a'
+          : whCongested
+            ? '#d97706'
+            : 'rgba(71, 85, 105, 0.52)',
+      rawSelected ? 2.2 : 1.25
+    );
+    // Subzona de separação / balcão
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      0.22,
+      3.44,
+      0.96,
+      0.58,
+      0.009,
+      'rgba(14, 165, 233, 0.12)',
+      'rgba(2, 132, 199, 0.45)',
+      0.95
+    );
+    // Subzona de recebimento / conferência na entrada do corredor
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      0.22,
+      4.52,
+      1.04,
+      0.46,
+      0.009,
+      'rgba(245, 158, 11, 0.14)',
+      'rgba(217, 119, 6, 0.5)',
+      0.95
+    );
+    // Faixa de circulação interna do almoxarifado
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      1.26,
+      0.4,
+      0.42,
+      4.56,
+      0.009,
+      'rgba(71, 85, 105, 0.14)',
+      'rgba(217, 119, 6, 0.42)',
+      0.85
+    );
+    drawIsoText(
+      ctx,
+      cam,
+      0.94,
+      4.92,
+      'ALMOXARIFADO',
+      rawSelected ? '#0f172a' : '#334155',
+      6.7
+    );
+  } else {
+    // Chão livre com apenas ponto enxuto de alimentação da Prensa
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      0.24,
+      2.35,
+      0.98,
+      1.08,
+      0.008,
+      rawSelected ? 'rgba(14, 165, 233, 0.14)' : 'rgba(217, 119, 6, 0.08)',
+      rawSelected ? '#0284c7' : rawHovered ? '#0f172a' : 'rgba(217, 119, 6, 0.48)',
+      rawSelected ? 2 : 1.15
+    );
+  }
 
-  // Área separada de Oficina de Manutenção (Nordeste da planta inicial)
-  drawIsoFloorRect(
-    ctx,
-    cam,
-    9.85,
-    0.45,
-    1.95,
-    4.52,
-    0.008,
-    'rgba(245, 158, 11, 0.11)',
-    'rgba(217, 119, 6, 0.62)',
-    1.25
-  );
-  drawIsoText(
-    ctx,
-    cam,
-    10.82,
-    4.18,
-    'MANUTENÇÃO',
-    '#b45309',
-    6.8
-  );
+  // Área separada de Oficina de Manutenção (Nordeste da planta inicial) — migra para sala própria
+  if (!floorMigration.workshopMigrated) {
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      9.85,
+      0.45,
+      1.95,
+      4.52,
+      0.008,
+      'rgba(245, 158, 11, 0.11)',
+      'rgba(217, 119, 6, 0.62)',
+      1.25
+    );
+    drawIsoText(
+      ctx,
+      cam,
+      10.82,
+      4.18,
+      'MANUTENÇÃO',
+      '#b45309',
+      6.8
+    );
+  }
 
   // Setores produtivos da linha principal
   const sectors: Array<{
@@ -1866,34 +2003,50 @@ function drawSectorFloorMarkings(
     );
   }
 
-  // Área separada de Expedição (Sudeste, conectada diretamente à baia do caminhão)
-  const dispatchSelected = uiState.selectedEntity?.kind === 'dispatch_stock';
-  const dispatchHovered = uiState.hoveredEntityKey === 'dispatch_stock';
-  drawIsoFloorRect(
-    ctx,
-    cam,
-    9.78,
-    6.0,
-    2.02,
-    3.58,
-    0.009,
-    dispatchSelected ? 'rgba(255, 255, 255, 0.32)' : 'rgba(217, 119, 6, 0.1)',
-    dispatchSelected
-      ? '#0f172a'
-      : dispatchHovered
-        ? '#334155'
-        : 'rgba(180, 83, 9, 0.62)',
-    dispatchSelected ? 2.2 : 1.35
-  );
-  drawIsoText(
-    ctx,
-    cam,
-    10.78,
-    9.32,
-    'EXPEDIÇÃO',
-    dispatchSelected ? '#0f172a' : '#b45309',
-    8
-  );
+  // Área separada de Expedição (Sudeste) — migra para sala de Expedição & Docas quando fábrica cresce
+  if (!floorMigration.dispatchMigrated) {
+    const dispatchSelected = uiState.selectedEntity?.kind === 'dispatch_stock';
+    const dispatchHovered = uiState.hoveredEntityKey === 'dispatch_stock';
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      9.78,
+      6.0,
+      2.02,
+      3.58,
+      0.009,
+      dispatchSelected ? 'rgba(255, 255, 255, 0.32)' : 'rgba(217, 119, 6, 0.1)',
+      dispatchSelected
+        ? '#0f172a'
+        : dispatchHovered
+          ? '#334155'
+          : 'rgba(180, 83, 9, 0.62)',
+      dispatchSelected ? 2.2 : 1.35
+    );
+    drawIsoText(
+      ctx,
+      cam,
+      10.78,
+      9.32,
+      'EXPEDIÇÃO',
+      dispatchSelected ? '#0f172a' : '#b45309',
+      8
+    );
+  } else {
+    // Faixa livre de saída até o portão de expedição
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      9.6,
+      7.15,
+      1.75,
+      1.05,
+      0.008,
+      'rgba(217, 119, 6, 0.06)',
+      'rgba(217, 119, 6, 0.35)',
+      1.0
+    );
+  }
 }
 
 function drawMaintenanceWorkshopProps(
@@ -3007,90 +3160,245 @@ function drawEnvironmentPortal(
   cam: IsoCamera,
   portal: EnvironmentPortalSpec,
   hoveredEntityKey: string | null,
-  realTimeSec: number
+  realTimeSec: number,
+  portalState?: PortalVisualState
 ): { minX: number; minY: number; maxX: number; maxY: number } {
   const isHovered = hoveredEntityKey === `portal:${portal.id}`;
-  const pulse = isHovered ? 0.15 : Math.sin(realTimeSec * 2.2) * 0.04;
+  const isOpen = Boolean(portalState?.isOpen) || isHovered;
+  const hasActivity = Boolean(portalState?.hasActivity);
+  const hasProblem = Boolean(portalState?.hasProblem);
+  const pulse = isHovered ? 0.14 : Math.sin(realTimeSec * 2.2) * 0.035;
 
-  // Tapete / sinalização de acesso no piso
+  // Tapete / soleira industrial zebrada na entrada da porta
   drawIsoFloorRect(
     ctx,
     cam,
-    portal.x - 0.15,
-    portal.y - 0.12,
-    portal.w + 0.3,
-    portal.d + 0.24,
+    portal.x - 0.16,
+    portal.y - 0.14,
+    portal.w + 0.32,
+    portal.d + 0.28,
     0.015,
-    isHovered ? 'rgba(56, 189, 248, 0.24)' : 'rgba(51, 65, 85, 0.14)',
-    isHovered ? '#0f172a' : portal.accent,
-    isHovered ? 2.2 : 1.4
+    isHovered
+      ? 'rgba(56, 189, 248, 0.24)'
+      : isOpen
+        ? 'rgba(254, 243, 199, 0.28)'
+        : 'rgba(51, 65, 85, 0.14)',
+    isHovered ? '#0f172a' : hasProblem ? '#ef4444' : portal.accent,
+    isHovered || hasProblem ? 2.2 : 1.4
   );
 
-  // Pórtico arquitetônico claro (batentes + lintel + vidro luminoso)
+  // Pórtico metálico físico com batentes, lintel e folha de porta (aberta/recolhida vs fechada)
   const frameColor = { top: '#e2e8f0', right: '#cbd5e1', left: '#94a3b8' };
-  const doorInner = {
-    top: '#e0f2fe',
-    right: isHovered ? '#38bdf8' : '#93c5fd',
-    left: isHovered ? '#0284c7' : '#64748b',
+  const shutterColor = { top: '#94a3b8', right: '#64748b', left: '#475569' };
+  const openBayColor = { top: '#fef3c7', right: '#fde68a', left: '#334155' };
+  const lintelColor = {
+    top: hasProblem ? '#ef4444' : portal.accent,
+    right: '#475569',
+    left: '#334155',
   };
+
   if (portal.orientation === 'west_wall' || portal.orientation === 'east_wall') {
-    drawIsoBox(ctx, cam, portal.x, portal.y, 0.02, portal.w, 0.14, portal.h, frameColor);
-    drawIsoBox(ctx, cam, portal.x, portal.y + portal.d - 0.14, 0.02, portal.w, 0.14, portal.h, frameColor);
-    drawIsoBox(ctx, cam, portal.x, portal.y, portal.h, portal.w, portal.d, 0.22, {
-      top: portal.accent,
-      right: '#64748b',
-      left: '#475569',
-    });
+    // Batentes Norte e Sul + lintel superior
+    drawIsoBox(ctx, cam, portal.x, portal.y, 0.02, portal.w, 0.15, portal.h, frameColor);
     drawIsoBox(
       ctx,
       cam,
-      portal.x + 0.06,
-      portal.y + 0.16,
+      portal.x,
+      portal.y + portal.d - 0.15,
       0.02,
-      Math.max(0.14, portal.w - 0.12),
-      portal.d - 0.32,
-      portal.h - 0.04,
-      doorInner
+      portal.w,
+      0.15,
+      portal.h,
+      frameColor
     );
+    drawIsoBox(ctx, cam, portal.x, portal.y, portal.h, portal.w, portal.d, 0.22, lintelColor);
+
+    if (isOpen) {
+      // Vão iluminado aberto + rolo recolhido no alto
+      drawIsoBox(
+        ctx,
+        cam,
+        portal.x + 0.05,
+        portal.y + 0.16,
+        0.02,
+        Math.max(0.16, portal.w - 0.1),
+        portal.d - 0.32,
+        0.04,
+        openBayColor
+      );
+      drawIsoBox(
+        ctx,
+        cam,
+        portal.x + 0.04,
+        portal.y + 0.16,
+        portal.h - 0.32,
+        Math.max(0.18, portal.w - 0.08),
+        portal.d - 0.32,
+        0.3,
+        shutterColor
+      );
+    } else {
+      // Folha física fechada com visores de vidro e barra horizontal
+      drawIsoBox(
+        ctx,
+        cam,
+        portal.x + 0.07,
+        portal.y + 0.16,
+        0.02,
+        Math.max(0.14, portal.w - 0.14),
+        portal.d - 0.32,
+        portal.h - 0.04,
+        shutterColor
+      );
+      // Visor de vidro na folha da porta
+      drawIsoBox(
+        ctx,
+        cam,
+        portal.x + 0.05,
+        portal.y + portal.d * 0.5 - 0.18,
+        portal.h * 0.56,
+        Math.max(0.18, portal.w - 0.1),
+        0.36,
+        0.28,
+        { top: '#bfdbfe', right: '#60a5fa', left: '#3b82f6' }
+      );
+    }
   } else {
+    // Batentes Oeste e Leste + lintel
     drawIsoBox(ctx, cam, portal.x, portal.y, 0.02, 0.16, portal.d, portal.h, frameColor);
-    drawIsoBox(ctx, cam, portal.x + portal.w - 0.16, portal.y, 0.02, 0.16, portal.d, portal.h, frameColor);
-    drawIsoBox(ctx, cam, portal.x, portal.y, portal.h, portal.w, portal.d, 0.22, {
-      top: portal.accent,
-      right: '#64748b',
-      left: '#475569',
-    });
     drawIsoBox(
       ctx,
       cam,
-      portal.x + 0.18,
-      portal.y + 0.08,
+      portal.x + portal.w - 0.16,
+      portal.y,
       0.02,
-      portal.w - 0.36,
-      Math.max(0.16, portal.d - 0.16),
-      portal.h - 0.04,
-      doorInner
+      0.16,
+      portal.d,
+      portal.h,
+      frameColor
     );
+    drawIsoBox(ctx, cam, portal.x, portal.y, portal.h, portal.w, portal.d, 0.22, lintelColor);
+
+    if (isOpen) {
+      drawIsoBox(
+        ctx,
+        cam,
+        portal.x + 0.17,
+        portal.y + 0.06,
+        0.02,
+        portal.w - 0.34,
+        Math.max(0.16, portal.d - 0.12),
+        0.04,
+        openBayColor
+      );
+      drawIsoBox(
+        ctx,
+        cam,
+        portal.x + 0.17,
+        portal.y + 0.05,
+        portal.h - 0.32,
+        portal.w - 0.34,
+        Math.max(0.18, portal.d - 0.1),
+        0.3,
+        shutterColor
+      );
+    } else {
+      drawIsoBox(
+        ctx,
+        cam,
+        portal.x + 0.17,
+        portal.y + 0.08,
+        0.02,
+        portal.w - 0.34,
+        Math.max(0.15, portal.d - 0.16),
+        portal.h - 0.04,
+        shutterColor
+      );
+      drawIsoBox(
+        ctx,
+        cam,
+        portal.x + portal.w * 0.5 - 0.22,
+        portal.y + 0.06,
+        portal.h * 0.56,
+        0.44,
+        Math.max(0.18, portal.d - 0.12),
+        0.28,
+        { top: '#bfdbfe', right: '#60a5fa', left: '#3b82f6' }
+      );
+    }
   }
 
-  // Letreiro acima do portal (placa clara estilo jogo)
+  // Sinalizador luminoso físico de atividade / estado no lintel da porta
+  const lampPt = worldToScreen(
+    cam,
+    portal.x + portal.w * 0.5,
+    portal.y + portal.d * 0.5,
+    portal.h + 0.26
+  );
+  const lampBlink = Math.sin(realTimeSec * 6.5) > 0;
+  ctx.save();
+  if (hasActivity || hasProblem || isOpen) {
+    ctx.fillStyle = hasProblem
+      ? 'rgba(239, 68, 68, 0.28)'
+      : 'rgba(34, 197, 94, 0.24)';
+    ctx.beginPath();
+    ctx.arc(lampPt.x, lampPt.y, Math.max(6, 9 * cam.zoom), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = hasProblem
+    ? lampBlink
+      ? '#ef4444'
+      : '#b91c1c'
+    : hasActivity || isOpen
+      ? '#22c55e'
+      : '#94a3b8';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(lampPt.x, lampPt.y, Math.max(3.2, 4.4 * cam.zoom), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Letreiro acima do portal + emblema de problema se o setor precisa de atenção
   const platePos = worldToScreen(
     cam,
     portal.x + portal.w * 0.5,
     portal.y + portal.d * 0.5,
-    portal.h + 0.45 + pulse
+    portal.h + 0.5 + pulse
   );
+  const activityGlyph =
+    portalState?.activityKind === 'forklift'
+      ? ' 🚜'
+      : portalState?.activityKind === 'truck'
+        ? ' 🚚'
+        : portalState?.activityKind === 'wrench'
+          ? ' 🔧'
+          : '';
   drawLabelPlate(
     ctx,
     cam,
     platePos.x,
     platePos.y,
-    portal.label,
-    portal.accent,
-    isHovered ? '#0f172a' : portal.accent,
+    `${portal.label}${activityGlyph}`,
+    hasProblem ? '#dc2626' : portal.accent,
+    isHovered ? '#0f172a' : hasProblem ? '#dc2626' : portal.accent,
     isHovered,
     '#0f172a'
   );
+
+  if (hasProblem) {
+    drawCompactCanvasBadge(
+      ctx,
+      cam,
+      portal.x + portal.w * 0.5,
+      portal.y + portal.d * 0.5,
+      portal.h + 0.96 + pulse,
+      '!',
+      '#ef4444',
+      '#ffffff'
+    );
+  }
 
   return computeWorldBounds(
     cam,
@@ -4027,12 +4335,29 @@ function drawManagementEmployee(
     ctx.restore();
   }
 
-  if (!uiState.isTitleScreen && employee.activeBubble && absNow < employee.activeBubble.expiresAtMin) {
+  const uiTalk =
+    employee.assignedMachineId
+      ? uiState.uiTalkBubbles?.[employee.assignedMachineId]
+      : undefined;
+  const resolvedBubble: EmployeeBubble | undefined =
+    employee.activeBubble && absNow < employee.activeBubble.expiresAtMin
+      ? employee.activeBubble
+      : uiTalk && absNow < uiTalk.expiresAtMin
+        ? {
+            text: uiTalk.text,
+            kind: 'alert',
+            unreliable: false,
+            createdAtMin: uiTalk.createdAtMin,
+            expiresAtMin: uiTalk.expiresAtMin,
+          }
+        : undefined;
+
+  if (!uiState.isTitleScreen && resolvedBubble && absNow < resolvedBubble.expiresAtMin) {
     const bubbleZ = (overheadLabel ? 1.7 : 1.44) + bob;
     if (bubbleQueue) {
-      bubbleQueue.push({ wx: x, wy: y, wz: bubbleZ, bubble: employee.activeBubble });
+      bubbleQueue.push({ wx: x, wy: y, wz: bubbleZ, bubble: resolvedBubble });
     } else {
-      drawSpeechBubble(ctx, cam, x, y, bubbleZ, employee.activeBubble, absNow);
+      drawSpeechBubble(ctx, cam, x, y, bubbleZ, resolvedBubble, absNow);
     }
   }
 
@@ -4136,7 +4461,8 @@ function drawRawStockPallet(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
   engine: SimulationEngine,
-  uiState: RenderContextState
+  uiState: RenderContextState,
+  compactMigrated = false
 ): { minX: number; minY: number; maxX: number; maxY: number } {
   const isSelected = uiState.selectedEntity?.kind === 'raw_stock';
   const isHovered = uiState.hoveredEntityKey === 'raw_stock';
@@ -4144,7 +4470,7 @@ function drawRawStockPallet(
   const raw = wh ? wh.items.raw_material.physical : engine.management.rawMaterial;
   const layers = raw <= 0 ? 0 : Math.max(1, Math.min(6, Math.ceil(raw / 35)));
 
-  if (isSelected || isHovered) {
+  if (!compactMigrated && (isSelected || isHovered)) {
     drawIsoFloorRect(
       ctx,
       cam,
@@ -4199,6 +4525,23 @@ function drawRawStockPallet(
     right: raw <= 10 ? '#b91c1c' : '#334155',
     left: '#1e293b',
   });
+
+  if (compactMigrated) {
+    const openAlerts = wh ? wh.alerts.filter((a) => !a.resolved).length : 0;
+    if (!uiState.isTitleScreen && (raw <= 35 || openAlerts > 0)) {
+      drawCompactCanvasBadge(
+        ctx,
+        cam,
+        0.72,
+        2.86,
+        0.92,
+        raw <= 0 ? '0' : openAlerts > 0 ? '!' : `${Math.round(raw)}`,
+        raw <= 0 || openAlerts > 0 ? '#ef4444' : '#eba030',
+        raw <= 0 || openAlerts > 0 ? '#ffffff' : '#111722'
+      );
+    }
+    return computeWorldBounds(cam, 0.24, 2.35, 1.22, 3.45, 1.1);
+  }
 
   // 2. Balcão de separação e atendimento do almoxarifado
   drawShadowEllipse(ctx, cam, 0.7, 3.74, 0.96, 0.62, 0.2);
@@ -4489,6 +4832,7 @@ function drawPressMachine(
 
   drawMachineUpgradesOverlay(ctx, cam, press, 2.0, 2.0, 1.6, 1.6, 2.39, uiState.realTimeSec);
   drawSpontaneousFaultOverlay(ctx, cam, press, 2.8, 2.8, 2.1, uiState.realTimeSec);
+  drawObservedMachineSignals(ctx, cam, engine, 'press', 2.8, 2.8, 2.65, uiState);
 
   // Instalação ou manutenção ativa (cones + luz de alerta giratória + faísca)
   if (press.installRemainingMin > 0) {
@@ -4777,6 +5121,7 @@ function drawAssemblyMachine(
 
   drawMachineUpgradesOverlay(ctx, cam, asm, 6.2, 2.05, 2.0, 1.5, 2.07, uiState.realTimeSec);
   drawSpontaneousFaultOverlay(ctx, cam, asm, 7.2, 2.8, 1.85, uiState.realTimeSec);
+  drawObservedMachineSignals(ctx, cam, engine, 'assembly', 7.2, 2.8, 2.15, uiState);
 
   if (asm.installRemainingMin > 0) {
     drawInstallRigOverlay(ctx, cam, 7.2, 2.8, 2.3, asm.installRemainingMin, uiState.realTimeSec);
@@ -4987,6 +5332,7 @@ function drawPackagingMachine(
 
   drawMachineUpgradesOverlay(ctx, cam, pack, 6.8, 6.45, 2.1, 1.7, 1.54, uiState.realTimeSec);
   drawSpontaneousFaultOverlay(ctx, cam, pack, 7.8, 7.3, 1.85, uiState.realTimeSec);
+  drawObservedMachineSignals(ctx, cam, engine, 'packaging', 7.85, 7.35, 1.95, uiState);
 
   if (pack.installRemainingMin > 0) {
     drawInstallRigOverlay(ctx, cam, 7.8, 7.3, 2.25, pack.installRemainingMin, uiState.realTimeSec);
@@ -5369,6 +5715,147 @@ function drawMachineUpgradesOverlay(
   }
 }
 
+function drawObservedMachineSignals(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  engine: SimulationEngine,
+  machineId: MachineId,
+  wx: number,
+  wy: number,
+  wz: number,
+  uiState: RenderContextState
+): void {
+  if (uiState.isTitleScreen) return;
+  const signals = getObserveVisualSignals(
+    {
+      machines: engine.machines,
+      findings: engine.findings,
+      factoryIssues: engine.factoryIssues,
+    },
+    machineId
+  );
+  if (!signals.observed) return;
+
+  const t = uiState.realTimeSec;
+  const pt = worldToScreen(cam, wx, wy, wz);
+
+  // 1. Calor: halo térmico laranja + ondas ascendentes
+  if (signals.heat) {
+    ctx.save();
+    const grad = ctx.createRadialGradient(
+      pt.x,
+      pt.y + 8 * cam.zoom,
+      2,
+      pt.x,
+      pt.y + 8 * cam.zoom,
+      24 * cam.zoom
+    );
+    grad.addColorStop(0, 'rgba(249, 115, 22, 0.42)');
+    grad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y + 8 * cam.zoom, 24 * cam.zoom, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(234, 88, 12, 0.85)';
+    ctx.lineWidth = Math.max(1.2, 1.6 * cam.zoom);
+    for (let i = -1; i <= 1; i += 2) {
+      const waveY = ((t * 14 + (i + 1) * 4) % 14);
+      ctx.beginPath();
+      ctx.moveTo(pt.x + i * 9 * cam.zoom, pt.y - waveY * cam.zoom);
+      ctx.quadraticCurveTo(
+        pt.x + (i * 9 + 4) * cam.zoom,
+        pt.y - (waveY + 5) * cam.zoom,
+        pt.x + i * 9 * cam.zoom,
+        pt.y - (waveY + 10) * cam.zoom
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 2. Vibração: arcos laterais pulsantes
+  if (signals.vibration) {
+    const shift = Math.sin(t * 28) * 2.2 * cam.zoom;
+    ctx.save();
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = Math.max(1.5, 2.0 * cam.zoom);
+    for (const dir of [-1, 1]) {
+      for (let arcIdx = 0; arcIdx < 2; arcIdx++) {
+        const r = (12 + arcIdx * 6) * cam.zoom;
+        const startA = dir < 0 ? Math.PI * 0.75 : -Math.PI * 0.25;
+        const endA = dir < 0 ? Math.PI * 1.25 : Math.PI * 0.25;
+        ctx.beginPath();
+        ctx.arc(pt.x + shift, pt.y + 6 * cam.zoom, r, startA, endA);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // 3. Faísca elétrica intermitente
+  if (signals.spark && Math.sin(t * 19 + wx) > 0.05) {
+    const sp = worldToScreen(cam, wx + 0.35, wy + 0.28, wz - 0.55);
+    ctx.save();
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = Math.max(1.6, 2.1 * cam.zoom);
+    ctx.beginPath();
+    ctx.moveTo(sp.x - 4 * cam.zoom, sp.y - 6 * cam.zoom);
+    ctx.lineTo(sp.x + 2 * cam.zoom, sp.y - 1 * cam.zoom);
+    ctx.lineTo(sp.x - 2 * cam.zoom, sp.y + 1 * cam.zoom);
+    ctx.lineTo(sp.x + 5 * cam.zoom, sp.y + 7 * cam.zoom);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 4. Fumaça / névoa acentuada pela observação
+  if (signals.smoke) {
+    drawSteamPuff(ctx, cam, wx, wy, wz + 0.1, (t * 0.72) % 1, 26, 0.36, true);
+    drawSteamPuff(ctx, cam, wx + 0.14, wy - 0.1, wz + 0.22, ((t * 0.72) + 0.48) % 1, 22, 0.28, true);
+  }
+
+  // 5. Ruído: arcos acústicos + ícone sonoro
+  if (signals.noise) {
+    const pulse = (t * 2.1) % 1;
+    const acousticPt = worldToScreen(cam, wx - 0.25, wy - 0.2, wz + 0.28);
+    ctx.save();
+    ctx.globalAlpha = 1 - pulse * 0.55;
+    ctx.strokeStyle = '#0284c7';
+    ctx.lineWidth = Math.max(1.3, 1.8 * cam.zoom);
+    ctx.beginPath();
+    ctx.arc(acousticPt.x, acousticPt.y, (6 + pulse * 10) * cam.zoom, -Math.PI * 0.85, -Math.PI * 0.15);
+    ctx.stroke();
+    ctx.restore();
+    drawCompactCanvasBadge(
+      ctx,
+      cam,
+      wx - 0.36,
+      wy - 0.25,
+      wz + 0.42,
+      '🔊',
+      '#0284c7',
+      '#ffffff'
+    );
+  }
+
+  // 6. Sem defeitos aparentes: sinal verde breve pós-observação
+  if (signals.healthy) {
+    const absNow = engine.management.totalElapsedMin + engine.clock.elapsedMin;
+    const obsFinding = engine.findings[machineId]?.observe;
+    if (obsFinding && absNow - obsFinding.capturedAtMin <= 14) {
+      drawCompactCanvasBadge(
+        ctx,
+        cam,
+        wx,
+        wy,
+        wz + 0.35,
+        '✓',
+        '#10b981',
+        '#ffffff'
+      );
+    }
+  }
+}
+
 function drawSpontaneousFaultOverlay(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
@@ -5676,7 +6163,20 @@ function drawWorker(
     ctx.restore();
   }
 
-  const activeBubble = emp.activeBubble ?? w.activeBubble;
+  const rawActiveBubble = emp.activeBubble ?? w.activeBubble;
+  const uiTalk = uiState.uiTalkBubbles?.[activeMachineId];
+  const activeBubble: EmployeeBubble | undefined =
+    rawActiveBubble && absNow < rawActiveBubble.expiresAtMin
+      ? rawActiveBubble
+      : uiTalk && absNow < uiTalk.expiresAtMin
+        ? {
+            text: uiTalk.text,
+            kind: 'alert',
+            unreliable: false,
+            createdAtMin: uiTalk.createdAtMin,
+            expiresAtMin: uiTalk.expiresAtMin,
+          }
+        : undefined;
   if (!uiState.isTitleScreen && activeBubble && absNow < activeBubble.expiresAtMin) {
     const bubbleZ = (breakLabel ? 1.92 : 1.62) + bob;
     if (bubbleQueue) {

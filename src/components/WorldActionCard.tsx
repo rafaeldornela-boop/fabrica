@@ -1,12 +1,25 @@
 import React from 'react';
 import { ExpansionPlotDirection } from '../canvas/factoryRenderer';
 import { FacilityType, ManagementState } from '../engine/types';
-import { BuildingIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon, WalletIcon } from './Icons';
+import {
+  BuildingIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  CoinIcon,
+  LockIcon,
+  WalletIcon,
+  WingExpandIcon,
+} from './Icons';
 import {
   formatCashFlowSummary,
   formatMoneyShort,
   getExpansionPreviewCard,
 } from './playerCardFormatters';
+import {
+  getActionBlockState,
+  getExpansionActionState,
+} from './progressionFlags';
 
 export type WorldCardState =
   | { kind: 'accounting' }
@@ -88,8 +101,9 @@ export const WorldActionCard: React.FC<WorldActionCardProps> = ({
   }
 
   const preview = getExpansionPreviewCard(management);
-  const canAffordExpand = preview.canExpand && management.cash >= preview.cost;
-  const isSupportPlot = card.direction !== 'east';
+  const actionState = getExpansionActionState(management, card.direction);
+  const isSupportPlot = !actionState.isWingExpansion;
+  const cashShort = !isSupportPlot && actionState.blockReason === 'cash';
 
   return (
     <div
@@ -97,17 +111,27 @@ export const WorldActionCard: React.FC<WorldActionCardProps> = ({
       aria-modal="true"
       aria-label="Obra no terreno"
       data-testid="structure-preview-card"
+      data-plot-direction={card.direction}
       className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-3 bg-[#080c12]/65"
     >
       <div className="w-full max-w-md rounded-2xl bg-[#121925] border border-[#eba030]/40 shadow-[0_20px_56px_rgba(0,0,0,0.68)] p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-xl bg-[#1a2434] flex items-center justify-center">
-              <BuildingIcon className="w-5 h-5 text-[#eba030]" />
+              {isSupportPlot ? (
+                <BuildingIcon className="w-5 h-5 text-[#4ab2d4]" />
+              ) : (
+                <WingExpandIcon className="w-5 h-5 text-[#eba030]" />
+              )}
             </div>
-            <h2 className="font-[family-name:var(--font-display)] text-lg font-bold text-[#f3f6fa]">
-              {isSupportPlot ? 'Construir setor' : `Expandir para ${preview.wingLabel}`}
-            </h2>
+            <div>
+              <h2 className="font-[family-name:var(--font-display)] text-lg font-bold text-[#f3f6fa] leading-tight">
+                {isSupportPlot ? 'Construir setor' : `Ampliar para ${preview.wingLabel}`}
+              </h2>
+              <div className="text-xs font-semibold text-[#9aa8bb]">
+                {isSupportPlot ? 'Lote de apoio' : 'Lote Leste · Nova ala'}
+              </div>
+            </div>
           </div>
           <button
             type="button"
@@ -119,38 +143,68 @@ export const WorldActionCard: React.FC<WorldActionCardProps> = ({
           </button>
         </div>
 
-        {/* Prévia visual da obra (planta isométrica esquemática) */}
+        {/* Prévia visual da obra (distinção entre ampliação Leste e construção de setor) */}
         <div className="rounded-xl bg-[#17202e] border border-[#94a3b8]/18 p-3 flex items-center justify-between gap-4">
-          <svg
-            viewBox="0 0 120 72"
-            className="w-28 h-16 shrink-0"
-            role="img"
-            aria-label="Prévia da obra"
-          >
-            <polygon points="60,8 108,26 60,44 12,26" fill="#d97706" stroke="#f8fafc" strokeWidth="1.5" />
-            <polygon points="12,26 60,44 60,64 12,46" fill="#b45309" stroke="#f8fafc" strokeWidth="1.2" />
-            <polygon points="108,26 60,44 60,64 108,46" fill="#0284c7" stroke="#f8fafc" strokeWidth="1.2" />
-            <polygon points="60,16 84,25 60,34 36,25" fill="#fde68a" opacity="0.85" />
-          </svg>
+          {isSupportPlot ? (
+            <svg
+              viewBox="0 0 120 72"
+              className="w-28 h-16 shrink-0"
+              role="img"
+              aria-label="Prévia de setor de apoio"
+            >
+              <polygon points="60,10 104,28 60,46 16,28" fill="#0284c7" stroke="#f8fafc" strokeWidth="1.5" />
+              <polygon points="16,28 60,46 60,64 16,46" fill="#0369a1" stroke="#f8fafc" strokeWidth="1.2" />
+              <polygon points="104,28 60,46 60,64 104,46" fill="#1e293b" stroke="#f8fafc" strokeWidth="1.2" />
+              <rect x="50" y="21" width="20" height="12" rx="2" fill="#bae6fd" opacity="0.9" />
+            </svg>
+          ) : (
+            <svg
+              viewBox="0 0 120 72"
+              className="w-28 h-16 shrink-0"
+              role="img"
+              aria-label="Prévia da ampliação Leste"
+            >
+              <polygon points="44,12 80,26 44,40 8,26" fill="#475569" stroke="#cbd5e1" strokeWidth="1.2" />
+              <polygon points="78,16 114,30 78,44 42,30" fill="#d97706" stroke="#f8fafc" strokeWidth="1.5" />
+              <polygon points="42,30 78,44 78,62 42,48" fill="#b45309" stroke="#f8fafc" strokeWidth="1.2" />
+              <polygon points="114,30 78,44 78,62 114,48" fill="#0284c7" stroke="#f8fafc" strokeWidth="1.2" />
+              <path d="M50,24 L74,30 M68,25 L75,30 L68,34" stroke="#fef3c7" strokeWidth="2.2" fill="none" />
+            </svg>
+          )}
           <div className="flex-1 text-right space-y-1">
             {!isSupportPlot ? (
               <>
-                <div className="font-mono text-base font-bold text-[#eba030]">
-                  {preview.isExpanding
-                    ? `Em obra · ${preview.remainingMin} min`
-                    : preview.canExpand
-                      ? formatMoneyShort(preview.cost)
-                      : 'Limite máximo'}
+                <div
+                  className={`font-mono text-base font-bold flex items-center justify-end gap-1.5 ${
+                    cashShort ? 'text-[#f87171]' : 'text-[#eba030]'
+                  }`}
+                >
+                  {cashShort ? <CoinIcon className="w-4 h-4 text-[#f87171]" /> : null}
+                  <span>
+                    {preview.isExpanding
+                      ? `Em obra · ${preview.remainingMin} min`
+                      : preview.canExpand
+                        ? formatMoneyShort(preview.cost)
+                        : 'Limite máximo'}
+                  </span>
                 </div>
                 {preview.canExpand && (
                   <div className="font-mono text-xs font-semibold text-[#cbd5e1]">
                     {preview.durationMin} min
                   </div>
                 )}
+                {cashShort && (
+                  <div
+                    data-testid="expansion-cash-shortfall"
+                    className="font-mono text-xs font-bold text-[#f87171]"
+                  >
+                    Faltam {formatMoneyShort(actionState.missingCash)}
+                  </div>
+                )}
               </>
             ) : (
               <div className="text-xs font-semibold text-[#cbd5e1]">
-                Escolha uma obra disponível
+                Escolha uma sala de apoio
               </div>
             )}
           </div>
@@ -161,14 +215,25 @@ export const WorldActionCard: React.FC<WorldActionCardProps> = ({
             <button
               type="button"
               data-testid="approve-expansion-btn"
-              disabled={!canAffordExpand}
+              disabled={!actionState.canApprove}
               onClick={() => {
                 onExpand();
                 onClose();
               }}
-              className="min-h-[46px] px-4 rounded-xl bg-[#42ba84] hover:bg-[#52cc94] disabled:opacity-35 text-[#0c151c] text-xs font-bold cursor-pointer"
+              className={`min-h-[46px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 ${
+                actionState.canApprove
+                  ? 'bg-[#42ba84] hover:bg-[#52cc94] text-[#0c151c] cursor-pointer'
+                  : 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+              }`}
             >
-              Aprovar
+              {actionState.canApprove ? (
+                <span>Aprovar</span>
+              ) : (
+                <>
+                  <CoinIcon className="w-4 h-4 text-[#f87171]" />
+                  <span className="font-mono">{formatMoneyShort(actionState.cost)}</span>
+                </>
+              )}
             </button>
             <button
               type="button"
@@ -181,26 +246,61 @@ export const WorldActionCard: React.FC<WorldActionCardProps> = ({
           </div>
         ) : (
           <div className="space-y-2">
-            {preview.facilities.map((fac) => (
-              <button
-                key={fac.type}
-                type="button"
-                data-testid={`build-facility-${fac.type}`}
-                disabled={Boolean(fac.lockedReason) || management.cash < fac.cost}
-                onClick={() => {
-                  onBuildFacility(fac.type);
-                  onClose();
-                }}
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#182231] hover:bg-[#223044] disabled:opacity-40 border border-[#94a3b8]/18 flex items-center justify-between gap-2 cursor-pointer"
-              >
-                <span className="text-xs font-bold text-[#f3f6fa] truncate">
-                  {fac.name}
-                </span>
-                <span className="font-mono text-xs font-bold text-[#eba030] shrink-0">
-                  {fac.lockedReason ?? `${formatMoneyShort(fac.cost)} · ${fac.buildMinutes} min`}
-                </span>
-              </button>
-            ))}
+            {preview.facilities.map((fac) => {
+              const facBlock = getActionBlockState({
+                cash: management.cash,
+                cost: fac.cost,
+                locked: Boolean(fac.lockedReason),
+              });
+              return (
+                <button
+                  key={fac.type}
+                  type="button"
+                  data-testid={`build-facility-${fac.type}`}
+                  disabled={facBlock.disabled}
+                  onClick={() => {
+                    onBuildFacility(fac.type);
+                    onClose();
+                  }}
+                  className={`w-full min-h-[46px] px-3.5 rounded-xl border flex items-center justify-between gap-2 ${
+                    facBlock.reason === 'locked'
+                      ? 'bg-[#141a24] border-[#94a3b8]/14 text-[#64748b] cursor-not-allowed'
+                      : facBlock.reason === 'cash'
+                        ? 'bg-[#211519] border-[#ef4444]/40 cursor-not-allowed'
+                        : 'bg-[#182231] hover:bg-[#223044] border-[#94a3b8]/18 cursor-pointer'
+                  }`}
+                >
+                  <span className="text-xs font-bold text-[#f3f6fa] truncate">
+                    {fac.name}
+                  </span>
+                  <span
+                    className={`font-mono text-xs font-bold flex items-center gap-1.5 shrink-0 ${
+                      facBlock.reason === 'locked'
+                        ? 'text-[#9aa8bb]'
+                        : facBlock.reason === 'cash'
+                          ? 'text-[#f87171]'
+                          : 'text-[#eba030]'
+                    }`}
+                  >
+                    {facBlock.reason === 'locked' ? (
+                      <>
+                        <LockIcon className="w-3.5 h-3.5 text-[#9aa8bb]" />
+                        <span>{fac.lockedReason}</span>
+                      </>
+                    ) : facBlock.reason === 'cash' ? (
+                      <>
+                        <CoinIcon className="w-3.5 h-3.5 text-[#f87171]" />
+                        <span>{formatMoneyShort(fac.cost)}</span>
+                      </>
+                    ) : (
+                      <span>
+                        {formatMoneyShort(fac.cost)} · {fac.buildMinutes} min
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

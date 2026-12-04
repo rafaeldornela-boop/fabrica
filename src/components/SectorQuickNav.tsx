@@ -88,7 +88,7 @@ export const SectorQuickNav: React.FC<SectorQuickNavProps> = ({
                 aria-hidden="true"
               />
               <span>{m.sectorName}</span>
-              <span className={`hidden sm:inline font-mono text-[11px] ${noMaterial ? 'text-[#fbbf24]' : 'text-[#8d9cb0]'}`}>
+              <span className={`hidden sm:inline font-mono text-xs ${noMaterial ? 'text-[#fbbf24]' : 'text-[#8d9cb0]'}`}>
                 {noMaterial ? 'Sem fita' : isDown ? `${Math.ceil(m.downtimeRemainingMin)}m` : m.code}
               </span>
             </button>

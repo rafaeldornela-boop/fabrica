@@ -19,6 +19,10 @@ interface FactoryCanvasProps {
   observingMachineId: MachineId | null;
   recenterNonce: number;
   activeEnvironment?: FactoryEnvironmentId;
+  uiTalkBubbles?: Partial<
+    Record<MachineId, { text: string; createdAtMin: number; expiresAtMin: number }>
+  >;
+  showExpansionLots?: boolean;
   onSelectEntity: (entity: SelectedEntity | null) => void;
   onCameraMoved?: (isOffset: boolean) => void;
 }
@@ -84,6 +88,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
   observingMachineId,
   recenterNonce,
   activeEnvironment = 'factory',
+  uiTalkBubbles,
+  showExpansionLots = true,
   onSelectEntity,
   onCameraMoved,
 }) => {
@@ -96,6 +102,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     selectedEntity,
     observingMachineId,
     activeEnvironment,
+    uiTalkBubbles,
+    showExpansionLots,
     onSelectEntity,
     onCameraMoved,
   });
@@ -104,6 +112,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     selectedEntity,
     observingMachineId,
     activeEnvironment,
+    uiTalkBubbles,
+    showExpansionLots,
     onSelectEntity,
     onCameraMoved,
   };
@@ -354,6 +364,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         selectedEntity: curSelected,
         observingMachineId: obsId,
         activeEnvironment: rawEnv,
+        uiTalkBubbles: curTalkBubbles,
+        showExpansionLots: curShowExpansionLots,
       } = propsRef.current;
       const curEnv: FactoryEnvironmentId =
         curPhase === 'title' ? 'factory' : rawEnv;
@@ -432,6 +444,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           isTitleScreen: curPhase === 'title',
           realTimeSec,
           activeEnvironment: curEnv,
+          uiTalkBubbles: curTalkBubbles,
+          showExpansionLots: curShowExpansionLots,
         }
       );
 

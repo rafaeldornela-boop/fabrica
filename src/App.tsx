@@ -19,6 +19,10 @@ import {
 } from './components/Icons';
 import { ManagementPanel } from './components/ManagementPanel';
 import { formatCashFlowSummary } from './components/playerCardFormatters';
+import {
+  formatTalkBubbleFromFinding,
+  getPlayerUnlockState,
+} from './components/progressionFlags';
 import { ProposalModal } from './components/ProposalModal';
 import { ShiftReportModal } from './components/ShiftReportModal';
 import { StartScreen } from './components/StartScreen';
@@ -100,6 +104,9 @@ export default function App() {
   const [recenterNonce, setRecenterNonce] = useState(0);
   const [activeEnvironment, setActiveEnvironment] =
     useState<FactoryEnvironmentId>('factory');
+  const [uiTalkBubbles, setUiTalkBubbles] = useState<
+    Partial<Record<MachineId, { text: string; createdAtMin: number; expiresAtMin: number }>>
+  >({});
 
   // Espelha estado da máquina de estados em document.body.dataset.state
   useEffect(() => {
@@ -109,9 +116,22 @@ export default function App() {
   // Registra callbacks do motor para som e encerramento de turno
   useEffect(() => {
     engine.callbacks = {
-      onFindingComplete: () => {
+      onFindingComplete: (finding) => {
         industrialAudio.playFindingReady();
-        setSnapshot(engine.getSnapshot());
+        const snap = engine.getSnapshot();
+        setSnapshot(snap);
+        if (finding?.tool === 'talk') {
+          const absNow = snap.management.totalElapsedMin + snap.elapsedMin;
+          const text = formatTalkBubbleFromFinding(finding);
+          setUiTalkBubbles((prev) => ({
+            ...prev,
+            [finding.machineId]: {
+              text,
+              createdAtMin: absNow,
+              expiresAtMin: absNow + 14,
+            },
+          }));
+        }
       },
       onSpontaneousFault: (_machineId, kind) => {
         industrialAudio.playMachineFaultCue(kind);
@@ -199,6 +219,7 @@ export default function App() {
     setManagementOpen(false);
     setWorldCard(null);
     setAreaMenuOpen(false);
+    setUiTalkBubbles({});
     setRecenterNonce((n) => n + 1);
     setSnapshot(engine.getSnapshot());
     setPhase('playing');
@@ -217,6 +238,7 @@ export default function App() {
     setManagementOpen(false);
     setWorldCard(null);
     setAreaMenuOpen(false);
+    setUiTalkBubbles({});
     setActiveEnvironment('factory');
     setRecenterNonce((n) => n + 1);
     setSnapshot(engine.getSnapshot());
@@ -224,10 +246,29 @@ export default function App() {
     industrialAudio.playShiftBell();
   }, [engine]);
 
+  const unlockState = useMemo(
+    () => getPlayerUnlockState(snapshot, { isAuditorMode }),
+    [snapshot, isAuditorMode]
+  );
+
   const handleSelectEntity = useCallback(
     (entity: SelectedEntity | null) => {
       setAreaMenuOpen(false);
       if (entity) {
+        if (
+          !isAuditorMode &&
+          !unlockState.dockUnlocked &&
+          (entity.kind === 'dispatch_stock' || entity.kind === 'vehicle')
+        ) {
+          return;
+        }
+        if (
+          !isAuditorMode &&
+          !unlockState.structurePlotsUnlocked &&
+          entity.kind === 'expansion_plot'
+        ) {
+          return;
+        }
         industrialAudio.playSelect();
         setDirectivesOpen(false);
         setWorldCard(null);
@@ -261,7 +302,7 @@ export default function App() {
         entity?.kind === 'machine' && entity.openTalk ? 'talk' : null
       );
     },
-    [engine, isAuditorMode]
+    [engine, isAuditorMode, unlockState.dockUnlocked, unlockState.structurePlotsUnlocked]
   );
 
   const handleOpenManagement = useCallback(
@@ -848,15 +889,19 @@ export default function App() {
   );
 
   const activeDirectives = snapshot.management.directives ?? ['production'];
-  const allOpenProposals = (snapshot.management.proposals ?? []).filter(
-    (p) => p.status === 'pending' || p.status === 'postponed'
-  );
+  const allOpenProposals = unlockState.proposalsUnlocked
+    ? (snapshot.management.proposals ?? []).filter(
+        (p) => p.status === 'pending' || p.status === 'postponed'
+      )
+    : [];
   const pendingProposals = allOpenProposals.filter((p) => p.status === 'pending');
-  const activeModalProposal = forcedProposalId
-    ? allOpenProposals.find((p) => p.id === forcedProposalId) ?? null
-    : !managementOpen && !worldCard && !selectedEntity && !directivesOpen
-      ? pendingProposals[0] ?? null
-      : null;
+  const activeModalProposal = unlockState.proposalsUnlocked
+    ? forcedProposalId
+      ? allOpenProposals.find((p) => p.id === forcedProposalId) ?? null
+      : !managementOpen && !worldCard && !selectedEntity && !directivesOpen
+        ? pendingProposals[0] ?? null
+        : null
+    : null;
 
   const showFloatingBgInvestigation =
     snapshot.activeInvestigation !== null &&
@@ -875,6 +920,8 @@ export default function App() {
         observingMachineId={observingMachineId}
         recenterNonce={recenterNonce}
         activeEnvironment={activeEnvironment}
+        uiTalkBubbles={uiTalkBubbles}
+        showExpansionLots={unlockState.structurePlotsUnlocked}
         onSelectEntity={handleSelectEntity}
         onCameraMoved={setCameraMoved}
       />
@@ -897,6 +944,7 @@ export default function App() {
             goodPacked={snapshot.goodPacked}
             muted={muted}
             shiftCount={snapshot.management.shiftCount}
+            dockUnlocked={unlockState.dockUnlocked}
             onChangeSpeed={handleChangeSpeed}
             onToggleMute={handleToggleMute}
             onTapOrderSummary={() => handleSelectEntity({ kind: 'dispatch_stock' })}
@@ -936,58 +984,60 @@ export default function App() {
                   selectedEntity || directivesOpen ? 'hidden md:flex' : 'flex'
                 }`}
               >
-                <div className="relative">
-                  <button
-                    type="button"
-                    data-testid="quick-areas-toggle"
-                    onClick={() => {
-                      industrialAudio.playSelect();
-                      setAreaMenuOpen((v) => !v);
-                    }}
-                    aria-label="Mapa dos setores da empresa"
-                    title="Mapa dos setores (ou clique nas portas da fábrica)"
-                    className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer transition-colors ${
-                      areaMenuOpen
-                        ? 'bg-amber-500 border-amber-600 text-white'
-                        : 'bg-white/95 hover:bg-white border-slate-900/15 text-slate-700 hover:text-slate-950'
-                    }`}
-                  >
-                    <BuildingIcon className="w-5 h-5" />
-                  </button>
-
-                  {areaMenuOpen && (
-                    <div
-                      data-testid="quick-areas-popover"
-                      className="absolute left-0 bottom-[52px] w-48 rounded-xl bg-white border border-slate-200 shadow-[0_12px_30px_rgba(15,23,42,0.18)] p-1.5 flex flex-col gap-1"
+                {(isAuditorMode || unlockState.structurePlotsUnlocked || unlockState.dockUnlocked) && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      data-testid="quick-areas-toggle"
+                      onClick={() => {
+                        industrialAudio.playSelect();
+                        setAreaMenuOpen((v) => !v);
+                      }}
+                      aria-label="Mapa dos setores da empresa"
+                      title="Mapa dos setores (ou clique nas portas da fábrica)"
+                      className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer transition-colors ${
+                        areaMenuOpen
+                          ? 'bg-amber-500 border-amber-600 text-white'
+                          : 'bg-white/95 hover:bg-white border-slate-900/15 text-slate-700 hover:text-slate-950'
+                      }`}
                     >
-                      {ENVIRONMENT_ORDER.map((envId) => {
-                        const meta = ENVIRONMENT_META[envId];
-                        const isActive = activeEnvironment === envId;
-                        return (
-                          <button
-                            key={envId}
-                            type="button"
-                            data-testid={`env-btn-${envId}`}
-                            onClick={() => {
-                              industrialAudio.playSelect();
-                              setSelectedEntity(null);
-                              setDirectivesOpen(false);
-                              setAreaMenuOpen(false);
-                              setActiveEnvironment(envId);
-                            }}
-                            className={`text-left min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                              isActive
-                                ? 'bg-amber-500 text-white'
-                                : 'text-slate-700 hover:bg-slate-100'
-                            }`}
-                          >
-                            {meta.shortLabel}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                      <BuildingIcon className="w-5 h-5" />
+                    </button>
+
+                    {areaMenuOpen && (
+                      <div
+                        data-testid="quick-areas-popover"
+                        className="absolute left-0 bottom-[52px] w-48 rounded-xl bg-white border border-slate-200 shadow-[0_12px_30px_rgba(15,23,42,0.18)] p-1.5 flex flex-col gap-1"
+                      >
+                        {ENVIRONMENT_ORDER.map((envId) => {
+                          const meta = ENVIRONMENT_META[envId];
+                          const isActive = activeEnvironment === envId;
+                          return (
+                            <button
+                              key={envId}
+                              type="button"
+                              data-testid={`env-btn-${envId}`}
+                              onClick={() => {
+                                industrialAudio.playSelect();
+                                setSelectedEntity(null);
+                                setDirectivesOpen(false);
+                                setAreaMenuOpen(false);
+                                setActiveEnvironment(envId);
+                              }}
+                              className={`text-left min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-amber-500 text-white'
+                                  : 'text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {meta.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {cameraMoved && (
                   <button
@@ -1088,29 +1138,31 @@ export default function App() {
                   selectedEntity || directivesOpen || worldCard ? 'hidden md:flex' : 'flex'
                 }`}
               >
-                <button
-                  type="button"
-                  data-testid="open-directives"
-                  onClick={handleToggleDirectivesSheet}
-                  aria-label="Abrir diretrizes estratégicas"
-                  title="Diretrizes da empresa"
-                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    directivesOpen
-                      ? 'border-amber-500 bg-amber-500 text-white'
-                      : 'border-slate-900/15 bg-white/95 text-slate-700 hover:bg-white hover:text-slate-950'
-                  }`}
-                >
-                  <SlidersIcon className="w-4 h-4" />
-                  <span
-                    className={`min-w-[20px] h-[20px] px-1 rounded-sm font-mono text-xs font-bold flex items-center justify-center ${
+                {unlockState.directivesUnlocked && (
+                  <button
+                    type="button"
+                    data-testid="open-directives"
+                    onClick={handleToggleDirectivesSheet}
+                    aria-label="Abrir diretrizes estratégicas"
+                    title="Diretrizes da empresa"
+                    className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] flex items-center gap-1.5 cursor-pointer transition-colors ${
                       directivesOpen
-                        ? 'bg-white/25 text-white'
-                        : 'bg-sky-100 text-sky-800'
+                        ? 'border-amber-500 bg-amber-500 text-white'
+                        : 'border-slate-900/15 bg-white/95 text-slate-700 hover:bg-white hover:text-slate-950'
                     }`}
                   >
-                    {activeDirectives.length}
-                  </span>
-                </button>
+                    <SlidersIcon className="w-4 h-4" />
+                    <span
+                      className={`min-w-[20px] h-[20px] px-1 rounded-sm font-mono text-xs font-bold flex items-center justify-center ${
+                        directivesOpen
+                          ? 'bg-white/25 text-white'
+                          : 'bg-sky-100 text-sky-800'
+                      }`}
+                    >
+                      {activeDirectives.length}
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1164,7 +1216,7 @@ export default function App() {
           )}
 
           {/* Diretrizes estratégicas da empresa */}
-          {directivesOpen && !managementOpen && (
+          {unlockState.directivesUnlocked && directivesOpen && !managementOpen && (
             <DirectivesSheet
               activeDirectives={activeDirectives}
               routineBudgetLevel={snapshot.management.routineBudgetLevel ?? 'balanced'}

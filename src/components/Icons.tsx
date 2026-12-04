@@ -219,3 +219,86 @@ export const ClockIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
     <path d="M12 7.5V12l3 2" />
   </svg>
 );
+
+export const CoinIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg {...baseProps} className={className}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M14.5 9.2c-.6-.7-1.5-1-2.5-1-1.5 0-2.5.8-2.5 1.9 0 2.2 5 1.5 5 3.8 0 1.2-1 2-2.6 2-1.2 0-2.1-.4-2.7-1.1" />
+    <path d="M12 6.8v10.4" />
+  </svg>
+);
+
+export const LockIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg {...baseProps} className={className}>
+    <rect x="5" y="11" width="14" height="9.5" rx="2" />
+    <path d="M8 11V7.8a4 4 0 0 1 8 0V11" />
+    <circle cx="12" cy="15.5" r="1" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const CheckIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg {...baseProps} strokeWidth="2.3" className={className}>
+    <path d="M5 12.5l4.5 4.5L19 7.5" />
+  </svg>
+);
+
+export const WingExpandIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
+  <svg {...baseProps} className={className}>
+    <rect x="3" y="6" width="9" height="12" rx="1.5" />
+    <path d="M12 8h8v8h-8" strokeDasharray="2.5 2" />
+    <path d="M14.5 12h4.5M17 9.5L19.5 12 17 14.5" />
+  </svg>
+);
+
+export const ProductIcon: React.FC<{ productId: string; className?: string }> = ({
+  productId,
+  className = 'w-5 h-5',
+}) => {
+  switch (productId) {
+    case 'reinforced_panel':
+      return (
+        <svg {...baseProps} className={className}>
+          <rect x="4" y="5" width="16" height="14" rx="2" />
+          <path d="M8 9h8M8 12h8M8 15h8" />
+          <circle cx="6.5" cy="7.5" r="0.7" fill="currentColor" stroke="none" />
+          <circle cx="17.5" cy="16.5" r="0.7" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'precision_assembly':
+      return (
+        <svg {...baseProps} className={className}>
+          <circle cx="12" cy="12" r="7.5" />
+          <circle cx="12" cy="12" r="2.8" />
+          <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2" />
+        </svg>
+      );
+    case 'automotive_module':
+      return (
+        <svg {...baseProps} className={className}>
+          <path d="M4 13.5l2.5-5h11l2.5 5v4.5H4v-4.5z" />
+          <circle cx="7.8" cy="18" r="1.8" />
+          <circle cx="16.2" cy="18" r="1.8" />
+          <path d="M7.5 13h9" />
+        </svg>
+      );
+    case 'smart_enclosure':
+      return (
+        <svg {...baseProps} className={className}>
+          <rect x="5" y="3.5" width="14" height="17" rx="2" />
+          <rect x="8" y="6.5" width="8" height="5" rx="1" />
+          <path d="M8.5 15h4M15.5 15h.5" />
+          <circle cx="15.5" cy="15" r="0.8" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'basic_component':
+    default:
+      return (
+        <svg {...baseProps} className={className}>
+          <path d="M6 5h5v9h7v5H6V5z" />
+          <circle cx="8.5" cy="8" r="0.9" fill="currentColor" stroke="none" />
+          <circle cx="15.5" cy="16.5" r="0.9" fill="currentColor" stroke="none" />
+        </svg>
+      );
+  }
+};
+

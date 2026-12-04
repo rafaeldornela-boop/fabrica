@@ -1,17 +1,17 @@
 import React, { useState } from 'react';
 import { ManagerProposal } from '../engine/types';
 import {
-  AlertTriangleIcon,
   BuildingIcon,
   CloseIcon,
   CogIcon,
+  CoinIcon,
   FileTextIcon,
   SlidersIcon,
   UserHardhatIcon,
   WalletIcon,
   WrenchIcon,
 } from './Icons';
-import { condenseProposalCard } from './playerCardFormatters';
+import { condenseProposalCard, formatMoneyShort } from './playerCardFormatters';
 
 interface ProposalModalProps {
   proposal: ManagerProposal;
@@ -57,11 +57,12 @@ export const ProposalModal: React.FC<ProposalModalProps> = ({
   const card = condenseProposalCard(proposal);
   const insufficientCash =
     !card.isFinancing && proposal.cost > 0 && currentCash < proposal.cost;
+  const missingCash = Math.max(0, Math.ceil(proposal.cost - currentCash));
 
   const handleAction = (decision: 'approve' | 'postpone') => {
     const res = onDecide(proposal.id, decision);
     if (!res.ok) {
-      setFeedback('Caixa insuficiente.');
+      setFeedback('Falta caixa.');
     } else {
       setFeedback(null);
     }
@@ -99,7 +100,15 @@ export const ProposalModal: React.FC<ProposalModalProps> = ({
               {card.headline}
             </h2>
             <div className="flex items-center gap-3 font-mono text-xs font-bold">
-              <span className={card.isFinancing ? 'text-[#42ba84]' : 'text-[#eba030]'}>
+              <span
+                className={
+                  insufficientCash
+                    ? 'text-[#f87171]'
+                    : card.isFinancing
+                      ? 'text-[#42ba84]'
+                      : 'text-[#eba030]'
+                }
+              >
                 {card.costLabel}
               </span>
               <span className="text-[#9fb0c4]">{card.durationLabel}</span>
@@ -108,9 +117,13 @@ export const ProposalModal: React.FC<ProposalModalProps> = ({
         </div>
 
         {(insufficientCash || feedback) && (
-          <div className="rounded-lg bg-[#2d1719] border border-[#ef4444]/45 px-3 py-2 flex items-center gap-2 text-xs text-[#fecaca]">
-            <AlertTriangleIcon className="w-4 h-4 text-[#f87171] shrink-0" />
-            <span>{feedback ?? 'Saldo insuficiente no caixa.'}</span>
+          <div className="rounded-lg bg-[#2d1719] border border-[#ef4444]/45 px-3 py-2 flex items-center gap-2 text-xs font-mono font-bold text-[#f87171]">
+            <CoinIcon className="w-4 h-4 text-[#f87171] shrink-0" />
+            <span>
+              {insufficientCash
+                ? `Faltam ${formatMoneyShort(missingCash)}`
+                : feedback}
+            </span>
           </div>
         )}
 
@@ -120,9 +133,20 @@ export const ProposalModal: React.FC<ProposalModalProps> = ({
             data-testid="proposal-approve-btn"
             disabled={insufficientCash}
             onClick={() => handleAction('approve')}
-            className="min-h-[46px] px-4 rounded-xl bg-[#42ba84] hover:bg-[#52cc94] disabled:opacity-40 text-[#0b151c] text-xs font-bold cursor-pointer"
+            className={`min-h-[46px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 ${
+              insufficientCash
+                ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+                : 'bg-[#42ba84] hover:bg-[#52cc94] text-[#0b151c] cursor-pointer'
+            }`}
           >
-            Aprovar
+            {insufficientCash ? (
+              <>
+                <CoinIcon className="w-4 h-4 text-[#f87171]" />
+                <span className="font-mono">{card.costLabel}</span>
+              </>
+            ) : (
+              <span>Aprovar</span>
+            )}
           </button>
           <button
             type="button"

@@ -2,6 +2,7 @@ import React from 'react';
 import { getMachineModel, MACHINE_UPGRADE_CATALOG } from '../engine/equipmentCatalog';
 import { getProductDefinition, STAFF_ROLE_DEFINITIONS } from '../engine/factoryManagement';
 import { formatMachineStatus, getStatusTone } from '../engine/formatters';
+import { INVESTIGATION_DURATIONS_MIN } from '../engine/investigationSystem';
 import {
   EquipmentTechId,
   InvestigationTool,
@@ -22,13 +23,16 @@ import {
 import {
   AlertTriangleIcon,
   ChatWorkerIcon,
+  CheckIcon,
   ClipboardIcon,
   ClockIcon,
   CogIcon,
+  CoinIcon,
   EyeIcon,
   LayersIcon,
-  PackageIcon,
+  LockIcon,
   PlayIcon,
+  ProductIcon,
   UserHardhatIcon,
 } from './Icons';
 import {
@@ -45,6 +49,11 @@ import {
   PlayerRawStockBody,
   SheetHeader,
 } from './PlayerWorldBodies';
+import {
+  getActionBlockState,
+  getPlayerUnlockState,
+  PlayerUnlockState,
+} from './progressionFlags';
 
 export type { ManagementTabId };
 
@@ -64,6 +73,8 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = (props) => {
   }
 
   const { entity, snapshot, onClose } = props;
+  const unlockState = getPlayerUnlockState(snapshot, { isAuditorMode: false });
+
   const resolvedEmployeeId =
     entity.kind === 'employee'
       ? entity.employeeId
@@ -86,12 +97,13 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = (props) => {
       aria-label="Painel contextual"
       data-testid="contextual-sheet"
       data-entity-kind={entity.kind}
-      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[420px] bg-[#121823]/97 border-t md:border border-[#94a3b8]/22 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(0,0,0,0.52)]"
+      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[460px] bg-[#121823]/97 border-t md:border border-[#94a3b8]/22 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(0,0,0,0.52)]"
     >
       {entity.kind === 'machine' && (
         <PlayerMachineBody
           machineId={entity.machineId}
           snapshot={snapshot}
+          unlockState={unlockState}
           onStartInvestigation={props.onStartInvestigation}
           onStartCommissioningItem={props.onStartCommissioningItem}
           onGuideCommissioning={props.onGuideCommissioning}
@@ -141,7 +153,7 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = (props) => {
         />
       )}
 
-      {(entity.kind === 'dispatch_stock' || entity.kind === 'vehicle') && (
+      {(entity.kind === 'dispatch_stock' || entity.kind === 'vehicle') && unlockState.dockUnlocked && (
         <PlayerDockBody
           snapshot={snapshot}
           onSignContract={props.onSignContract}
@@ -154,6 +166,8 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = (props) => {
         <PlayerFacilityBody
           facilityId={entity.facilityId}
           snapshot={snapshot}
+          rdUnlocked={unlockState.rdAndProductSwitchUnlocked}
+          dockUnlocked={unlockState.dockUnlocked}
           onResolveFacilityIssue={props.onResolveFacilityIssue}
           onSignContract={props.onSignContract}
           onDeclineContract={props.onDeclineContract}
@@ -176,6 +190,38 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = (props) => {
         />
       )}
     </section>
+  );
+};
+
+/* ---------- ANEL DE PROGRESSO DE INVESTIGAÇÃO ---------- */
+const InvestigationProgressRing: React.FC<{ progress: number }> = ({ progress }) => {
+  const radius = 9;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.max(0.05, Math.min(1, progress));
+  const offset = circumference * (1 - clamped);
+  return (
+    <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" aria-hidden="true">
+      <circle
+        cx="12"
+        cy="12"
+        r={radius}
+        fill="none"
+        stroke="rgba(148,163,184,0.28)"
+        strokeWidth="2.6"
+      />
+      <circle
+        cx="12"
+        cy="12"
+        r={radius}
+        fill="none"
+        stroke="#eba030"
+        strokeWidth="2.6"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={offset}
+        transform="rotate(-90 12 12)"
+      />
+    </svg>
   );
 };
 
@@ -272,6 +318,9 @@ const PlayerEmployeeBody: React.FC<{
   const nextStation = stations[(currentIdx + 1) % stations.length];
   const currentStationLabel = emp.assignedMachineId ? snapshot.machines[emp.assignedMachineId].code : 'Livre';
 
+  const dayOffDisabled = emp.onDayOff;
+  const callDisabled = !isBreak || emp.onDayOff;
+
   return (
     <>
       <SheetHeader
@@ -328,24 +377,32 @@ const PlayerEmployeeBody: React.FC<{
             <button
               type="button"
               data-testid="grant-day-off-btn"
-              disabled={emp.onDayOff}
+              disabled={dayOffDisabled}
               onClick={() => onGrantEmployeeDayOff(emp.id)}
-              className="min-h-[58px] px-2 py-2 rounded-xl bg-[#182231] hover:bg-[#223044] disabled:opacity-35 border border-[#94a3b8]/20 flex flex-col items-center justify-center gap-1 text-xs font-semibold text-[#f3f6fa] cursor-pointer"
+              className="min-h-[58px] px-2 py-2 rounded-xl bg-[#182231] hover:bg-[#223044] disabled:bg-[#141a24] disabled:border-[#94a3b8]/14 disabled:text-[#64748b] disabled:cursor-not-allowed border border-[#94a3b8]/20 flex flex-col items-center justify-center gap-1 text-xs font-semibold text-[#f3f6fa] cursor-pointer"
             >
-              <ClockIcon className="w-5 h-5 text-[#9aa8bb]" />
+              {dayOffDisabled ? (
+                <LockIcon className="w-5 h-5 text-[#64748b]" />
+              ) : (
+                <ClockIcon className="w-5 h-5 text-[#9aa8bb]" />
+              )}
               <span>Folga</span>
             </button>
 
             <button
               type="button"
               data-testid="call-employee-back-btn"
-              disabled={!isBreak || emp.onDayOff}
+              disabled={callDisabled}
               onClick={() =>
                 canSupervisorCall ? onAskSupervisorToCallBack(emp.id) : onCallEmployeeBack(emp.id)
               }
-              className="min-h-[58px] px-2 py-2 rounded-xl bg-[#182231] hover:bg-[#223044] disabled:opacity-35 border border-[#eba030]/35 flex flex-col items-center justify-center gap-1 text-xs font-semibold text-[#fde68a] cursor-pointer"
+              className="min-h-[58px] px-2 py-2 rounded-xl bg-[#182231] hover:bg-[#223044] disabled:bg-[#141a24] disabled:border-[#94a3b8]/14 disabled:text-[#64748b] disabled:cursor-not-allowed border border-[#eba030]/35 flex flex-col items-center justify-center gap-1 text-xs font-semibold text-[#fde68a] cursor-pointer"
             >
-              <PlayIcon className="w-5 h-5 text-[#eba030]" />
+              {callDisabled ? (
+                <LockIcon className="w-5 h-5 text-[#64748b]" />
+              ) : (
+                <PlayIcon className="w-5 h-5 text-[#eba030]" />
+              )}
               <span>Chamar</span>
             </button>
           </div>
@@ -355,10 +412,11 @@ const PlayerEmployeeBody: React.FC<{
   );
 };
 
-/* ---------- 2. MÁQUINA (ESTADO, PROBLEMA, CHECKLIST ✓/○, 2 UPGRADES, 3 PRODUTOS, BLOQUEIO) ---------- */
+/* ---------- 2. MÁQUINA (ESTADO, OBSERVAR/CONVERSAR, CHECKLIST, UPGRADES, PRODUTOS) ---------- */
 const PlayerMachineBody: React.FC<{
   machineId: MachineId;
   snapshot: SimulationSnapshot;
+  unlockState: PlayerUnlockState;
   onStartInvestigation: (machineId: MachineId, tool: InvestigationTool) => void;
   onStartCommissioningItem: (machineId: MachineId, itemId: string) => void;
   onGuideCommissioning: (machineId: MachineId) => void;
@@ -373,6 +431,7 @@ const PlayerMachineBody: React.FC<{
 }> = ({
   machineId,
   snapshot,
+  unlockState,
   onStartInvestigation,
   onStartCommissioningItem,
   onGuideCommissioning,
@@ -391,14 +450,48 @@ const PlayerMachineBody: React.FC<{
   const statusColor =
     tone === 'ok' ? 'text-[#42ba84]' : tone === 'warn' ? 'text-[#eba030]' : 'text-[#f87171]';
 
+  const activeInv = snapshot.activeInvestigation;
+  const isAnyInvActive = activeInv !== null;
+  const observeActive =
+    activeInv?.machineId === machineId && activeInv?.tool === 'observe';
+  const talkActive =
+    activeInv?.machineId === machineId && activeInv?.tool === 'talk';
+  const observeProgress = observeActive
+    ? activeInv!.elapsedMin / Math.max(1, activeInv!.durationMin)
+    : 0;
+  const talkProgress = talkActive
+    ? activeInv!.elapsedMin / Math.max(1, activeInv!.durationMin)
+    : 0;
+
+  const observeMin = INVESTIGATION_DURATIONS_MIN.observe;
+  const talkMin = INVESTIGATION_DURATIONS_MIN.talk;
+
   const blocked = getMaintenanceBlockedDecision(machineId, undefined, snapshot);
   const checklist = machine.commissioningChecklist.slice(0, 3);
   const nextComfort = MACHINE_UPGRADE_CATALOG.find(
     (u) => u.category === 'comfort' && !machine.installedUpgrades.includes(u.id)
   );
+  const installedComfortCount = MACHINE_UPGRADE_CATALOG.filter(
+    (u) => u.category === 'comfort' && machine.installedUpgrades.includes(u.id)
+  ).length;
   const nextPerf = MACHINE_UPGRADE_CATALOG.find(
     (u) => u.category === 'performance' && !machine.installedUpgrades.includes(u.id)
   );
+  const installedPerfCount = MACHINE_UPGRADE_CATALOG.filter(
+    (u) => u.category === 'performance' && machine.installedUpgrades.includes(u.id)
+  ).length;
+
+  const comfortBlock = getActionBlockState({
+    cash: snapshot.management.cash,
+    cost: nextComfort?.cost ?? 0,
+    locked: !nextComfort,
+  });
+  const perfBlock = getActionBlockState({
+    cash: snapshot.management.cash,
+    cost: nextPerf?.cost ?? 0,
+    locked: !nextPerf,
+  });
+
   const products = snapshot.management.unlockedProducts.slice(0, 3);
 
   const activeProblemIcon =
@@ -433,32 +526,70 @@ const PlayerMachineBody: React.FC<{
       />
 
       <div className="p-4 space-y-3" data-testid="machine-glance-summary">
-        <div className="rounded-xl bg-[#17202e] border border-[#94a3b8]/16 px-3 py-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            {activeProblemIcon}
-            <span className="text-xs font-semibold text-[#eef3f8] truncate">{activeProblemText}</span>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              aria-label="Observar estação"
-              onClick={() => onStartInvestigation(machineId, 'observe')}
-              className="min-h-[36px] min-w-[36px] rounded-lg bg-[#1d2838] hover:bg-[#27364c] text-[#cbd5e1] flex items-center justify-center cursor-pointer"
-            >
-              <EyeIcon className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              aria-label="Conversar com operador"
-              onClick={() => onStartInvestigation(machineId, 'talk')}
-              className="min-h-[36px] min-w-[36px] rounded-lg bg-[#1d2838] hover:bg-[#27364c] text-[#cbd5e1] flex items-center justify-center cursor-pointer"
-            >
-              <ChatWorkerIcon className="w-4 h-4" />
-            </button>
-          </div>
+        <div className="rounded-xl bg-[#17202e] border border-[#94a3b8]/16 px-3 py-2 flex items-center gap-2">
+          {activeProblemIcon}
+          <span className="text-xs font-semibold text-[#eef3f8] truncate">
+            {activeProblemText}
+          </span>
         </div>
 
-        {blocked && (
+        <div className="grid grid-cols-2 gap-2" data-testid="machine-investigation-actions">
+          <button
+            type="button"
+            data-testid="investigate-observe-btn"
+            aria-label={`Observar estação (${observeMin} min)`}
+            disabled={isAnyInvActive}
+            onClick={() => onStartInvestigation(machineId, 'observe')}
+            className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold transition-colors ${
+              observeActive
+                ? 'bg-[#2a2112] border-[#eba030] text-[#fde68a] cursor-wait'
+                : isAnyInvActive
+                  ? 'bg-[#141a24] border-[#94a3b8]/14 text-[#64748b] cursor-not-allowed'
+                  : 'bg-[#1d2838] hover:bg-[#27364c] border-[#94a3b8]/22 text-[#f3f6fa] cursor-pointer'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {observeActive ? (
+                <InvestigationProgressRing progress={observeProgress} />
+              ) : isAnyInvActive ? (
+                <ClockIcon className="w-4 h-4 text-[#64748b] shrink-0" />
+              ) : (
+                <EyeIcon className="w-4 h-4 text-[#4ab2d4] shrink-0" />
+              )}
+              <span className="truncate">Observar</span>
+            </div>
+            <span className="font-mono text-xs shrink-0">{observeMin} min</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="investigate-talk-btn"
+            aria-label={`Conversar com operador (${talkMin} min)`}
+            disabled={isAnyInvActive}
+            onClick={() => onStartInvestigation(machineId, 'talk')}
+            className={`min-h-[44px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold transition-colors ${
+              talkActive
+                ? 'bg-[#2a2112] border-[#eba030] text-[#fde68a] cursor-wait'
+                : isAnyInvActive
+                  ? 'bg-[#141a24] border-[#94a3b8]/14 text-[#64748b] cursor-not-allowed'
+                  : 'bg-[#1d2838] hover:bg-[#27364c] border-[#94a3b8]/22 text-[#f3f6fa] cursor-pointer'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {talkActive ? (
+                <InvestigationProgressRing progress={talkProgress} />
+              ) : isAnyInvActive ? (
+                <ClockIcon className="w-4 h-4 text-[#64748b] shrink-0" />
+              ) : (
+                <ChatWorkerIcon className="w-4 h-4 text-[#42ba84] shrink-0" />
+              )}
+              <span className="truncate">Conversar</span>
+            </div>
+            <span className="font-mono text-xs shrink-0">{talkMin} min</span>
+          </button>
+        </div>
+
+        {unlockState.machineActionsUnlocked && blocked && (
           <BlockedMaintenanceCard
             blocked={blocked}
             cash={snapshot.management.cash}
@@ -472,93 +603,212 @@ const PlayerMachineBody: React.FC<{
           />
         )}
 
-        <div className="space-y-1.5" data-testid="commissioning-checklist">
-          {checklist.map((item) => (
-            <div
-              key={item.id}
-              data-testid={`commissioning-item-${item.id}`}
-              className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/14 px-3 py-2 flex items-center justify-between gap-2"
+        {unlockState.machineActionsUnlocked && (
+          <div className="space-y-1.5" data-testid="commissioning-checklist">
+            {checklist.map((item) => {
+              const runningThis = machine.activeCommissioningItemId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  data-testid={`commissioning-item-${item.id}`}
+                  className="rounded-lg bg-[#161e2b] border border-[#94a3b8]/14 px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`font-mono text-sm font-bold shrink-0 ${
+                        item.done ? 'text-[#42ba84]' : 'text-[#eba030]'
+                      }`}
+                    >
+                      {item.done ? '✓' : '○'}
+                    </span>
+                    <span className="text-xs font-semibold text-[#f3f6fa] truncate">
+                      {truncateToWords(item.name, 6)}
+                    </span>
+                  </div>
+                  {item.done ? (
+                    <span className="text-xs font-medium text-[#70d4a6] shrink-0">
+                      {item.completedBy ? `Feito por ${item.completedBy.split(' ')[0]}` : 'Feito'}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`commissioning-run-${item.id}`}
+                      disabled={runningThis}
+                      onClick={() => onStartCommissioningItem(machineId, item.id)}
+                      className="min-h-[34px] px-2.5 rounded-md bg-[#eba030] hover:bg-[#f4ae42] disabled:bg-[#232a36] disabled:text-[#9aa8bb] disabled:cursor-not-allowed text-[#111722] text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      {runningThis ? <ClockIcon className="w-3.5 h-3.5" /> : null}
+                      <span>
+                        {runningThis ? `${item.durationMin} min` : `Fazer · ${item.durationMin} min`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {unlockState.machineActionsUnlocked && (
+          <div className="grid grid-cols-2 gap-2" data-testid="machine-upgrades">
+            <button
+              type="button"
+              data-testid="upgrade-comfort-btn"
+              disabled={comfortBlock.disabled}
+              onClick={() => nextComfort && onBuyMachineUpgrade(machineId, nextComfort.id)}
+              className={`min-h-[58px] px-3 py-2 rounded-xl border flex flex-col justify-center gap-1 text-left transition-colors ${
+                !nextComfort
+                  ? 'bg-[#132922] border-[#42ba84]/45 cursor-default'
+                  : comfortBlock.reason === 'cash'
+                    ? 'bg-[#211519] border-[#ef4444]/40 cursor-not-allowed'
+                    : 'bg-[#182231] hover:bg-[#223044] border-[#4ab2d4]/30 cursor-pointer'
+              }`}
             >
               <div className="flex items-center gap-2 min-w-0">
-                <span className={`font-mono text-sm font-bold shrink-0 ${item.done ? 'text-[#42ba84]' : 'text-[#eba030]'}`}>
-                  {item.done ? '✓' : '○'}
-                </span>
-                <span className="text-xs font-semibold text-[#f3f6fa] truncate">
-                  {truncateToWords(item.name, 6)}
-                </span>
+                {!nextComfort ? (
+                  <CheckIcon className="w-4 h-4 text-[#42ba84] shrink-0" />
+                ) : comfortBlock.reason === 'cash' ? (
+                  <CoinIcon className="w-4 h-4 text-[#f87171] shrink-0" />
+                ) : (
+                  <UserHardhatIcon className="w-4 h-4 text-[#4ab2d4] shrink-0" />
+                )}
+                <span className="text-xs font-bold text-[#f3f6fa] truncate">Conforto</span>
+                {nextComfort && installedComfortCount > 0 && (
+                  <span className="ml-auto text-xs font-semibold text-[#42ba84] shrink-0">
+                    ✓{installedComfortCount}
+                  </span>
+                )}
               </div>
-              {item.done ? (
-                <span className="text-xs font-medium text-[#70d4a6] shrink-0">
-                  {item.completedBy ? `Feito por ${item.completedBy.split(' ')[0]}` : 'Feito'}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  data-testid={`commissioning-run-${item.id}`}
-                  onClick={() => onStartCommissioningItem(machineId, item.id)}
-                  className="min-h-[34px] px-2.5 rounded-md bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold cursor-pointer shrink-0"
+              <div className="flex items-center justify-between gap-1.5 text-xs">
+                <span
+                  className={
+                    !nextComfort
+                      ? 'text-[#42ba84] font-bold'
+                      : comfortBlock.reason === 'cash'
+                        ? 'text-[#f87171] font-semibold'
+                        : 'text-[#7dd3fc] font-semibold'
+                  }
                 >
-                  Fazer
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={!nextComfort || snapshot.management.cash < nextComfort.cost}
-            onClick={() => nextComfort && onBuyMachineUpgrade(machineId, nextComfort.id)}
-            className="min-h-[50px] px-3 rounded-xl bg-[#182231] hover:bg-[#223044] disabled:opacity-40 border border-[#4ab2d4]/30 flex items-center gap-2 text-left cursor-pointer"
-          >
-            <UserHardhatIcon className="w-5 h-5 text-[#4ab2d4] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[#f3f6fa]">Conforto</div>
-              <div className="text-xs font-mono text-[#7dd3fc] truncate">
-                {nextComfort ? money(nextComfort.cost) : 'Completo'}
+                  {!nextComfort ? 'Instalado' : 'Disponível'}
+                </span>
+                {nextComfort && (
+                  <span
+                    className={`font-mono font-bold shrink-0 ${
+                      comfortBlock.reason === 'cash' ? 'text-[#f87171]' : 'text-[#f3f6fa]'
+                    }`}
+                  >
+                    {money(nextComfort.cost)}
+                  </span>
+                )}
               </div>
-            </div>
-          </button>
+            </button>
 
-          <button
-            type="button"
-            disabled={!nextPerf || snapshot.management.cash < nextPerf.cost}
-            onClick={() => nextPerf && onBuyMachineUpgrade(machineId, nextPerf.id)}
-            className="min-h-[50px] px-3 rounded-xl bg-[#182231] hover:bg-[#223044] disabled:opacity-40 border border-[#eba030]/30 flex items-center gap-2 text-left cursor-pointer"
-          >
-            <CogIcon className="w-5 h-5 text-[#eba030] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[#f3f6fa]">Performance</div>
-              <div className="text-xs font-mono text-[#fde68a] truncate">
-                {nextPerf ? money(nextPerf.cost) : 'Completo'}
+            <button
+              type="button"
+              data-testid="upgrade-performance-btn"
+              disabled={perfBlock.disabled}
+              onClick={() => nextPerf && onBuyMachineUpgrade(machineId, nextPerf.id)}
+              className={`min-h-[58px] px-3 py-2 rounded-xl border flex flex-col justify-center gap-1 text-left transition-colors ${
+                !nextPerf
+                  ? 'bg-[#132922] border-[#42ba84]/45 cursor-default'
+                  : perfBlock.reason === 'cash'
+                    ? 'bg-[#211519] border-[#ef4444]/40 cursor-not-allowed'
+                    : 'bg-[#182231] hover:bg-[#223044] border-[#eba030]/30 cursor-pointer'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {!nextPerf ? (
+                  <CheckIcon className="w-4 h-4 text-[#42ba84] shrink-0" />
+                ) : perfBlock.reason === 'cash' ? (
+                  <CoinIcon className="w-4 h-4 text-[#f87171] shrink-0" />
+                ) : (
+                  <CogIcon className="w-4 h-4 text-[#eba030] shrink-0" />
+                )}
+                <span className="text-xs font-bold text-[#f3f6fa] truncate">Performance</span>
+                {nextPerf && installedPerfCount > 0 && (
+                  <span className="ml-auto text-xs font-semibold text-[#42ba84] shrink-0">
+                    ✓{installedPerfCount}
+                  </span>
+                )}
               </div>
-            </div>
-          </button>
-        </div>
+              <div className="flex items-center justify-between gap-1.5 text-xs">
+                <span
+                  className={
+                    !nextPerf
+                      ? 'text-[#42ba84] font-bold'
+                      : perfBlock.reason === 'cash'
+                        ? 'text-[#f87171] font-semibold'
+                        : 'text-[#fde68a] font-semibold'
+                  }
+                >
+                  {!nextPerf ? 'Instalado' : 'Disponível'}
+                </span>
+                {nextPerf && (
+                  <span
+                    className={`font-mono font-bold shrink-0 ${
+                      perfBlock.reason === 'cash' ? 'text-[#f87171]' : 'text-[#f3f6fa]'
+                    }`}
+                  >
+                    {money(nextPerf.cost)}
+                  </span>
+                )}
+              </div>
+            </button>
+          </div>
+        )}
 
-        {onChangeProduct && products.length > 0 && (
+        {onChangeProduct && products.length > 0 && unlockState.rdAndProductSwitchUnlocked && (
           <div className="grid grid-cols-3 gap-2" data-testid="product-icon-switcher">
             {products.map((prodId) => {
               const def = getProductDefinition(prodId);
               const active = snapshot.management.currentProduct === prodId;
               const cycleMin = Math.max(1, Math.round(3.5 * def.cycleMultiplier));
+              const switchBlock = getActionBlockState({
+                cash: snapshot.management.cash,
+                cost: active ? 0 : 260,
+              });
+              const cashShort = !active && switchBlock.reason === 'cash';
               return (
                 <button
                   key={prodId}
                   type="button"
                   aria-label={`Produzir ${def.name}`}
+                  aria-pressed={active}
+                  disabled={cashShort}
                   data-testid={`switch-product-${prodId}`}
                   onClick={() => onChangeProduct(prodId)}
-                  className={`min-h-[56px] p-2 rounded-xl border flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                  className={`min-h-[78px] px-1.5 py-2 rounded-xl border flex flex-col items-center justify-center gap-1 ${
                     active
-                      ? 'bg-[#1a332b] border-[#42ba84] text-[#f3f6fa]'
-                      : 'bg-[#161e2b] border-[#94a3b8]/18 text-[#cbd5e1] hover:bg-[#1e293b]'
+                      ? 'bg-[#183329] border-[#42ba84] ring-1 ring-[#42ba84]/50 text-[#f3f6fa] cursor-pointer'
+                      : cashShort
+                        ? 'bg-[#211519] border-[#ef4444]/40 text-[#f87171] cursor-not-allowed'
+                        : 'bg-[#161e2b] border-[#94a3b8]/18 text-[#cbd5e1] hover:bg-[#1e293b] cursor-pointer'
                   }`}
                 >
-                  <PackageIcon className={`w-5 h-5 ${active ? 'text-[#42ba84]' : 'text-[#9aa8bb]'}`} />
-                  <span className="font-mono text-xs font-bold text-[#f3f6fa]">{money(def.unitPrice)}</span>
-                  <span className="font-mono text-xs text-[#9aa8bb]">{cycleMin} min</span>
+                  <div className="flex items-center gap-1">
+                    {cashShort ? (
+                      <CoinIcon className="w-5 h-5 text-[#f87171]" />
+                    ) : (
+                      <ProductIcon
+                        productId={prodId}
+                        className={`w-5 h-5 ${active ? 'text-[#42ba84]' : 'text-[#9aa8bb]'}`}
+                      />
+                    )}
+                    {active && <CheckIcon className="w-3.5 h-3.5 text-[#42ba84]" />}
+                  </div>
+                  <span className="text-xs font-semibold text-[#eef3f8] text-center leading-tight">
+                    {truncateToWords(def.name, 3)}
+                  </span>
+                  <span
+                    className={`font-mono text-xs font-bold leading-none ${
+                      cashShort ? 'text-[#f87171]' : 'text-[#f3f6fa]'
+                    }`}
+                  >
+                    {cashShort ? money(260) : money(def.unitPrice)}
+                  </span>
+                  <span className="font-mono text-xs text-[#9aa8bb] leading-none">
+                    {cycleMin} min/un
+                  </span>
                 </button>
               );
             })}

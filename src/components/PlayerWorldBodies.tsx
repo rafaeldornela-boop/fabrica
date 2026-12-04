@@ -24,8 +24,10 @@ import {
   BuildingIcon,
   CloseIcon,
   CogIcon,
+  CoinIcon,
   FileTextIcon,
   LayersIcon,
+  LockIcon,
   PackageIcon,
   SlidersIcon,
   TruckIcon,
@@ -37,6 +39,7 @@ import {
   getMaintenanceBlockedDecision,
   MaintenanceBlockedDecision,
 } from './playerCardFormatters';
+import { getActionBlockState } from './progressionFlags';
 
 export const money = (value: number) => `R$ ${Math.round(value).toLocaleString('pt-BR')}`;
 
@@ -130,68 +133,128 @@ export const BlockedMaintenanceCard: React.FC<{
           </button>
         </>
       )}
-      {blocked.kind === 'buy_tool' && (
-        <>
-          <button
-            type="button"
-            disabled={cash < blocked.cost}
-            onClick={() => onBuySpecialTool(blocked.toolId)}
-            className="min-h-[42px] px-3 rounded-lg bg-[#4ab2d4] disabled:opacity-35 text-[#0c151c] text-xs font-bold cursor-pointer"
-          >
-            Aprovar
-          </button>
-          <button
-            type="button"
-            data-testid="machine-outsource-btn"
-            disabled={cash < blocked.outsourceCost}
-            onClick={() => onOutsourceTicket(blocked.ticketId)}
-            className="min-h-[42px] px-3 rounded-lg bg-[#1e2a3b] disabled:opacity-35 text-[#fde68a] text-xs font-semibold cursor-pointer"
-          >
-            Terceirizar
-          </button>
-        </>
-      )}
-      {blocked.kind === 'outsource_only' && (
-        <>
-          <button
-            type="button"
-            data-testid="machine-outsource-btn"
-            disabled={cash < blocked.cost}
-            onClick={() => onOutsourceTicket(blocked.ticketId)}
-            className="min-h-[42px] px-3 rounded-lg bg-[#eba030] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer"
-          >
-            Aprovar
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[42px] px-3 rounded-lg bg-[#1e2a3b] text-[#cbd5e1] text-xs font-semibold cursor-pointer"
-          >
-            Adiar
-          </button>
-        </>
-      )}
-      {blocked.kind === 'buy_part' && (
-        <>
-          <button
-            type="button"
-            disabled={cash < blocked.cost}
-            onClick={() => onBuySparePart(blocked.partId)}
-            className="min-h-[42px] px-3 rounded-lg bg-[#eba030] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer"
-          >
-            Comprar
-          </button>
-          <button
-            type="button"
-            data-testid="machine-workaround-btn"
-            disabled={!blocked.workaroundAvailable}
-            onClick={() => onApproveWorkaround(blocked.ticketId)}
-            className="min-h-[42px] px-3 rounded-lg bg-[#1e2a3b] disabled:opacity-35 text-[#fde68a] text-xs font-semibold cursor-pointer"
-          >
-            Provisório
-          </button>
-        </>
-      )}
+      {blocked.kind === 'buy_tool' && (() => {
+        const buyBlock = getActionBlockState({ cash, cost: blocked.cost });
+        const outBlock = getActionBlockState({ cash, cost: blocked.outsourceCost });
+        return (
+          <>
+            <button
+              type="button"
+              disabled={buyBlock.disabled}
+              onClick={() => onBuySpecialTool(blocked.toolId)}
+              className={`min-h-[42px] px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 ${
+                buyBlock.reason === 'cash'
+                  ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+                  : 'bg-[#4ab2d4] text-[#0c151c] cursor-pointer'
+              }`}
+            >
+              {buyBlock.reason === 'cash' ? (
+                <>
+                  <CoinIcon className="w-4 h-4 text-[#f87171]" />
+                  <span className="font-mono">{money(blocked.cost)}</span>
+                </>
+              ) : (
+                <span>Aprovar</span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="machine-outsource-btn"
+              disabled={outBlock.disabled}
+              onClick={() => onOutsourceTicket(blocked.ticketId)}
+              className={`min-h-[42px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                outBlock.reason === 'cash'
+                  ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+                  : 'bg-[#1e2a3b] text-[#fde68a] cursor-pointer'
+              }`}
+            >
+              {outBlock.reason === 'cash' ? (
+                <>
+                  <CoinIcon className="w-4 h-4 text-[#f87171]" />
+                  <span className="font-mono">{money(blocked.outsourceCost)}</span>
+                </>
+              ) : (
+                <span>Terceirizar</span>
+              )}
+            </button>
+          </>
+        );
+      })()}
+      {blocked.kind === 'outsource_only' && (() => {
+        const outBlock = getActionBlockState({ cash, cost: blocked.cost });
+        return (
+          <>
+            <button
+              type="button"
+              data-testid="machine-outsource-btn"
+              disabled={outBlock.disabled}
+              onClick={() => onOutsourceTicket(blocked.ticketId)}
+              className={`min-h-[42px] px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 ${
+                outBlock.reason === 'cash'
+                  ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+                  : 'bg-[#eba030] text-[#111722] cursor-pointer'
+              }`}
+            >
+              {outBlock.reason === 'cash' ? (
+                <>
+                  <CoinIcon className="w-4 h-4 text-[#f87171]" />
+                  <span className="font-mono">{money(blocked.cost)}</span>
+                </>
+              ) : (
+                <span>Aprovar</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[42px] px-3 rounded-lg bg-[#1e2a3b] text-[#cbd5e1] text-xs font-semibold cursor-pointer"
+            >
+              Adiar
+            </button>
+          </>
+        );
+      })()}
+      {blocked.kind === 'buy_part' && (() => {
+        const partBlock = getActionBlockState({ cash, cost: blocked.cost });
+        const workaroundLocked = !blocked.workaroundAvailable;
+        return (
+          <>
+            <button
+              type="button"
+              disabled={partBlock.disabled}
+              onClick={() => onBuySparePart(blocked.partId)}
+              className={`min-h-[42px] px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 ${
+                partBlock.reason === 'cash'
+                  ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+                  : 'bg-[#eba030] text-[#111722] cursor-pointer'
+              }`}
+            >
+              {partBlock.reason === 'cash' ? (
+                <>
+                  <CoinIcon className="w-4 h-4 text-[#f87171]" />
+                  <span className="font-mono">{money(blocked.cost)}</span>
+                </>
+              ) : (
+                <span>Comprar</span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="machine-workaround-btn"
+              disabled={workaroundLocked}
+              onClick={() => onApproveWorkaround(blocked.ticketId)}
+              className={`min-h-[42px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                workaroundLocked
+                  ? 'bg-[#141a24] border border-[#94a3b8]/14 text-[#64748b] cursor-not-allowed'
+                  : 'bg-[#1e2a3b] text-[#fde68a] cursor-pointer'
+              }`}
+            >
+              {workaroundLocked ? <LockIcon className="w-4 h-4 text-[#64748b]" /> : null}
+              <span>Provisório</span>
+            </button>
+          </>
+        );
+      })()}
     </div>
   </div>
 );
@@ -219,6 +282,10 @@ export const PlayerAuxMachineBody: React.FC<{
   if (!aux) return null;
   const def = getAuxMachineDefinition(aux.type);
   const blocked = getMaintenanceBlockedDecision(undefined, aux.id, snapshot);
+  const maintainBlock = getActionBlockState({
+    cash: snapshot.management.cash,
+    cost: def.maintenanceCost,
+  });
 
   return (
     <>
@@ -250,10 +317,19 @@ export const PlayerAuxMachineBody: React.FC<{
         ) : (
           <button
             type="button"
+            disabled={maintainBlock.disabled}
             onClick={() => onMaintainAuxMachine(aux.id)}
-            className="w-full min-h-[48px] px-4 rounded-xl bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            className={`w-full min-h-[48px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 ${
+              maintainBlock.reason === 'cash'
+                ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+                : 'bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] cursor-pointer'
+            }`}
           >
-            <WrenchIcon className="w-5 h-5" />
+            {maintainBlock.reason === 'cash' ? (
+              <CoinIcon className="w-5 h-5 text-[#f87171]" />
+            ) : (
+              <WrenchIcon className="w-5 h-5" />
+            )}
             <span>
               Manutenção · {money(def.maintenanceCost)} · {def.maintenanceMinutes} min
             </span>
@@ -273,6 +349,7 @@ export const PlayerRawStockBody: React.FC<{
   const raw = Math.round(wh?.items.raw_material.physical ?? snapshot.management.rawMaterial);
   const boxes = Math.round(wh?.items.packaging_box?.physical ?? 0);
   const tape = Math.round(wh?.items.tape_roll?.physical ?? snapshot.factoryIssues.spareTapeRolls);
+  const buyBlock = getActionBlockState({ cash: snapshot.management.cash, cost: 560 });
 
   return (
     <>
@@ -302,11 +379,19 @@ export const PlayerRawStockBody: React.FC<{
         <button
           type="button"
           data-testid="warehouse-buy-raw_material"
-          disabled={snapshot.management.cash < 560}
+          disabled={buyBlock.disabled}
           onClick={() => onBuyWarehouseSupply('raw_material', 1)}
-          className="w-full min-h-[48px] px-4 rounded-xl bg-[#eba030] hover:bg-[#f4ae42] disabled:opacity-35 text-[#111722] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+          className={`w-full min-h-[48px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 ${
+            buyBlock.reason === 'cash'
+              ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+              : 'bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] cursor-pointer'
+          }`}
         >
-          <PackageIcon className="w-5 h-5" />
+          {buyBlock.reason === 'cash' ? (
+            <CoinIcon className="w-5 h-5 text-[#f87171]" />
+          ) : (
+            <PackageIcon className="w-5 h-5" />
+          )}
           <span>Comprar lote de matéria · R$ 560 · 15 min</span>
         </button>
       </div>
@@ -389,6 +474,8 @@ export const PlayerDockBody: React.FC<{
 export const PlayerFacilityBody: React.FC<{
   facilityId: string;
   snapshot: SimulationSnapshot;
+  rdUnlocked?: boolean;
+  dockUnlocked?: boolean;
   onResolveFacilityIssue: (facilityId: string) => void;
   onSignContract?: (offerId: string) => void;
   onDeclineContract?: (offerId: string) => void;
@@ -399,6 +486,8 @@ export const PlayerFacilityBody: React.FC<{
 }> = ({
   facilityId,
   snapshot,
+  rdUnlocked = true,
+  dockUnlocked = true,
   onResolveFacilityIssue,
   onSignContract,
   onDeclineContract,
@@ -410,7 +499,7 @@ export const PlayerFacilityBody: React.FC<{
   const facility = snapshot.management.facilities.find((f) => f.id === facilityId);
   if (!facility) return null;
 
-  if (facility.type === 'loading_dock') {
+  if (facility.type === 'loading_dock' && dockUnlocked) {
     return (
       <PlayerDockBody
         snapshot={snapshot}
@@ -422,8 +511,9 @@ export const PlayerFacilityBody: React.FC<{
   }
 
   const isLab = facility.type === 'research_office' || facility.type === 'rd_lab';
-  const labCards = isLab ? getLabResearchCards(snapshot.management) : [];
+  const labCards = isLab && rdUnlocked ? getLabResearchCards(snapshot.management) : [];
   const hasIssue = Boolean(facility.issue) && facility.repairRemainingMin <= 0;
+  const repairBlock = getActionBlockState({ cash: snapshot.management.cash, cost: 300 });
 
   return (
     <>
@@ -446,55 +536,89 @@ export const PlayerFacilityBody: React.FC<{
         {hasIssue && (
           <button
             type="button"
-            disabled={snapshot.management.cash < 300}
+            disabled={repairBlock.disabled}
             onClick={() => onResolveFacilityIssue(facility.id)}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#eba030] disabled:opacity-35 text-[#111722] text-xs font-bold cursor-pointer"
+            className={`w-full min-h-[46px] px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 ${
+              repairBlock.reason === 'cash'
+                ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+                : 'bg-[#eba030] text-[#111722] cursor-pointer'
+            }`}
           >
-            Reparar setor · R$ 300 · 15 min
+            {repairBlock.reason === 'cash' ? (
+              <CoinIcon className="w-4 h-4 text-[#f87171]" />
+            ) : (
+              <WrenchIcon className="w-4 h-4" />
+            )}
+            <span>Reparar setor · R$ 300 · 15 min</span>
           </button>
         )}
 
-        {isLab && labCards.length > 0 ? (
+        {isLab && rdUnlocked && labCards.length > 0 ? (
           <div className="space-y-2" data-testid="lab-research-cards">
-            {labCards.map((card) => (
-              <div
-                key={card.id}
-                className="rounded-xl bg-[#17202e] border border-[#94a3b8]/18 p-3 flex items-center justify-between gap-2"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <SlidersIcon className="w-5 h-5 text-[#4ab2d4] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#f3f6fa] truncate">{card.title}</div>
-                    <div className="font-mono text-xs text-[#9aa8bb]">
-                      {card.cost > 0 ? `${money(card.cost)} · ` : ''}
-                      {card.durationMin} min
+            {labCards.map((card) => {
+              const cardBlock = getActionBlockState({
+                cash: snapshot.management.cash,
+                cost: card.cost,
+                locked: Boolean(card.lockedReason),
+              });
+              return (
+                <div
+                  key={card.id}
+                  className="rounded-xl bg-[#17202e] border border-[#94a3b8]/18 p-3 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <SlidersIcon className="w-5 h-5 text-[#4ab2d4] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#f3f6fa] truncate">{card.title}</div>
+                      <div className="font-mono text-xs text-[#9aa8bb]">
+                        {card.cost > 0 ? `${money(card.cost)} · ` : ''}
+                        {card.durationMin} min
+                      </div>
                     </div>
                   </div>
+                  {card.active ? (
+                    <span className="px-3 py-1.5 rounded-lg bg-[#163127] text-[#42ba84] text-xs font-bold shrink-0">
+                      Ativa
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={cardBlock.disabled}
+                      onClick={() => {
+                        if (card.kind === 'product') {
+                          onStartProductResearch?.(card.projectId as ProductResearchId);
+                        } else if (card.kind === 'tech') {
+                          onStartEquipmentTechResearch?.(card.projectId as EquipmentTechId);
+                        } else {
+                          onStartResearch?.(card.projectId as ResearchProjectId);
+                        }
+                      }}
+                      className={`min-h-[38px] px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 shrink-0 ${
+                        cardBlock.reason === 'locked'
+                          ? 'bg-[#141a24] border border-[#94a3b8]/16 text-[#9aa8bb] cursor-not-allowed'
+                          : cardBlock.reason === 'cash'
+                            ? 'bg-[#211519] border border-[#ef4444]/45 text-[#f87171] cursor-not-allowed'
+                            : 'bg-[#4ab2d4] hover:bg-[#66c2e0] text-[#0c151c] cursor-pointer'
+                      }`}
+                    >
+                      {cardBlock.reason === 'locked' ? (
+                        <>
+                          <LockIcon className="w-3.5 h-3.5 text-[#9aa8bb]" />
+                          <span>{card.lockedReason}</span>
+                        </>
+                      ) : cardBlock.reason === 'cash' ? (
+                        <>
+                          <CoinIcon className="w-3.5 h-3.5 text-[#f87171]" />
+                          <span className="font-mono">{money(card.cost)}</span>
+                        </>
+                      ) : (
+                        <span>Iniciar</span>
+                      )}
+                    </button>
+                  )}
                 </div>
-                {card.active ? (
-                  <span className="px-3 py-1.5 rounded-lg bg-[#163127] text-[#42ba84] text-xs font-bold shrink-0">
-                    Ativa
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={Boolean(card.lockedReason) || snapshot.management.cash < card.cost}
-                    onClick={() => {
-                      if (card.kind === 'product') {
-                        onStartProductResearch?.(card.projectId as ProductResearchId);
-                      } else if (card.kind === 'tech') {
-                        onStartEquipmentTechResearch?.(card.projectId as EquipmentTechId);
-                      } else {
-                        onStartResearch?.(card.projectId as ResearchProjectId);
-                      }
-                    }}
-                    className="min-h-[38px] px-3 rounded-lg bg-[#4ab2d4] hover:bg-[#66c2e0] disabled:opacity-35 text-[#0c151c] text-xs font-bold cursor-pointer shrink-0"
-                  >
-                    {card.lockedReason ?? 'Iniciar'}
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="rounded-xl bg-[#17202e] border border-[#94a3b8]/16 px-3.5 py-3 text-xs text-[#cbd5e1]">
@@ -545,21 +669,45 @@ export const PlayerHallSlotBody: React.FC<{
                 def.footprintH
               )
             : false;
-          const canBuy = fits && m.cash >= def.cost;
+          const slotBlock = getActionBlockState({
+            cash: m.cash,
+            cost: def.cost,
+            locked: !fits,
+          });
           return (
             <button
               key={def.type}
               type="button"
               data-testid={`slot-install-${def.type}`}
-              disabled={!canBuy}
+              disabled={slotBlock.disabled}
               onClick={() => onBuyAuxMachine(def.type, { hallId, gridX, gridY })}
-              className="w-full min-h-[48px] px-3 rounded-xl bg-[#17202e] hover:bg-[#1f2b3d] disabled:opacity-40 border border-[#94a3b8]/18 flex items-center justify-between gap-2 cursor-pointer"
+              className={`w-full min-h-[48px] px-3 rounded-xl border flex items-center justify-between gap-2 ${
+                slotBlock.reason === 'locked'
+                  ? 'bg-[#141a24] border-[#94a3b8]/14 text-[#64748b] cursor-not-allowed'
+                  : slotBlock.reason === 'cash'
+                    ? 'bg-[#211519] border-[#ef4444]/40 cursor-not-allowed'
+                    : 'bg-[#17202e] hover:bg-[#1f2b3d] border-[#94a3b8]/18 cursor-pointer'
+              }`}
             >
               <div className="flex items-center gap-2 min-w-0">
-                <CogIcon className="w-5 h-5 text-[#eba030] shrink-0" />
+                {slotBlock.reason === 'locked' ? (
+                  <LockIcon className="w-5 h-5 text-[#64748b] shrink-0" />
+                ) : slotBlock.reason === 'cash' ? (
+                  <CoinIcon className="w-5 h-5 text-[#f87171] shrink-0" />
+                ) : (
+                  <CogIcon className="w-5 h-5 text-[#eba030] shrink-0" />
+                )}
                 <span className="text-xs font-bold text-[#f3f6fa] truncate">{def.shortName}</span>
               </div>
-              <span className="font-mono text-xs font-bold text-[#eba030] shrink-0">
+              <span
+                className={`font-mono text-xs font-bold shrink-0 ${
+                  slotBlock.reason === 'cash'
+                    ? 'text-[#f87171]'
+                    : slotBlock.reason === 'locked'
+                      ? 'text-[#64748b]'
+                      : 'text-[#eba030]'
+                }`}
+              >
                 {money(def.cost)} · {def.installMinutes} min
               </span>
             </button>
