@@ -53,6 +53,8 @@ import {
   SecondaryRenderHelpers,
 } from './secondaryEnvironments';
 
+export type ExpansionPlotDirection = 'east' | 'north' | 'west';
+
 export type SelectedEntity =
   | { kind: 'machine'; machineId: MachineId; openTalk?: boolean }
   | { kind: 'aux_machine'; auxMachineId: string }
@@ -64,7 +66,7 @@ export type SelectedEntity =
   | { kind: 'vehicle' }
   | { kind: 'facility'; facilityId: string }
   | { kind: 'portal'; portalId: string; targetEnv: FactoryEnvironmentId }
-  | { kind: 'expansion_plot'; direction?: 'east' | 'north' | 'west' };
+  | { kind: 'expansion_plot'; direction?: ExpansionPlotDirection };
 
 export interface PickTarget {
   kind: SelectedEntity['kind'];
@@ -79,7 +81,7 @@ export interface PickTarget {
   facilityId?: string;
   portalId?: string;
   targetEnv?: FactoryEnvironmentId;
-  direction?: 'east' | 'north' | 'west';
+  direction?: ExpansionPlotDirection;
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
@@ -3310,6 +3312,20 @@ function getStaffPlacement(
   }
 
   if (role === 'supervisor') {
+    const stoppedMachine = (['press', 'assembly', 'packaging'] as MachineId[]).find((id) => {
+      const st = engine.machines[id].status;
+      return (
+        st === 'MAINTENANCE' ||
+        st === 'NO_MATERIAL' ||
+        st === 'BLOCKED' ||
+        st === 'STARVED' ||
+        st === 'ADJUSTING' ||
+        engine.machines[id].commissioningStalled
+      );
+    });
+    if (stoppedMachine === 'press') return { x: 3.35 + walk * 0.25, y: 5.05 };
+    if (stoppedMachine === 'assembly') return { x: 7.25 + walk * 0.25, y: 5.05 };
+    if (stoppedMachine === 'packaging') return { x: 7.95 + walk * 0.25, y: 7.45 };
     const span = Math.min(4.8, getCampusWidth(engine.management.expansionLevel) * 0.32);
     return {
       x: 2.0 + (Math.sin(realTimeSec * 0.32 + index) * 0.5 + 0.5) * span,
@@ -3681,13 +3697,28 @@ function drawManagementEmployee(
   const qaPhase = employee.role === 'quality' ? employee.qaState?.phase : undefined;
   const skPhase = employee.role === 'storekeeper' ? employee.storekeeperState?.phase : undefined;
 
+  const explicitTargetX =
+    employee.role === 'mechanic'
+      ? employee.mechanicTargetX
+      : employee.role === 'supervisor' &&
+          (supPhase === 'moving' || supPhase === 'conversing' || supPhase === 'investigating')
+        ? employee.supervisorState?.targetX
+        : undefined;
+  const explicitTargetY =
+    employee.role === 'mechanic'
+      ? employee.mechanicTargetY
+      : employee.role === 'supervisor' &&
+          (supPhase === 'moving' || supPhase === 'conversing' || supPhase === 'investigating')
+        ? employee.supervisorState?.targetY
+        : undefined;
+
   const tracked = resolveTrackedMotion(
     employee.id,
     x,
     y,
     timeSec,
-    employee.mechanicTargetX,
-    employee.mechanicTargetY
+    explicitTargetX,
+    explicitTargetY
   );
   const isRoleWalking =
     isMechanicWalking ||
@@ -3896,16 +3927,21 @@ function drawManagementEmployee(
                   ? '✓'
                   : ''
       : '';
+  const isTalkTarget =
+    engine.activeInvestigation?.tool === 'talk' &&
+    employee.assignedMachineId === engine.activeInvestigation.machineId;
   const supLabel =
     !breakLabel && employee.role === 'supervisor' && !uiState.isTitleScreen
-      ? supPhase === 'investigating'
-        ? '🔍'
-        : supPhase === 'conversing'
-          ? '💬'
+      ? supPhase === 'conversing' || isTalkTarget
+        ? '💬'
+        : supPhase === 'investigating'
+          ? '🔍'
           : supPhase === 'moving'
             ? '📋'
             : ''
-      : '';
+      : !breakLabel && isTalkTarget && !uiState.isTitleScreen
+        ? '💬'
+        : '';
   const qaLabel =
     !breakLabel && employee.role === 'quality' && !uiState.isTitleScreen
       ? qaPhase === 'collecting_sample'
@@ -4036,12 +4072,29 @@ function drawIndustrialRack(
       left: '#475569',
     });
     for (let slot = 0; slot < 2; slot++) {
-      if (placed >= fillCount) continue;
-      placed += 1;
       const sx = wx + 0.07 + slot * ((w - 0.16) * 0.5);
       const sy = wy + 0.08;
       const boxW = Math.max(0.18, (w - 0.24) * 0.48);
       const boxD = Math.max(0.22, d - 0.16);
+      if (placed >= fillCount) {
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        drawIsoFloorRect(
+          ctx,
+          cam,
+          sx,
+          sy,
+          boxW,
+          boxD,
+          z + 0.045,
+          'rgba(148, 163, 184, 0.08)',
+          'rgba(226, 232, 240, 0.38)',
+          1
+        );
+        ctx.restore();
+        continue;
+      }
+      placed += 1;
       drawIsoBox(ctx, cam, sx, sy, z + 0.04, boxW, boxD, 0.22, boxColor);
     }
   }
@@ -4119,6 +4172,23 @@ function drawRawStockPallet(
       right: '#6d7f94',
       left: '#4c5b6e',
     });
+  }
+  if (raw <= 18) {
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    drawIsoFloorRect(
+      ctx,
+      cam,
+      0.34,
+      2.5,
+      0.74,
+      0.74,
+      0.135 + layers * 0.075,
+      'rgba(239, 68, 68, 0.08)',
+      'rgba(248, 113, 113, 0.55)',
+      1.2
+    );
+    ctx.restore();
   }
 
   // Barra visual de nível de matéria-prima (leitura sem texto)
@@ -5468,12 +5538,35 @@ function drawWorker(
   const vest = (emp.role !== 'operator' && roleOverrideColors[emp.role]) || vestColors[w.id];
   const appearance = getEmployeeAppearance(emp.id);
 
-  const tracked = resolveTrackedMotion(`worker:${w.id}`, w.x, w.y, timeSec);
+  const activeMachineId = emp.assignedMachineId ?? w.machineId;
+  const activeMachine = engine.machines[activeMachineId];
+  const machineStalled = Boolean(emp.assignedMachineId && activeMachine?.commissioningStalled);
+  const isMachineStopped = Boolean(
+    activeMachine &&
+      (activeMachine.status === 'MAINTENANCE' ||
+        activeMachine.status === 'NO_MATERIAL' ||
+        activeMachine.status === 'BLOCKED' ||
+        activeMachine.status === 'STARVED' ||
+        activeMachine.status === 'ADJUSTING' ||
+        machineStalled)
+  );
+  const machineSpot = STATION_COORDS[activeMachineId];
+  const lookAtMachine = isMachineStopped && !isNapping && !isSlacking && w.behavior !== 'coffee_break' && w.behavior !== 'bathroom';
+
+  const tracked = resolveTrackedMotion(
+    `worker:${w.id}`,
+    w.x,
+    w.y,
+    timeSec,
+    lookAtMachine ? machineSpot.x : undefined,
+    lookAtMachine ? machineSpot.y : undefined
+  );
   const isWorkingAnim =
     (w.behavior === 'working' || isRepairing || w.behavior === 'checking_belt') &&
     !isRefusing &&
     !isNapping &&
-    !isSlacking;
+    !isSlacking &&
+    !isMachineStopped;
   const workPhase = isRepairing ? timeSec * 7.2 + w.x : timeSec * 4.2 + w.x;
 
   const { stepBob: bob } = drawArticulatedCharacter(ctx, cam, {
@@ -5527,8 +5620,9 @@ function drawWorker(
     });
   }
 
-  const activeMachineId = emp.assignedMachineId ?? w.machineId;
-  const machineStalled = emp.assignedMachineId ? engine.machines[activeMachineId]?.commissioningStalled : false;
+  const isTalkInvestigation =
+    engine.activeInvestigation?.tool === 'talk' &&
+    engine.activeInvestigation.machineId === activeMachineId;
   const breakLabel =
     w.behavior === 'coffee_break'
       ? '☕'
@@ -5544,11 +5638,15 @@ function drawWorker(
                 ? '✕'
                 : isTraining
                   ? '📘'
-                  : isComplaining
-                    ? '!'
-                    : machineStalled
-                      ? '?'
-                      : '';
+                  : isTalkInvestigation
+                    ? '💬'
+                    : isComplaining
+                      ? '!'
+                      : machineStalled
+                        ? '?'
+                        : isMachineStopped
+                          ? '!'
+                          : '';
   if (breakLabel) {
     const marker = worldToScreen(cam, w.x, w.y, 1.58 + bob);
     ctx.save();

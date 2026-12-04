@@ -1,15 +1,19 @@
 import React from 'react';
 import {
-  COMPANY_DIRECTIVES,
-  MAX_ACTIVE_DIRECTIVES,
-  ROUTINE_BUDGET_CONFIGS,
-} from '../engine/strategicDirectives';
-import {
   ActiveFinancing,
   CompanyDirectiveId,
   RoutineBudgetLevel,
 } from '../engine/types';
-import { CloseIcon, SlidersIcon } from './Icons';
+import {
+  CloseIcon,
+  CogIcon,
+  PackageIcon,
+  QualityCheckIcon,
+  SlidersIcon,
+  TruckIcon,
+  UsersIcon,
+  WalletIcon,
+} from './Icons';
 
 interface DirectivesSheetProps {
   activeDirectives: CompanyDirectiveId[];
@@ -20,12 +24,41 @@ interface DirectivesSheetProps {
   onClose: () => void;
 }
 
-const BUDGET_LEVELS: RoutineBudgetLevel[] = ['conservative', 'balanced', 'ambitious'];
+const POLICY_PRESETS: Array<{
+  level: RoutineBudgetLevel;
+  label: string;
+  icon: React.ReactNode;
+}> = [
+  {
+    level: 'conservative',
+    label: 'Enxuta',
+    icon: <WalletIcon className="w-5 h-5" />,
+  },
+  {
+    level: 'balanced',
+    label: 'Padrão',
+    icon: <SlidersIcon className="w-5 h-5" />,
+  },
+  {
+    level: 'ambitious',
+    label: 'Reforçada',
+    icon: <UsersIcon className="w-5 h-5" />,
+  },
+];
+
+const CORE_DIRECTIVES: Array<{
+  id: CompanyDirectiveId;
+  label: string;
+  icon: React.ReactNode;
+}> = [
+  { id: 'quality', label: 'Qualidade', icon: <QualityCheckIcon className="w-4 h-4" /> },
+  { id: 'production', label: 'Produção', icon: <CogIcon className="w-4 h-4" /> },
+  { id: 'delivery', label: 'Entregas', icon: <TruckIcon className="w-4 h-4" /> },
+];
 
 export const DirectivesSheet: React.FC<DirectivesSheetProps> = ({
   activeDirectives,
   routineBudgetLevel,
-  activeFinancings,
   onToggleDirective,
   onChangeBudgetLevel,
   onClose,
@@ -33,119 +66,73 @@ export const DirectivesSheet: React.FC<DirectivesSheetProps> = ({
   return (
     <section
       role="region"
-      aria-label="Diretrizes estratégicas da empresa"
+      aria-label="Diretriz da empresa"
       data-testid="directives-sheet"
-      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[440px] max-h-[82vh] bg-white border-t md:border border-slate-200 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(15,23,42,0.18)] flex flex-col overflow-hidden"
+      className="fixed z-30 bottom-0 left-0 right-0 md:left-auto md:right-4 md:bottom-4 md:w-[390px] bg-white border-t md:border border-slate-200 rounded-t-2xl md:rounded-xl shadow-[0_-10px_36px_rgba(15,23,42,0.18)] p-4 space-y-3.5"
     >
-      <div className="pt-2 pb-1 flex justify-center md:hidden shrink-0" aria-hidden="true">
-        <div className="w-10 h-1 rounded-xs bg-slate-300" />
-      </div>
-
-      <header className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+      <header className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <SlidersIcon className="w-4 h-4 text-amber-600 shrink-0" />
-          <div className="min-w-0">
-            <h2 className="text-sm font-bold text-slate-900 truncate">
-              Diretrizes da Diretoria
-            </h2>
-            <p className="text-[11px] text-slate-500">
-              Escolha até {MAX_ACTIVE_DIRECTIVES} prioridades. Os gestores ajustam a operação.
-            </p>
-          </div>
+          <SlidersIcon className="w-5 h-5 text-amber-600 shrink-0" />
+          <h2 className="text-sm font-bold text-slate-900 truncate">
+            Diretriz da Diretoria
+          </h2>
         </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Fechar diretrizes"
-          className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
+          className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
         >
           <CloseIcon className="w-4 h-4" />
         </button>
       </header>
 
-      <div className="flex-1 overflow-y-auto industrial-scroll p-3.5 space-y-3.5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {COMPANY_DIRECTIVES.map((dir) => {
-            const selected = activeDirectives.includes(dir.id);
-            return (
-              <button
-                key={dir.id}
-                type="button"
-                data-testid={`directive-${dir.id}`}
-                aria-pressed={selected}
-                onClick={() => onToggleDirective(dir.id)}
-                className={`text-left rounded-lg p-2.5 border transition-colors cursor-pointer space-y-1 ${
-                  selected
-                    ? 'bg-amber-50 border-amber-500 text-amber-950'
-                    : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-slate-300 hover:bg-slate-100'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-xs font-bold leading-tight">{dir.label}</span>
-                  <span
-                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                      selected ? 'bg-amber-500' : 'bg-slate-300'
-                    }`}
-                  />
-                </div>
-                <p className="text-[10px] leading-snug text-slate-600">{dir.description}</p>
-              </button>
-            );
-          })}
-        </div>
+      {/* 3 opções de diretriz de operação e pessoas */}
+      <div className="grid grid-cols-3 gap-2">
+        {POLICY_PRESETS.map((preset) => {
+          const active = routineBudgetLevel === preset.level;
+          return (
+            <button
+              key={preset.level}
+              type="button"
+              data-testid={`budget-level-${preset.level}`}
+              aria-pressed={active}
+              onClick={() => onChangeBudgetLevel(preset.level)}
+              className={`min-h-[62px] p-2 rounded-xl border flex flex-col items-center justify-center gap-1.5 text-xs font-bold cursor-pointer ${
+                active
+                  ? 'bg-amber-500 border-amber-500 text-white'
+                  : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+              }`}
+            >
+              {preset.icon}
+              <span>{preset.label}</span>
+            </button>
+          );
+        })}
+      </div>
 
-        <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-900">
-              Autonomia de gastos rotineiros
-            </span>
-            <span className="text-[10px] text-slate-500">Sem pedir autorização</span>
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {BUDGET_LEVELS.map((level) => {
-              const cfg = ROUTINE_BUDGET_CONFIGS[level];
-              const active = routineBudgetLevel === level;
-              return (
-                <button
-                  key={level}
-                  type="button"
-                  data-testid={`budget-level-${level}`}
-                  aria-pressed={active}
-                  onClick={() => onChangeBudgetLevel(level)}
-                  className={`min-h-[38px] px-2 rounded-lg text-xs font-bold cursor-pointer border ${
-                    active
-                      ? 'bg-amber-500 border-amber-500 text-white'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {cfg.label}
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-[11px] text-slate-600 leading-snug">
-            {ROUTINE_BUDGET_CONFIGS[routineBudgetLevel].summary}
-          </p>
-        </div>
-
-        {activeFinancings.length > 0 && (
-          <div className="rounded-lg bg-sky-50 border border-sky-200 px-3 py-2 space-y-1">
-            <div className="text-[11px] font-bold text-sky-900">Financiamentos ativos</div>
-            {activeFinancings.map((loan) => (
-              <div
-                key={loan.id}
-                className="flex items-center justify-between gap-2 text-[11px] text-slate-700"
-              >
-                <span>
-                  {loan.id} · {loan.daysRemaining} parcela(s) restante(s)
-                </span>
-                <span className="font-mono text-amber-700 font-bold">
-                  R$ {loan.dailyInstallment.toLocaleString('pt-BR')}/dia
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
+      {/* 3 prioridades operacionais */}
+      <div className="grid grid-cols-3 gap-2">
+        {CORE_DIRECTIVES.map((dir) => {
+          const selected = activeDirectives.includes(dir.id);
+          return (
+            <button
+              key={dir.id}
+              type="button"
+              data-testid={`directive-${dir.id}`}
+              aria-pressed={selected}
+              onClick={() => onToggleDirective(dir.id)}
+              className={`min-h-[44px] px-2 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer ${
+                selected
+                  ? 'bg-amber-50 border-amber-500 text-amber-950'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {dir.icon}
+              <span>{dir.label}</span>
+            </button>
+          );
+        })}
       </div>
     </section>
   );

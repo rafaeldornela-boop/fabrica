@@ -72,12 +72,12 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
               >
                 {formatShiftTime(elapsedMin)}
               </span>
-              <span className="hidden sm:inline text-[10px] font-semibold text-slate-500 whitespace-nowrap">
+              <span className="hidden sm:inline text-xs font-semibold text-slate-500 whitespace-nowrap">
                 {shiftCount > 1 ? `T${currentShift} · ` : ''}
                 {routinePhase.label}
               </span>
               {shiftCount > 1 && (
-                <span className="sm:hidden font-mono tabular-nums text-[10px] text-slate-500">
+                <span className="sm:hidden font-mono tabular-nums text-xs text-slate-500">
                   T{currentShift}
                 </span>
               )}
@@ -152,7 +152,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
                 {orderDelivered}/{orderTarget}
               </span>
               <span
-                className={`hidden sm:inline font-mono tabular-nums text-[11px] font-medium whitespace-nowrap ${
+                className={`hidden sm:inline font-mono tabular-nums text-xs font-medium whitespace-nowrap ${
                   orderLate
                     ? 'text-red-600'
                     : orderNear

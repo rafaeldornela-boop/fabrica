@@ -181,10 +181,27 @@ function drawStorageRack(
     });
     if (l === levels.length - 1) continue;
     for (let slot = 0; slot < 3; slot++) {
-      if (placed >= fillCount) continue;
-      placed += 1;
       const boxW = Math.max(0.24, (w - 0.34) / 3);
       const sx = wx + 0.1 + slot * (boxW + 0.07);
+      if (placed >= fillCount) {
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        drawIsoFloorRect(
+          ctx,
+          cam,
+          sx,
+          wy + 0.1,
+          boxW,
+          d - 0.2,
+          z + 0.055,
+          'rgba(148, 163, 184, 0.08)',
+          'rgba(226, 232, 240, 0.4)',
+          1.1
+        );
+        ctx.restore();
+        continue;
+      }
+      placed += 1;
       drawIsoBox(ctx, cam, sx, wy + 0.1, z + 0.05, boxW, d - 0.2, 0.34, boxColor);
     }
   }
@@ -462,7 +479,10 @@ export function renderWarehouseEnvironment(
       if (ph === 'walking_to_dock' || ph === 'checking_inbound') {
         sx = 2.0 + Math.sin(uiState.realTimeSec * 0.8) * 0.35;
         sy = 6.95;
-      } else if (ph === 'putting_away' || ph === 'searching_shelf' || ph === 'inventory_count') {
+      } else if (ph === 'searching_shelf' || rawQty <= 18) {
+        sx = 6.6 + Math.sin(uiState.realTimeSec * 1.45 + idx) * 2.1;
+        sy = 1.9 + (Math.cos(uiState.realTimeSec * 0.8 + idx) > 0 ? 0.1 : 1.45);
+      } else if (ph === 'putting_away' || ph === 'inventory_count') {
         sx = 6.2 + Math.sin(uiState.realTimeSec * 0.7 + idx) * 1.3;
         sy = 2.05;
       } else {

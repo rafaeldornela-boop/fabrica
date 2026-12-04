@@ -18,10 +18,12 @@ import {
   WalletIcon,
 } from './components/Icons';
 import { ManagementPanel } from './components/ManagementPanel';
+import { formatCashFlowSummary } from './components/playerCardFormatters';
 import { ProposalModal } from './components/ProposalModal';
 import { ShiftReportModal } from './components/ShiftReportModal';
 import { StartScreen } from './components/StartScreen';
 import { TopClockBar } from './components/TopClockBar';
+import { WorldActionCard, WorldCardState } from './components/WorldActionCard';
 import { industrialAudio } from './engine/audio';
 import { getPlayerAttentionItems } from './engine/automationHierarchy';
 import { SimulationEngine } from './engine/simulation';
@@ -61,7 +63,14 @@ function shouldAutostart(): boolean {
   return params.get('autostart') === '1';
 }
 
+function checkAuditorMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('debug') === '1';
+}
+
 export default function App() {
+  const isAuditorMode = checkAuditorMode();
   const engineRef = useRef<SimulationEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new SimulationEngine();
@@ -83,6 +92,7 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [managementOpen, setManagementOpen] = useState(false);
   const [managementTab, setManagementTab] = useState<ManagementTabId>('structure');
+  const [worldCard, setWorldCard] = useState<WorldCardState | null>(null);
   const [directivesOpen, setDirectivesOpen] = useState(false);
   const [areaMenuOpen, setAreaMenuOpen] = useState(false);
   const [forcedProposalId, setForcedProposalId] = useState<string | null>(null);
@@ -116,6 +126,7 @@ export default function App() {
         setShiftReport(engine.getShiftReport());
         setSelectedEntity(null);
         setManagementOpen(false);
+        setWorldCard(null);
         setPhase('gameover');
       },
     };
@@ -186,6 +197,7 @@ export default function App() {
     setDrawerInitialTool(null);
     setCameraMoved(false);
     setManagementOpen(false);
+    setWorldCard(null);
     setAreaMenuOpen(false);
     setRecenterNonce((n) => n + 1);
     setSnapshot(engine.getSnapshot());
@@ -203,6 +215,7 @@ export default function App() {
     setDrawerInitialTool(null);
     setCameraMoved(false);
     setManagementOpen(false);
+    setWorldCard(null);
     setAreaMenuOpen(false);
     setActiveEnvironment('factory');
     setRecenterNonce((n) => n + 1);
@@ -217,6 +230,7 @@ export default function App() {
       if (entity) {
         industrialAudio.playSelect();
         setDirectivesOpen(false);
+        setWorldCard(null);
         if (entity.kind === 'portal') {
           setActiveEnvironment(entity.targetEnv);
           setSelectedEntity(null);
@@ -226,8 +240,12 @@ export default function App() {
         if (entity.kind === 'expansion_plot') {
           setSelectedEntity(null);
           setDrawerInitialTool(null);
-          setManagementTab('structure');
-          setManagementOpen(true);
+          if (isAuditorMode) {
+            setManagementTab('structure');
+            setManagementOpen(true);
+          } else {
+            setWorldCard({ kind: 'structure', direction: entity.direction ?? 'east' });
+          }
           return;
         }
         if (entity.kind === 'employee') {
@@ -243,22 +261,31 @@ export default function App() {
         entity?.kind === 'machine' && entity.openTalk ? 'talk' : null
       );
     },
-    [engine]
+    [engine, isAuditorMode]
   );
 
-  const handleOpenManagement = useCallback((tab: ManagementTabId = 'structure') => {
-    industrialAudio.playSelect();
-    setSelectedEntity(null);
-    setDirectivesOpen(false);
-    setAreaMenuOpen(false);
-    setManagementTab(tab);
-    setManagementOpen(true);
-  }, []);
+  const handleOpenManagement = useCallback(
+    (tab: ManagementTabId = 'structure') => {
+      industrialAudio.playSelect();
+      setSelectedEntity(null);
+      setDirectivesOpen(false);
+      setAreaMenuOpen(false);
+      if (isAuditorMode) {
+        setWorldCard(null);
+        setManagementTab(tab);
+        setManagementOpen(true);
+      } else {
+        setWorldCard(tab === 'structure' ? { kind: 'structure', direction: 'east' } : { kind: 'accounting' });
+      }
+    },
+    [isAuditorMode]
+  );
 
   const handleToggleDirectivesSheet = useCallback(() => {
     industrialAudio.playSelect();
     setSelectedEntity(null);
     setManagementOpen(false);
+    setWorldCard(null);
     setAreaMenuOpen(false);
     setDirectivesOpen((open) => !open);
   }, []);
@@ -787,6 +814,7 @@ export default function App() {
         handleToggleMute();
       } else if (e.key === 'Escape') {
         setManagementOpen(false);
+        setWorldCard(null);
         setSelectedEntity(null);
       }
     };
@@ -814,6 +842,10 @@ export default function App() {
     [snapshot.management, snapshot.machines, snapshot.elapsedMin]
   );
   const managementAttentionCount = attentionItems.length;
+  const cashSummary = useMemo(
+    () => formatCashFlowSummary(snapshot.management),
+    [snapshot.management]
+  );
 
   const activeDirectives = snapshot.management.directives ?? ['production'];
   const allOpenProposals = (snapshot.management.proposals ?? []).filter(
@@ -822,7 +854,7 @@ export default function App() {
   const pendingProposals = allOpenProposals.filter((p) => p.status === 'pending');
   const activeModalProposal = forcedProposalId
     ? allOpenProposals.find((p) => p.id === forcedProposalId) ?? null
-    : !managementOpen && !selectedEntity && !directivesOpen
+    : !managementOpen && !worldCard && !selectedEntity && !directivesOpen
       ? pendingProposals[0] ?? null
       : null;
 
@@ -1003,21 +1035,22 @@ export default function App() {
                     onClick={() => {
                       setSelectedEntity(null);
                       setDirectivesOpen(false);
+                      setWorldCard(null);
                       setAreaMenuOpen(false);
                       setForcedProposalId(allOpenProposals[0].id);
                     }}
                     aria-label={`Proposta pendente: ${allOpenProposals[0].title}`}
-                    title={`Proposta: ${allOpenProposals[0].title}`}
+                    title="Decisões da diretoria"
                     className="min-h-[44px] px-2.5 rounded-xl bg-amber-50 border border-amber-500 text-amber-950 hover:bg-amber-100 flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer"
                   >
                     <FileTextIcon className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-amber-500 text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                    <span className="min-w-[20px] h-[20px] px-1 rounded-sm bg-amber-500 text-white font-mono text-xs font-bold flex items-center justify-center shrink-0">
                       {allOpenProposals.length}
                     </span>
                   </button>
                 )}
 
-                {attentionItems.length > 0 && (() => {
+                {isAuditorMode && attentionItems.length > 0 && (() => {
                   const topAlert = attentionItems[0];
                   const isUrgent = topAlert.severity === 'urgent';
                   return (
@@ -1039,7 +1072,7 @@ export default function App() {
                         }`}
                       />
                       <span
-                        className={`min-w-[18px] h-[18px] px-1 rounded-sm text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0 ${
+                        className={`min-w-[20px] h-[20px] px-1 rounded-sm text-white font-mono text-xs font-bold flex items-center justify-center shrink-0 ${
                           isUrgent ? 'bg-red-500' : 'bg-amber-500'
                         }`}
                       >
@@ -1052,7 +1085,7 @@ export default function App() {
 
               <div
                 className={`fixed right-2.5 sm:right-4 bottom-3 sm:bottom-4 z-20 items-center gap-2 ${
-                  selectedEntity || directivesOpen ? 'hidden md:flex' : 'flex'
+                  selectedEntity || directivesOpen || worldCard ? 'hidden md:flex' : 'flex'
                 }`}
               >
                 <button
@@ -1069,7 +1102,7 @@ export default function App() {
                 >
                   <SlidersIcon className="w-4 h-4" />
                   <span
-                    className={`min-w-[18px] h-[18px] px-1 rounded-sm font-mono text-[10px] font-bold flex items-center justify-center ${
+                    className={`min-w-[20px] h-[20px] px-1 rounded-sm font-mono text-xs font-bold flex items-center justify-center ${
                       directivesOpen
                         ? 'bg-white/25 text-white'
                         : 'bg-sky-100 text-sky-800'
@@ -1081,22 +1114,51 @@ export default function App() {
 
                 <button
                   type="button"
-                  data-testid="open-management"
-                  onClick={() => handleOpenManagement('structure')}
-                  aria-label="Abrir gestão e finanças da fábrica"
-                  title="Escritório & Caixa"
+                  data-testid="open-accounting"
+                  onClick={() => {
+                    industrialAudio.playSelect();
+                    setSelectedEntity(null);
+                    setDirectivesOpen(false);
+                    setAreaMenuOpen(false);
+                    setWorldCard({ kind: 'accounting' });
+                  }}
+                  aria-label="Abrir resumo de caixa"
+                  title="Caixa da fábrica"
                   className="min-h-[44px] px-3 rounded-xl border border-slate-900/15 bg-white/95 text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <WalletIcon className="w-4 h-4 text-amber-600" />
                   <span className="font-mono tabular-nums">
                     R$ {Math.round(snapshot.management.cash / 1000)}k
                   </span>
-                  {managementAttentionCount > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-sm bg-red-500 text-white font-mono text-[10px] font-bold flex items-center justify-center">
-                      {managementAttentionCount}
-                    </span>
-                  )}
+                  <span
+                    className={`font-mono text-xs font-bold ${
+                      cashSummary.trend === 'up'
+                        ? 'text-emerald-600'
+                        : cashSummary.trend === 'down'
+                          ? 'text-red-600'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {cashSummary.trend === 'up' ? '↑' : cashSummary.trend === 'down' ? '↓' : '·'}
+                  </span>
                 </button>
+
+                {isAuditorMode && (
+                  <button
+                    type="button"
+                    data-testid="open-management"
+                    onClick={() => handleOpenManagement('structure')}
+                    aria-label="Abrir modo auditor"
+                    className="min-h-[44px] px-3 rounded-xl border border-slate-900/15 bg-slate-900 text-white text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Auditor</span>
+                    {managementAttentionCount > 0 && (
+                      <span className="min-w-[20px] h-[20px] px-1 rounded-sm bg-red-500 text-white font-mono text-xs font-bold flex items-center justify-center">
+                        {managementAttentionCount}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -1116,6 +1178,7 @@ export default function App() {
           {/* Bottom sheet contextual ao tocar em qualquer objeto da fábrica */}
           {selectedEntity && !managementOpen && (
             <ContextualSheet
+              isAuditorMode={isAuditorMode}
               entity={selectedEntity}
               snapshot={snapshot}
               initialToolFocus={drawerInitialTool}
@@ -1126,6 +1189,12 @@ export default function App() {
               onGuideCommissioning={handleGuideCommissioning}
               onFollowUpCommissioning={handleFollowUpCommissioning}
               onBuyMachineUpgrade={handleBuyMachineUpgrade}
+              onChangeProduct={handleChangeProduct}
+              onSignContract={handleSignContract}
+              onDeclineContract={handleDeclineContract}
+              onStartResearch={handleStartResearch}
+              onStartProductResearch={handleStartProductResearch}
+              onStartEquipmentTechResearch={handleStartEquipmentTechResearch}
               onGrantEmployeeRaise={handleGrantEmployeeRaise}
               onDeclineEmployeeRaise={handleDeclineEmployeeRaise}
               onPromoteEmployee={handlePromoteEmployee}
@@ -1156,6 +1225,17 @@ export default function App() {
             />
           )}
 
+          {/* Cartão mundial de obra (terreno) ou resumo de caixa */}
+          {worldCard && !managementOpen && (
+            <WorldActionCard
+              card={worldCard}
+              management={snapshot.management}
+              onExpand={handleExpandFactory}
+              onBuildFacility={handleBuildFacility}
+              onClose={() => setWorldCard(null)}
+            />
+          )}
+
           {/* Pop-up de autorização da diretoria (apenas para decisões relevantes acima da autonomia rotineira) */}
           {activeModalProposal && (
             <ProposalModal
@@ -1170,8 +1250,8 @@ export default function App() {
             />
           )}
 
-          {/* Painel de gestão dedicado, organizado por ícones/categorias */}
-          {managementOpen && (
+          {/* Painel administrativo completo preservado exclusivamente no modo auditor (?debug=1) */}
+          {isAuditorMode && managementOpen && (
             <ManagementPanel
               management={snapshot.management}
               machines={snapshot.machines}
@@ -1232,6 +1312,7 @@ export default function App() {
       {/* Relatório final do turno */}
       {phase === 'gameover' && shiftReport && (
         <ShiftReportModal
+          isAuditorMode={isAuditorMode}
           report={shiftReport}
           onRestart={handleNextDay}
           onNewCompany={handleStartShift}
