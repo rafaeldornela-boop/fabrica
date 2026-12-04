@@ -12,12 +12,19 @@ import {
 import { FactoryEnvironmentId } from '../canvas/environments';
 
 export interface PlayerUnlockState {
+  basicMaintenanceUnlocked: boolean;
   proposalsUnlocked: boolean;
   dockUnlocked: boolean;
   directivesUnlocked: boolean;
   rdAndProductSwitchUnlocked: boolean;
   structurePlotsUnlocked: boolean;
-  machineActionsUnlocked: boolean;
+  advancedMachineActionsUnlocked: boolean;
+}
+
+export interface UnlockNoticeItem {
+  key: Exclude<keyof PlayerUnlockState, 'basicMaintenanceUnlocked'>;
+  title: string;
+  description: string;
 }
 
 export function getPlayerUnlockState(
@@ -26,12 +33,13 @@ export function getPlayerUnlockState(
 ): PlayerUnlockState {
   if (options?.isAuditorMode) {
     return {
+      basicMaintenanceUnlocked: true,
       proposalsUnlocked: true,
       dockUnlocked: true,
       directivesUnlocked: true,
       rdAndProductSwitchUnlocked: true,
       structurePlotsUnlocked: true,
-      machineActionsUnlocked: true,
+      advancedMachineActionsUnlocked: true,
     };
   }
 
@@ -65,13 +73,57 @@ export function getPlayerUnlockState(
     firstExpansionDone;
 
   return {
+    basicMaintenanceUnlocked: true,
     proposalsUnlocked: firstProblemResolved,
     dockUnlocked: firstDeliveryDone,
     directivesUnlocked: severalDaysElapsed,
     rdAndProductSwitchUnlocked: firstExpansionDone,
     structurePlotsUnlocked: midGameStarted,
-    machineActionsUnlocked: midGameStarted,
+    advancedMachineActionsUnlocked: midGameStarted,
   };
+}
+
+export function detectNewlyUnlockedNotices(
+  prev: PlayerUnlockState,
+  next: PlayerUnlockState
+): UnlockNoticeItem[] {
+  const notices: UnlockNoticeItem[] = [];
+  if (!prev.proposalsUnlocked && next.proposalsUnlocked) {
+    notices.push({
+      key: 'proposalsUnlocked',
+      title: 'Diretoria liberada',
+      description: 'Decisões estratégicas da equipe agora aparecem em cartões.',
+    });
+  }
+  if (!prev.dockUnlocked && next.dockUnlocked) {
+    notices.push({
+      key: 'dockUnlocked',
+      title: 'Doca e Contratos liberados',
+      description: 'Toque na expedição para aceitar novos contratos e acompanhar entregas.',
+    });
+  }
+  if (!prev.advancedMachineActionsUnlocked && next.advancedMachineActionsUnlocked) {
+    notices.push({
+      key: 'advancedMachineActionsUnlocked',
+      title: 'Recursos técnicos liberados',
+      description: 'Checklist de calibração, upgrades e obras externas disponíveis.',
+    });
+  }
+  if (!prev.directivesUnlocked && next.directivesUnlocked) {
+    notices.push({
+      key: 'directivesUnlocked',
+      title: 'Diretrizes da empresa liberadas',
+      description: 'Defina prioridades da equipe no botão de controles.',
+    });
+  }
+  if (!prev.rdAndProductSwitchUnlocked && next.rdAndProductSwitchUnlocked) {
+    notices.push({
+      key: 'rdAndProductSwitchUnlocked',
+      title: 'P&D e Troca de Produto liberados',
+      description: 'Pesquise novas linhas no laboratório ou troque o produto na máquina.',
+    });
+  }
+  return notices;
 }
 
 export type ActionBlockReason = 'locked' | 'cash' | null;

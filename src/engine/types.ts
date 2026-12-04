@@ -523,6 +523,7 @@ export interface OrderState {
   cumulativeThreshold: number;
   deadlineMin: number;
   completedAtMin: number | null;
+  saleRevenue?: number;
 }
 
 export interface TimelineEvent {

@@ -707,7 +707,7 @@ function makeInitialOffers(): ContractOffer[] {
 
 export function createInitialManagementState(): ManagementState {
   const state: ManagementState = {
-    cash: 18000,
+    cash: 0,
     rawMaterial: 118,
     finishedGoods: 0,
     expansionLevel: 0,

@@ -5,6 +5,8 @@ import { formatMachineStatus, getStatusTone } from '../engine/formatters';
 import { INVESTIGATION_DURATIONS_MIN } from '../engine/investigationSystem';
 import {
   EquipmentTechId,
+  InterventionType,
+  InvestigationFinding,
   InvestigationTool,
   MachineId,
   MachineUpgradeId,
@@ -34,6 +36,7 @@ import {
   PlayIcon,
   ProductIcon,
   UserHardhatIcon,
+  WrenchIcon,
 } from './Icons';
 import {
   getMaintenanceBlockedDecision,
@@ -65,6 +68,7 @@ export interface ContextualSheetProps extends AuditorContextualSheetProps {
   onStartResearch?: (project: ResearchProjectId) => void;
   onStartProductResearch?: (project: ProductResearchId) => void;
   onStartEquipmentTechResearch?: (techId: EquipmentTechId) => void;
+  onOpenFinding?: (finding: InvestigationFinding) => void;
 }
 
 export const ContextualSheet: React.FC<ContextualSheetProps> = (props) => {
@@ -105,6 +109,8 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = (props) => {
           snapshot={snapshot}
           unlockState={unlockState}
           onStartInvestigation={props.onStartInvestigation}
+          onApplyIntervention={props.onApplyIntervention}
+          onOpenFinding={props.onOpenFinding}
           onStartCommissioningItem={props.onStartCommissioningItem}
           onGuideCommissioning={props.onGuideCommissioning}
           onFollowUpCommissioning={props.onFollowUpCommissioning}
@@ -135,6 +141,7 @@ export const ContextualSheet: React.FC<ContextualSheetProps> = (props) => {
         <PlayerEmployeeBody
           employeeId={resolvedEmployeeId}
           snapshot={snapshot}
+          onStartInvestigation={props.onStartInvestigation}
           onAssignEmployeeToMachine={props.onAssignEmployeeToMachine}
           onGrantEmployeeDayOff={props.onGrantEmployeeDayOff}
           onCallEmployeeBack={props.onCallEmployeeBack}
@@ -225,10 +232,11 @@ const InvestigationProgressRing: React.FC<{ progress: number }> = ({ progress })
   );
 };
 
-/* ---------- 1. FUNCIONÁRIO (NOME, FUNÇÃO, ÍCONE DE ESTADO, 1 LINHA, ATÉ 3 ÍCONES) ---------- */
+/* ---------- 1. FUNCIONÁRIO (NOME, FUNÇÃO, ESTADO, CONVERSA E POSTO) ---------- */
 const PlayerEmployeeBody: React.FC<{
   employeeId: string;
   snapshot: SimulationSnapshot;
+  onStartInvestigation: (machineId: MachineId, tool: InvestigationTool) => void;
   onAssignEmployeeToMachine: (employeeId: string, machineId: MachineId | null) => void;
   onGrantEmployeeDayOff: (employeeId: string) => void;
   onCallEmployeeBack: (employeeId: string) => void;
@@ -239,6 +247,7 @@ const PlayerEmployeeBody: React.FC<{
 }> = ({
   employeeId,
   snapshot,
+  onStartInvestigation,
   onAssignEmployeeToMachine,
   onGrantEmployeeDayOff,
   onCallEmployeeBack,
@@ -260,7 +269,9 @@ const PlayerEmployeeBody: React.FC<{
         ? linkedWorker.behavior
         : (emp.breakBehavior ?? 'working');
 
-  const roleName = STAFF_ROLE_DEFINITIONS.find((r) => r.role === emp.role)?.name ?? emp.role;
+  const roleDef = STAFF_ROLE_DEFINITIONS.find((r) => r.role === emp.role);
+  const roleName = roleDef?.name ?? emp.role;
+  const roleDescription = roleDef?.description ?? 'Atua na rotina operacional do turno.';
   const isBreak = [
     'coffee_break',
     'bathroom',
@@ -332,13 +343,87 @@ const PlayerEmployeeBody: React.FC<{
         onClose={onClose}
       />
 
-      <div className="p-4 space-y-3" data-testid="employee-screen">
-        <div className="rounded-xl bg-[#17202e] border border-[#94a3b8]/16 px-3.5 py-2.5 flex items-center gap-2.5">
-          {statusMeta.icon}
-          <span className={`text-sm font-semibold ${statusMeta.color} truncate`}>
-            {statusMeta.label}
-          </span>
+      <div className="p-4 space-y-2.5" data-testid="employee-screen">
+        <div className="rounded-xl bg-[#17202e] border border-[#94a3b8]/16 px-3.5 py-2.5 space-y-1">
+          <div className="flex items-center gap-2.5">
+            {statusMeta.icon}
+            <span className={`text-sm font-semibold ${statusMeta.color} truncate`}>
+              {statusMeta.label}
+            </span>
+          </div>
+          <p className="text-xs text-[#cbd5e1] leading-snug">{roleDescription}</p>
         </div>
+
+        {emp.assignedMachineId && (() => {
+          const stationId = emp.assignedMachineId;
+          const activeInv = snapshot.activeInvestigation;
+          const busyInv = activeInv !== null;
+          const talkingHere = activeInv?.machineId === stationId && activeInv.tool === 'talk';
+          const observingHere = activeInv?.machineId === stationId && activeInv.tool === 'observe';
+          return (
+            <div className="grid grid-cols-2 gap-2" data-testid="employee-investigation-actions">
+              <button
+                type="button"
+                data-testid="employee-talk-btn"
+                disabled={busyInv}
+                onClick={() => onStartInvestigation(stationId, 'talk')}
+                className={`min-h-[42px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold ${
+                  talkingHere
+                    ? 'bg-[#2a2112] border-[#eba030] text-[#fde68a] cursor-wait'
+                    : busyInv
+                      ? 'bg-[#141a24] border-[#94a3b8]/14 text-[#64748b] cursor-not-allowed'
+                      : 'bg-[#182231] hover:bg-[#223044] border-[#42ba84]/35 text-[#f3f6fa] cursor-pointer'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  {talkingHere ? (
+                    <InvestigationProgressRing
+                      progress={activeInv!.elapsedMin / Math.max(1, activeInv!.durationMin)}
+                    />
+                  ) : busyInv ? (
+                    <ClockIcon className="w-4 h-4 text-[#64748b] shrink-0" />
+                  ) : (
+                    <ChatWorkerIcon className="w-4 h-4 text-[#42ba84] shrink-0" />
+                  )}
+                  <span>Conversar</span>
+                </span>
+                <span className="font-mono text-xs shrink-0">
+                  {INVESTIGATION_DURATIONS_MIN.talk} min
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="employee-observe-btn"
+                disabled={busyInv}
+                onClick={() => onStartInvestigation(stationId, 'observe')}
+                className={`min-h-[42px] px-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold ${
+                  observingHere
+                    ? 'bg-[#2a2112] border-[#eba030] text-[#fde68a] cursor-wait'
+                    : busyInv
+                      ? 'bg-[#141a24] border-[#94a3b8]/14 text-[#64748b] cursor-not-allowed'
+                      : 'bg-[#182231] hover:bg-[#223044] border-[#4ab2d4]/35 text-[#f3f6fa] cursor-pointer'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  {observingHere ? (
+                    <InvestigationProgressRing
+                      progress={activeInv!.elapsedMin / Math.max(1, activeInv!.durationMin)}
+                    />
+                  ) : busyInv ? (
+                    <ClockIcon className="w-4 h-4 text-[#64748b] shrink-0" />
+                  ) : (
+                    <EyeIcon className="w-4 h-4 text-[#4ab2d4] shrink-0" />
+                  )}
+                  <span>Observar posto</span>
+                </span>
+                <span className="font-mono text-xs shrink-0">
+                  {INVESTIGATION_DURATIONS_MIN.observe} min
+                </span>
+              </button>
+            </div>
+          );
+        })()}
 
         {emp.pendingRequest === 'raise' ? (
           <div className="rounded-xl bg-[#272015] border border-[#eba030]/45 p-3 space-y-2.5">
@@ -412,12 +497,14 @@ const PlayerEmployeeBody: React.FC<{
   );
 };
 
-/* ---------- 2. MÁQUINA (ESTADO, OBSERVAR/CONVERSAR, CHECKLIST, UPGRADES, PRODUTOS) ---------- */
+/* ---------- 2. MÁQUINA (ESTADO, OBSERVAR/CONVERSAR, MANUTENÇÃO BÁSICA, AVANÇADOS) ---------- */
 const PlayerMachineBody: React.FC<{
   machineId: MachineId;
   snapshot: SimulationSnapshot;
   unlockState: PlayerUnlockState;
   onStartInvestigation: (machineId: MachineId, tool: InvestigationTool) => void;
+  onApplyIntervention: (machineId: MachineId, type: InterventionType) => void;
+  onOpenFinding?: (finding: InvestigationFinding) => void;
   onStartCommissioningItem: (machineId: MachineId, itemId: string) => void;
   onGuideCommissioning: (machineId: MachineId) => void;
   onFollowUpCommissioning: (machineId: MachineId) => void;
@@ -433,6 +520,8 @@ const PlayerMachineBody: React.FC<{
   snapshot,
   unlockState,
   onStartInvestigation,
+  onApplyIntervention,
+  onOpenFinding,
   onStartCommissioningItem,
   onGuideCommissioning,
   onFollowUpCommissioning,
@@ -462,9 +551,22 @@ const PlayerMachineBody: React.FC<{
   const talkProgress = talkActive
     ? activeInv!.elapsedMin / Math.max(1, activeInv!.durationMin)
     : 0;
+  const activeInvRemainingMin = activeInv
+    ? Math.max(1, Math.ceil(activeInv.durationMin - activeInv.elapsedMin))
+    : 0;
 
   const observeMin = INVESTIGATION_DURATIONS_MIN.observe;
   const talkMin = INVESTIGATION_DURATIONS_MIN.talk;
+  const observeFinding = snapshot.findings[machineId]?.observe ?? null;
+  const talkFinding = snapshot.findings[machineId]?.talk ?? null;
+  const maintMinutes = machineId === 'press' ? 35 : 30;
+  const isInstalling = machine.installRemainingMin > 0;
+  const isMachineBusy =
+    isInstalling ||
+    machine.downtimeRemainingMin > 0 ||
+    machine.status === 'MAINTENANCE' ||
+    machine.status === 'ADJUSTING';
+  const hasMechanic = snapshot.management.mechanicsOnDuty > 0;
 
   const blocked = getMaintenanceBlockedDecision(machineId, undefined, snapshot);
   const checklist = machine.commissioningChecklist.slice(0, 3);
@@ -525,13 +627,29 @@ const PlayerMachineBody: React.FC<{
         onClose={onClose}
       />
 
-      <div className="p-4 space-y-3" data-testid="machine-glance-summary">
+      <div className="p-4 space-y-2.5" data-testid="machine-glance-summary">
         <div className="rounded-xl bg-[#17202e] border border-[#94a3b8]/16 px-3 py-2 flex items-center gap-2">
           {activeProblemIcon}
           <span className="text-xs font-semibold text-[#eef3f8] truncate">
-            {activeProblemText}
+            {isInstalling
+              ? `Instalação em andamento · ${Math.ceil(machine.installRemainingMin)} min restantes`
+              : activeProblemText}
           </span>
         </div>
+
+        {(observeActive || talkActive) && (
+          <div
+            data-testid="machine-investigation-running"
+            className="rounded-xl bg-[#272012] border border-[#eba030]/45 px-3 py-2 flex items-center justify-between gap-2 text-xs font-semibold text-[#fde68a]"
+          >
+            <span>
+              {talkActive
+                ? 'Conversa iniciada com operador da estação'
+                : 'Observação da máquina em andamento'}
+            </span>
+            <span className="font-mono shrink-0">{activeInvRemainingMin} min</span>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2" data-testid="machine-investigation-actions">
           <button
@@ -589,7 +707,67 @@ const PlayerMachineBody: React.FC<{
           </button>
         </div>
 
-        {unlockState.machineActionsUnlocked && blocked && (
+        {(observeFinding || talkFinding) && onOpenFinding && (
+          <div className="grid grid-cols-2 gap-2" data-testid="machine-reopen-findings">
+            {observeFinding && (
+              <button
+                type="button"
+                data-testid="reopen-observe-finding-btn"
+                onClick={() => onOpenFinding(observeFinding)}
+                className="min-h-[36px] px-2.5 rounded-lg bg-[#162331] hover:bg-[#1e3144] border border-[#4ab2d4]/30 text-[#7dd3fc] text-xs font-semibold truncate cursor-pointer"
+              >
+                Ver observação
+              </button>
+            )}
+            {talkFinding && (
+              <button
+                type="button"
+                data-testid="reopen-talk-finding-btn"
+                onClick={() => onOpenFinding(talkFinding)}
+                className="min-h-[36px] px-2.5 rounded-lg bg-[#142720] hover:bg-[#1b362c] border border-[#42ba84]/30 text-[#70d4a6] text-xs font-semibold truncate cursor-pointer"
+              >
+                Ver conversa
+              </button>
+            )}
+          </div>
+        )}
+
+        {unlockState.basicMaintenanceUnlocked && (
+          <div
+            data-testid="machine-basic-maintenance"
+            className="rounded-xl bg-[#17202e] border border-[#eba030]/30 p-3 space-y-2"
+          >
+            <button
+              type="button"
+              data-testid="machine-basic-maintenance-btn"
+              disabled={isMachineBusy}
+              onClick={() => onApplyIntervention(machineId, 'maintenance')}
+              className={`w-full min-h-[44px] px-3.5 rounded-lg text-xs font-bold flex items-center justify-between gap-2 ${
+                isMachineBusy
+                  ? 'bg-[#141a24] border border-[#94a3b8]/14 text-[#64748b] cursor-not-allowed'
+                  : 'bg-[#eba030] hover:bg-[#f4ae42] text-[#111722] cursor-pointer'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                {isMachineBusy ? (
+                  <ClockIcon className="w-4 h-4 text-[#64748b] shrink-0" />
+                ) : (
+                  <WrenchIcon className="w-4 h-4 shrink-0" />
+                )}
+                <span>Manutenção básica</span>
+              </span>
+              <span className="font-mono shrink-0">~{maintMinutes} min</span>
+            </button>
+            <p className="text-xs text-[#cbd5e1] leading-snug">
+              Parada estimada de {maintMinutes} min nesta estação; a linha pausa este posto enquanto o restante segue.{' '}
+              {hasMechanic
+                ? 'Mecânico em turno assume o atendimento.'
+                : 'Sem mecânico em turno, o reparo ocorre na própria estação.'}
+            </p>
+          </div>
+        )}
+
+        {unlockState.advancedMachineActionsUnlocked && blocked && (
           <BlockedMaintenanceCard
             blocked={blocked}
             cash={snapshot.management.cash}
@@ -603,7 +781,7 @@ const PlayerMachineBody: React.FC<{
           />
         )}
 
-        {unlockState.machineActionsUnlocked && (
+        {unlockState.advancedMachineActionsUnlocked && (
           <div className="space-y-1.5" data-testid="commissioning-checklist">
             {checklist.map((item) => {
               const runningThis = machine.activeCommissioningItemId === item.id;
@@ -649,7 +827,7 @@ const PlayerMachineBody: React.FC<{
           </div>
         )}
 
-        {unlockState.machineActionsUnlocked && (
+        {unlockState.advancedMachineActionsUnlocked && (
           <div className="grid grid-cols-2 gap-2" data-testid="machine-upgrades">
             <button
               type="button"

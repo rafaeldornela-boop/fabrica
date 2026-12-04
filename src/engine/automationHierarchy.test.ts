@@ -90,6 +90,7 @@ test('1. Autonomous hierarchy buys missing spare parts and restocks raw material
 
 test('2. Insufficient cash or missing buyer escalates blocked parts and NO_MATERIAL to getPlayerAttentionItems', () => {
   const engine = new SimulationEngine();
+  advanceMinutes(engine, 8);
   engine.management.cash = 120; // Abaixo da reserva automática e do pacote de peças
   engine.management.rawMaterial = 0;
   engine.management.logisticsZones.lineInputRaw = 0;

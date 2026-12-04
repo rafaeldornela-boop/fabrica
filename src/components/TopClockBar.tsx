@@ -12,7 +12,7 @@ interface TopClockBarProps {
   goodPacked: number;
   muted: boolean;
   shiftCount: 1 | 2 | 3;
-  dockUnlocked?: boolean;
+  highlightGoal?: boolean;
   onChangeSpeed: (speed: SpeedMultiplier) => void;
   onToggleMute: () => void;
   onTapOrderSummary: () => void;
@@ -26,7 +26,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
   goodPacked,
   muted,
   shiftCount,
-  dockUnlocked = true,
+  highlightGoal = false,
   onChangeSpeed,
   onToggleMute,
   onTapOrderSummary,
@@ -48,6 +48,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
       )
     : goodPacked;
   const orderTarget = activeOrder?.targetUnits ?? 0;
+  const orderRemaining = Math.max(0, orderTarget - orderDelivered);
   const orderLate =
     Boolean(activeOrder) &&
     activeOrder.completedAtMin === null &&
@@ -133,13 +134,19 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
         </div>
 
         {/* Direita: Indicador numérico compacto de pedido + áudio */}
-        <div className="pointer-events-auto flex items-center gap-1 bg-white/95 border border-slate-900/14 rounded-xl px-2 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)]">
-          {activeOrder && dockUnlocked && (
+        <div
+          className={`pointer-events-auto flex items-center gap-1 bg-white/95 rounded-xl px-2 py-1 shadow-[0_4px_14px_rgba(15,23,42,0.12)] ${
+            highlightGoal
+              ? 'border-2 border-amber-500 ring-2 ring-amber-400/50'
+              : 'border border-slate-900/14'
+          }`}
+        >
+          {activeOrder && (
             <button
               type="button"
               data-testid="hud-order-summary-btn"
               onClick={onTapOrderSummary}
-              aria-label={`Pedidos do turno: ${orderDelivered} de ${orderTarget}`}
+              aria-label={`${activeOrder.name}: ${orderDelivered} de ${orderTarget}, faltam ${orderRemaining}, prazo ${formatShiftTime(activeOrder.deadlineMin)}`}
               className="min-h-[36px] px-2 flex items-center gap-1.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
             >
               <PackageIcon
@@ -155,7 +162,7 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
                 {orderDelivered}/{orderTarget}
               </span>
               <span
-                className={`hidden sm:inline font-mono tabular-nums text-xs font-medium whitespace-nowrap ${
+                className={`font-mono tabular-nums text-xs font-semibold whitespace-nowrap ${
                   orderLate
                     ? 'text-red-600'
                     : orderNear
@@ -165,27 +172,12 @@ export const TopClockBar: React.FC<TopClockBarProps> = ({
               >
                 · {formatShiftTime(activeOrder.deadlineMin)}
               </span>
+              {orderRemaining > 0 && (
+                <span className="hidden md:inline text-xs font-medium text-slate-500 whitespace-nowrap">
+                  (faltam {orderRemaining})
+                </span>
+              )}
             </button>
-          )}
-          {activeOrder && !dockUnlocked && (
-            <div
-              data-testid="hud-order-summary-readonly"
-              aria-label={`Pedidos do turno: ${orderDelivered} de ${orderTarget}`}
-              className="min-h-[36px] px-2 flex items-center gap-1.5"
-            >
-              <PackageIcon
-                className={`w-4 h-4 shrink-0 ${
-                  orderLate
-                    ? 'text-red-500'
-                    : orderNear
-                      ? 'text-amber-600'
-                      : 'text-emerald-600'
-                }`}
-              />
-              <span className="font-mono tabular-nums text-xs font-bold text-slate-800 whitespace-nowrap">
-                {orderDelivered}/{orderTarget}
-              </span>
-            </div>
           )}
 
           <button

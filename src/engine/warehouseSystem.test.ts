@@ -204,6 +204,7 @@ describe('Almoxarife e Almoxarifado Físico Integrados', () => {
 
   it('fluxo 7 e 17: falta de caixas de papelão para produção pausa embalagem e reposição retoma', () => {
     const engine = new SimulationEngine();
+    advanceGameMinutes(engine, 8);
     const wh = engine.management.warehouse;
     wh.items.packaging_box.physical = 0;
     wh.items.packaging_box.available = 0;

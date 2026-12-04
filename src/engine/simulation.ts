@@ -5992,13 +5992,24 @@ export class SimulationEngine {
       ) {
         order.completedAtMin = this.clock.elapsedMin;
         const onTime = order.completedAtMin <= order.deadlineMin;
+        const unitPrice = getProductDefinition(this.management.currentProduct).unitPrice;
+        const grossRevenue = Math.round(order.targetUnits * unitPrice);
+        const saleRevenue = onTime ? grossRevenue : Math.round(grossRevenue * 0.9);
+        order.saleRevenue = saleRevenue;
+        postAccounting(
+          this.management,
+          'revenue',
+          `Faturamento ${order.name} (${order.targetUnits} un.)`,
+          saleRevenue,
+          this.clock.elapsedMin
+        );
         this.emitTimelineEvent({
           timeMin: this.clock.elapsedMin,
           category: 'order',
           title: `${order.name} concluído (${onTime ? 'No prazo' : 'Atrasado'})`,
           description: onTime
-            ? `Meta de ${order.targetUnits} caixas aprovadas entregue às ${formatShiftTime(order.completedAtMin)}.`
-            : `Entregue às ${formatShiftTime(order.completedAtMin)}, após o prazo de ${formatShiftTime(order.deadlineMin)}.`,
+            ? `Meta de ${order.targetUnits} caixas aprovadas entregue às ${formatShiftTime(order.completedAtMin)} (+R$ ${saleRevenue.toLocaleString('pt-BR')}).`
+            : `Entregue às ${formatShiftTime(order.completedAtMin)}, após o prazo de ${formatShiftTime(order.deadlineMin)} (+R$ ${saleRevenue.toLocaleString('pt-BR')}).`,
         });
       }
     }

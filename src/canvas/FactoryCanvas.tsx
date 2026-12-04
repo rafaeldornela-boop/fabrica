@@ -6,6 +6,7 @@ import { createResponsiveCamera } from './isoMath';
 import { hitTestPickTargets } from './picking';
 import { ENVIRONMENT_META, FactoryEnvironmentId } from './environments';
 import {
+  CanvasHighlightTarget,
   getEntityKey,
   PickTarget,
   renderFactoryDiorama,
@@ -23,6 +24,7 @@ interface FactoryCanvasProps {
     Record<MachineId, { text: string; createdAtMin: number; expiresAtMin: number }>
   >;
   showExpansionLots?: boolean;
+  highlightedTarget?: CanvasHighlightTarget;
   onSelectEntity: (entity: SelectedEntity | null) => void;
   onCameraMoved?: (isOffset: boolean) => void;
 }
@@ -90,6 +92,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
   activeEnvironment = 'factory',
   uiTalkBubbles,
   showExpansionLots = true,
+  highlightedTarget = null,
   onSelectEntity,
   onCameraMoved,
 }) => {
@@ -104,6 +107,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     activeEnvironment,
     uiTalkBubbles,
     showExpansionLots,
+    highlightedTarget,
     onSelectEntity,
     onCameraMoved,
   });
@@ -114,6 +118,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     activeEnvironment,
     uiTalkBubbles,
     showExpansionLots,
+    highlightedTarget,
     onSelectEntity,
     onCameraMoved,
   };
@@ -366,6 +371,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         activeEnvironment: rawEnv,
         uiTalkBubbles: curTalkBubbles,
         showExpansionLots: curShowExpansionLots,
+        highlightedTarget: curHighlightedTarget,
       } = propsRef.current;
       const curEnv: FactoryEnvironmentId =
         curPhase === 'title' ? 'factory' : rawEnv;
@@ -446,6 +452,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           activeEnvironment: curEnv,
           uiTalkBubbles: curTalkBubbles,
           showExpansionLots: curShowExpansionLots,
+          highlightedTarget: curHighlightedTarget,
         }
       );
 

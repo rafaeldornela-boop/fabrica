@@ -17,14 +17,15 @@ describe('Rodada 3 — Liberação progressiva, ampliação, motivos visuais e m
     const initial = engine.getSnapshot();
     const gates = getPlayerUnlockState(initial, { isAuditorMode: false });
 
+    assert.equal(gates.basicMaintenanceUnlocked, true);
     assert.equal(gates.proposalsUnlocked, false);
     assert.equal(gates.dockUnlocked, false);
     assert.equal(gates.directivesUnlocked, false);
     assert.equal(gates.rdAndProductSwitchUnlocked, false);
     assert.equal(gates.structurePlotsUnlocked, false);
-    assert.equal(gates.machineActionsUnlocked, false);
+    assert.equal(gates.advancedMachineActionsUnlocked, false);
 
-    // 1. Primeiro problema resolvido pelos funcionários -> libera Diretoria + obras + ações de máquina
+    // 1. Primeiro problema resolvido pelos funcionários -> libera Diretoria + obras + ações avançadas de máquina
     engine.management.maintenanceLogs.push({
       id: 'LOG-1',
       ticketId: 'TK-1',
@@ -46,9 +47,10 @@ describe('Rodada 3 — Liberação progressiva, ampliação, motivos visuais e m
       reworkTriggered: false,
     });
     const afterFix = getPlayerUnlockState(engine.getSnapshot(), { isAuditorMode: false });
+    assert.equal(afterFix.basicMaintenanceUnlocked, true);
     assert.equal(afterFix.proposalsUnlocked, true);
     assert.equal(afterFix.structurePlotsUnlocked, true);
-    assert.equal(afterFix.machineActionsUnlocked, true);
+    assert.equal(afterFix.advancedMachineActionsUnlocked, true);
     assert.equal(afterFix.dockUnlocked, false);
     assert.equal(afterFix.directivesUnlocked, false);
     assert.equal(afterFix.rdAndProductSwitchUnlocked, false);

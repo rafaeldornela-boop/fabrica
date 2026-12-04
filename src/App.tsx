@@ -5,7 +5,10 @@ import {
   ENVIRONMENT_ORDER,
   FactoryEnvironmentId,
 } from './canvas/environments';
-import { SelectedEntity } from './canvas/factoryRenderer';
+import {
+  CanvasHighlightTarget,
+  SelectedEntity,
+} from './canvas/factoryRenderer';
 import { ContextualSheet, ManagementTabId } from './components/ContextualSheet';
 import { DirectivesSheet } from './components/DirectivesSheet';
 import {
@@ -17,16 +20,30 @@ import {
   SlidersIcon,
   WalletIcon,
 } from './components/Icons';
+import { InvestigationResultModal } from './components/InvestigationResultModal';
 import { ManagementPanel } from './components/ManagementPanel';
 import { formatCashFlowSummary } from './components/playerCardFormatters';
 import {
+  detectNewlyUnlockedNotices,
   formatTalkBubbleFromFinding,
   getPlayerUnlockState,
+  PlayerUnlockState,
+  UnlockNoticeItem,
 } from './components/progressionFlags';
 import { ProposalModal } from './components/ProposalModal';
 import { ShiftReportModal } from './components/ShiftReportModal';
 import { StartScreen } from './components/StartScreen';
 import { TopClockBar } from './components/TopClockBar';
+import { TutorialBanner } from './components/TutorialBanner';
+import {
+  advanceTutorialStep,
+  createInitialTutorialState,
+  dismissTutorial,
+  getActiveTutorialContent,
+  recordTutorialSignal,
+  syncTutorialWithSnapshot,
+  TutorialState,
+} from './components/tutorialState';
 import { WorldActionCard, WorldCardState } from './components/WorldActionCard';
 import { industrialAudio } from './engine/audio';
 import { getPlayerAttentionItems } from './engine/automationHierarchy';
@@ -40,6 +57,7 @@ import {
   GamePhase,
   InterventionType,
   InterviewTopic,
+  InvestigationFinding,
   InvestigationTool,
   LogisticsStopId,
   MachineId,
@@ -107,6 +125,13 @@ export default function App() {
   const [uiTalkBubbles, setUiTalkBubbles] = useState<
     Partial<Record<MachineId, { text: string; createdAtMin: number; expiresAtMin: number }>>
   >({});
+  const [activeFindingModal, setActiveFindingModal] =
+    useState<InvestigationFinding | null>(null);
+  const [tutorialState, setTutorialState] = useState<TutorialState>(() =>
+    createInitialTutorialState({ isAuditorMode })
+  );
+  const [unlockNotice, setUnlockNotice] = useState<UnlockNoticeItem | null>(null);
+  const prevUnlockRef = useRef<PlayerUnlockState | null>(null);
 
   // Espelha estado da máquina de estados em document.body.dataset.state
   useEffect(() => {
@@ -120,6 +145,10 @@ export default function App() {
         industrialAudio.playFindingReady();
         const snap = engine.getSnapshot();
         setSnapshot(snap);
+        if (finding) {
+          setActiveFindingModal(finding);
+          setTutorialState((prev) => recordTutorialSignal(prev, 'completedInvestigation'));
+        }
         if (finding?.tool === 'talk') {
           const absNow = snap.management.totalElapsedMin + snap.elapsedMin;
           const text = formatTalkBubbleFromFinding(finding);
@@ -212,6 +241,7 @@ export default function App() {
 
   const handleStartShift = useCallback(() => {
     engine.reset();
+    const freshSnap = engine.getSnapshot();
     setShiftReport(null);
     setSelectedEntity(null);
     setDrawerInitialTool(null);
@@ -220,14 +250,18 @@ export default function App() {
     setWorldCard(null);
     setAreaMenuOpen(false);
     setUiTalkBubbles({});
+    setActiveFindingModal(null);
+    setUnlockNotice(null);
+    prevUnlockRef.current = getPlayerUnlockState(freshSnap, { isAuditorMode });
+    setTutorialState(createInitialTutorialState({ isAuditorMode }));
     setRecenterNonce((n) => n + 1);
-    setSnapshot(engine.getSnapshot());
+    setSnapshot(freshSnap);
     setPhase('playing');
     industrialAudio.playShiftBell();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-  }, [engine]);
+  }, [engine, isAuditorMode]);
 
   const handleNextDay = useCallback(() => {
     engine.startNextDay();
@@ -239,6 +273,7 @@ export default function App() {
     setWorldCard(null);
     setAreaMenuOpen(false);
     setUiTalkBubbles({});
+    setActiveFindingModal(null);
     setActiveEnvironment('factory');
     setRecenterNonce((n) => n + 1);
     setSnapshot(engine.getSnapshot());
@@ -249,6 +284,29 @@ export default function App() {
   const unlockState = useMemo(
     () => getPlayerUnlockState(snapshot, { isAuditorMode }),
     [snapshot, isAuditorMode]
+  );
+
+  useEffect(() => {
+    if (phase !== 'playing' || isAuditorMode) return;
+    if (!prevUnlockRef.current) {
+      prevUnlockRef.current = unlockState;
+      return;
+    }
+    const notices = detectNewlyUnlockedNotices(prevUnlockRef.current, unlockState);
+    if (notices.length > 0) {
+      setUnlockNotice(notices[0]);
+    }
+    prevUnlockRef.current = unlockState;
+  }, [phase, isAuditorMode, unlockState]);
+
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    setTutorialState((prev) => syncTutorialWithSnapshot(prev, snapshot));
+  }, [phase, snapshot]);
+
+  const activeTutorial = useMemo(
+    () => (isAuditorMode ? null : getActiveTutorialContent(tutorialState)),
+    [isAuditorMode, tutorialState]
   );
 
   const handleSelectEntity = useCallback(
@@ -292,9 +350,11 @@ export default function App() {
         if (entity.kind === 'employee') {
           engine.inspectEmployeeInstant(entity.employeeId);
           setSnapshot(engine.getSnapshot());
+          setTutorialState((prev) => recordTutorialSignal(prev, 'inspectedEmployee'));
         } else if (entity.kind === 'worker') {
           engine.inspectWorkerInstant(entity.workerId);
           setSnapshot(engine.getSnapshot());
+          setTutorialState((prev) => recordTutorialSignal(prev, 'inspectedEmployee'));
         }
       }
       setSelectedEntity(entity);
@@ -399,6 +459,9 @@ export default function App() {
     (machineId: MachineId, type: InterventionType) => {
       industrialAudio.playIntervention();
       engine.applyIntervention(machineId, type);
+      if (type === 'maintenance') {
+        setTutorialState((prev) => recordTutorialSignal(prev, 'triggeredMaintenance'));
+      }
       setSnapshot(engine.getSnapshot());
     },
     [engine]
@@ -922,6 +985,7 @@ export default function App() {
         activeEnvironment={activeEnvironment}
         uiTalkBubbles={uiTalkBubbles}
         showExpansionLots={unlockState.structurePlotsUnlocked}
+        highlightedTarget={activeTutorial?.target ?? null}
         onSelectEntity={handleSelectEntity}
         onCameraMoved={setCameraMoved}
       />
@@ -944,10 +1008,56 @@ export default function App() {
             goodPacked={snapshot.goodPacked}
             muted={muted}
             shiftCount={snapshot.management.shiftCount}
-            dockUnlocked={unlockState.dockUnlocked}
+            highlightGoal={activeTutorial?.target === 'hud_budget_order'}
             onChangeSpeed={handleChangeSpeed}
             onToggleMute={handleToggleMute}
-            onTapOrderSummary={() => handleSelectEntity({ kind: 'dispatch_stock' })}
+            onTapOrderSummary={() => {
+              industrialAudio.playSelect();
+              setSelectedEntity(null);
+              setDirectivesOpen(false);
+              setAreaMenuOpen(false);
+              setWorldCard({ kind: 'order' });
+            }}
+          />
+
+          <TutorialBanner
+            tutorialStep={activeTutorial}
+            unlockNotice={unlockNotice}
+            hiddenByOverlay={Boolean(
+              managementOpen ||
+                worldCard ||
+                selectedEntity ||
+                directivesOpen ||
+                activeFindingModal ||
+                activeModalProposal
+            )}
+            onAdvanceTutorial={() =>
+              setTutorialState((prev) => advanceTutorialStep(prev))
+            }
+            onDismissTutorial={() =>
+              setTutorialState((prev) => dismissTutorial(prev))
+            }
+            onDismissUnlockNotice={() => setUnlockNotice(null)}
+            onFocusTarget={(target: CanvasHighlightTarget) => {
+              industrialAudio.playSelect();
+              if (target === 'hud_budget_order') {
+                setWorldCard({ kind: 'order' });
+              } else if (target === 'employees') {
+                handleSelectEntity({ kind: 'worker', workerId: 'marcos', machineId: 'press' });
+              } else if (target === 'press' || target === 'all_machines') {
+                handleSelectEntity({ kind: 'machine', machineId: 'press' });
+              } else if (target === 'assembly') {
+                handleSelectEntity({ kind: 'machine', machineId: 'assembly' });
+              } else if (target === 'packaging') {
+                handleSelectEntity({ kind: 'machine', machineId: 'packaging' });
+              } else if (target === 'dock') {
+                if (unlockState.dockUnlocked) {
+                  handleSelectEntity({ kind: 'dispatch_stock' });
+                } else {
+                  setWorldCard({ kind: 'order' });
+                }
+              }
+            }}
           />
 
           {/* Dentro de uma sala secundária: apenas um retorno discreto ao chão de fábrica (sem barra de menu fixa) */}
@@ -1174,13 +1284,17 @@ export default function App() {
                     setAreaMenuOpen(false);
                     setWorldCard({ kind: 'accounting' });
                   }}
-                  aria-label="Abrir resumo de caixa"
-                  title="Caixa da fábrica"
-                  className="min-h-[44px] px-3 rounded-xl border border-slate-900/15 bg-white/95 text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-1.5 cursor-pointer transition-colors"
+                  aria-label={`Orçamento e caixa: R$ ${Math.round(snapshot.management.cash).toLocaleString('pt-BR')}`}
+                  title="Orçamento e caixa da fábrica"
+                  className={`min-h-[44px] px-3 rounded-xl bg-white/95 text-slate-900 text-xs font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] hover:bg-white flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    activeTutorial?.target === 'hud_budget_order'
+                      ? 'border-2 border-amber-500 ring-2 ring-amber-400/50'
+                      : 'border border-slate-900/15'
+                  }`}
                 >
                   <WalletIcon className="w-4 h-4 text-amber-600" />
-                  <span className="font-mono tabular-nums">
-                    R$ {Math.round(snapshot.management.cash / 1000)}k
+                  <span className="font-mono tabular-nums" data-testid="hud-cash-value">
+                    R$ {Math.round(snapshot.management.cash).toLocaleString('pt-BR')}
                   </span>
                   <span
                     className={`font-mono text-xs font-bold ${
@@ -1273,17 +1387,37 @@ export default function App() {
               onVerifyMechanicService={handleVerifyMechanicService}
               onSelectEntity={handleSelectEntity}
               onOpenManagement={handleOpenManagement}
+              onOpenFinding={(finding) => setActiveFindingModal(finding)}
               onClose={() => setSelectedEntity(null)}
             />
           )}
 
-          {/* Cartão mundial de obra (terreno) ou resumo de caixa */}
+          {/* Janela automática de resultado ao concluir Observar ou Conversar */}
+          {activeFindingModal && !managementOpen && (
+            <InvestigationResultModal
+              finding={activeFindingModal}
+              snapshot={snapshot}
+              canApplyBasicMaintenance={unlockState.basicMaintenanceUnlocked}
+              onStartMaintenance={(mId) => handleApplyIntervention(mId, 'maintenance')}
+              onClose={() => setActiveFindingModal(null)}
+            />
+          )}
+
+          {/* Cartão mundial de obra (terreno), meta comercial ou resumo de caixa */}
           {worldCard && !managementOpen && (
             <WorldActionCard
               card={worldCard}
               management={snapshot.management}
+              orders={snapshot.orders.filter(
+                (order) =>
+                  Math.floor(order.deadlineMin / 480) ===
+                  Math.floor(snapshot.elapsedMin / 480)
+              )}
+              goodPacked={snapshot.goodPacked}
+              dockUnlocked={unlockState.dockUnlocked}
               onExpand={handleExpandFactory}
               onBuildFacility={handleBuildFacility}
+              onOpenDock={() => handleSelectEntity({ kind: 'dispatch_stock' })}
               onClose={() => setWorldCard(null)}
             />
           )}

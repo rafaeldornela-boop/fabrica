@@ -168,6 +168,7 @@ test('misdiagnosing and stopping Montagem M-02 does not fix Press P-01', () => {
 
 test('upgrading Press P-01 to Servo P-200 runs installation, deducts cash, and boosts speed', () => {
   const engine = new SimulationEngine();
+  advanceGameMinutes(engine, 8);
   const initialCash = engine.management.cash;
   const upgraded = engine.upgradeMachineModel('press', 'press_servo');
   assert.equal(upgraded, true);
@@ -374,6 +375,8 @@ test('commissioning pending items increase wear and degrade quality, and complet
   // 1 & 2 & 8: Pending commissioning increases wear & lowers quality; completing items removes penalty while other stations continue
   const pendingEngine = new SimulationEngine();
   const commissionedEngine = new SimulationEngine();
+  advanceGameMinutes(pendingEngine, 8);
+  advanceGameMinutes(commissionedEngine, 8);
 
   // Complete all pending commissioning items on Press P-01 in commissionedEngine via real simulation time
   const pendingItems = commissionedEngine.machines.press.commissioningChecklist.filter((i) => !i.done);
@@ -593,6 +596,7 @@ test('living employees react to dialogue (advancing time), breaks, pressure, rai
 
 test('inexperienced operator stalls commissioning without mechanic and resumes when guided or pressured', () => {
   const engine = new SimulationEngine();
+  advanceGameMinutes(engine, 8);
   const tiagoEmp = engine.management.employees.find((e) => e.linkedWorkerId === 'tiago')!;
   const item = engine.machines.packaging.commissioningChecklist.find((c) => !c.done)!;
   const skillBefore = tiagoEmp.skill;
@@ -987,6 +991,7 @@ test('mechanic handles false alarms, consumes zero parts, and updates factual ca
 
 test('emergency call preempts active preventive call and mechanic consumes spare parts at bench', () => {
   const engine = new SimulationEngine();
+  advanceGameMinutes(engine, 8);
   engine.incident.rootCauseFixed = true;
   const mech = hireMechanicForTests(engine, 1);
   mech.personality = 'meticulous';
@@ -1170,6 +1175,7 @@ test('spare parts and special tool catalogs expose zero percentage or hidden sta
 
 test('commissioning records completedBy and omits internal weight or percentages from history', () => {
   const engine = new SimulationEngine();
+  advanceGameMinutes(engine, 8);
   const press = engine.machines.press;
   const pendingItem = press.commissioningChecklist.find((item) => !item.done)!;
   assert.ok(pendingItem, 'expected a pending commissioning item on P-01');

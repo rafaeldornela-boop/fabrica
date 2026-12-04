@@ -130,6 +130,16 @@ export function getEntityKey(
   }
 }
 
+export type CanvasHighlightTarget =
+  | 'press'
+  | 'assembly'
+  | 'packaging'
+  | 'all_machines'
+  | 'employees'
+  | 'dock'
+  | 'hud_budget_order'
+  | null;
+
 export interface RenderContextState {
   selectedEntity: SelectedEntity | null;
   hoveredEntityKey: string | null;
@@ -141,6 +151,7 @@ export interface RenderContextState {
     Record<MachineId, { text: string; createdAtMin: number; expiresAtMin: number }>
   >;
   showExpansionLots?: boolean;
+  highlightedTarget?: CanvasHighlightTarget;
 }
 
 interface PendingSpeechBubble {
@@ -744,6 +755,11 @@ export function renderFactoryDiorama(
   // Retícula discreta de observação
   if (uiState.observingMachineId && !uiState.isTitleScreen) {
     drawObservationReticle(ctx, cam, uiState.observingMachineId, uiState.realTimeSec);
+  }
+
+  // Indicação visual discreta do objeto relacionado à etapa atual do tutorial
+  if (uiState.highlightedTarget && !uiState.isTitleScreen) {
+    drawTutorialTargetHighlights(ctx, cam, engine, uiState.highlightedTarget, uiState.realTimeSec);
   }
 
   return pickTargets;
@@ -4836,7 +4852,16 @@ function drawPressMachine(
 
   // Instalação ou manutenção ativa (cones + luz de alerta giratória + faísca)
   if (press.installRemainingMin > 0) {
-    drawInstallRigOverlay(ctx, cam, 2.8, 2.8, 2.9, press.installRemainingMin, uiState.realTimeSec);
+    drawInstallRigOverlay(
+      ctx,
+      cam,
+      2.8,
+      2.8,
+      2.65,
+      press.installRemainingMin,
+      uiState.realTimeSec,
+      press.installDurationMin
+    );
     drawMaintenanceCone(ctx, cam, 3.85, 3.72);
   } else if (press.status === 'MAINTENANCE' || press.status === 'ADJUSTING') {
     drawMaintenanceCone(ctx, cam, 3.85, 3.72);
@@ -5124,7 +5149,16 @@ function drawAssemblyMachine(
   drawObservedMachineSignals(ctx, cam, engine, 'assembly', 7.2, 2.8, 2.15, uiState);
 
   if (asm.installRemainingMin > 0) {
-    drawInstallRigOverlay(ctx, cam, 7.2, 2.8, 2.3, asm.installRemainingMin, uiState.realTimeSec);
+    drawInstallRigOverlay(
+      ctx,
+      cam,
+      7.2,
+      2.8,
+      2.05,
+      asm.installRemainingMin,
+      uiState.realTimeSec,
+      asm.installDurationMin
+    );
     drawMaintenanceCone(ctx, cam, 8.38, 3.5);
   } else if (asm.status === 'MAINTENANCE' || asm.status === 'ADJUSTING') {
     drawMaintenanceCone(ctx, cam, 8.38, 3.5);
@@ -5335,7 +5369,16 @@ function drawPackagingMachine(
   drawObservedMachineSignals(ctx, cam, engine, 'packaging', 7.85, 7.35, 1.95, uiState);
 
   if (pack.installRemainingMin > 0) {
-    drawInstallRigOverlay(ctx, cam, 7.8, 7.3, 2.25, pack.installRemainingMin, uiState.realTimeSec);
+    drawInstallRigOverlay(
+      ctx,
+      cam,
+      7.8,
+      7.3,
+      2.0,
+      pack.installRemainingMin,
+      uiState.realTimeSec,
+      pack.installDurationMin
+    );
     drawMaintenanceCone(ctx, cam, 8.95, 8.35);
   } else if (pack.status === 'MAINTENANCE' || pack.status === 'ADJUSTING') {
     drawMaintenanceCone(ctx, cam, 8.95, 8.35);
@@ -5579,9 +5622,14 @@ function drawInstallRigOverlay(
   wy: number,
   wz: number,
   remainingMin: number,
-  realTimeSec: number
+  realTimeSec: number,
+  totalDurationMin = 0
 ): void {
-  // Pórtico provisório de montagem ao redor do equipamento em substituição
+  const progress =
+    totalDurationMin > 0
+      ? Math.max(0.06, Math.min(1, 1 - remainingMin / totalDurationMin))
+      : 0.45;
+  // Pórtico provisório de montagem ao redor do equipamento em instalação/substituição
   drawIsoFloorRect(
     ctx,
     cam,
@@ -5590,9 +5638,9 @@ function drawInstallRigOverlay(
     2.1,
     1.9,
     0.02,
-    'rgba(56, 189, 248, 0.12)',
-    'rgba(235, 160, 48, 0.72)',
-    1.6
+    'rgba(56, 189, 248, 0.14)',
+    'rgba(235, 160, 48, 0.78)',
+    1.7
   );
   [
     [wx - 0.96, wy - 0.88],
@@ -5600,13 +5648,22 @@ function drawInstallRigOverlay(
     [wx - 0.96, wy + 0.82],
     [wx + 0.88, wy + 0.82],
   ].forEach(([px, py]) => {
-    drawIsoBox(ctx, cam, px, py, 0, 0.08, 0.08, Math.min(2.2, wz - 0.35), {
+    drawIsoBox(ctx, cam, px, py, 0, 0.08, 0.08, Math.min(2.2, wz - 0.15), {
       top: '#f0b94b',
       right: '#c48920',
       left: '#8c5e12',
     });
   });
-  const pulse = Math.sin(realTimeSec * 5) * 0.05;
+  if (Math.sin(realTimeSec * 9 + wx) > 0.62) {
+    const sparkPt = worldToScreen(cam, wx + 0.15, wy - 0.12, Math.max(0.9, wz - 0.7));
+    ctx.save();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(sparkPt.x, sparkPt.y, Math.max(2.2, 3.6 * cam.zoom), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  const pulse = Math.sin(realTimeSec * 5) * 0.04;
   drawCompactCanvasBadge(
     ctx,
     cam,
@@ -5617,6 +5674,25 @@ function drawInstallRigOverlay(
     '#38bdf8',
     '#0c151c'
   );
+  const barPt = worldToScreen(cam, wx, wy, wz + pulse - 0.24);
+  const barW = Math.max(36, 46 * cam.zoom);
+  const barH = Math.max(4, 5 * cam.zoom);
+  ctx.save();
+  ctx.fillStyle = 'rgba(12, 21, 28, 0.88)';
+  ctx.beginPath();
+  ctx.roundRect(barPt.x - barW * 0.5, barPt.y - barH * 0.5, barW, barH, 3);
+  ctx.fill();
+  ctx.fillStyle = '#eba030';
+  ctx.beginPath();
+  ctx.roundRect(
+    barPt.x - barW * 0.5 + 1,
+    barPt.y - barH * 0.5 + 1,
+    Math.max(3, (barW - 2) * progress),
+    Math.max(2, barH - 2),
+    2
+  );
+  ctx.fill();
+  ctx.restore();
 }
 
 function drawMaintenanceBeacon(
@@ -6306,6 +6382,62 @@ function drawSelectionRing(
   );
   ctx.stroke();
   ctx.restore();
+}
+
+function drawTutorialPulseRing(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  wx: number,
+  wy: number,
+  radiusWorld: number,
+  realTimeSec: number
+): void {
+  const pt = worldToScreen(cam, wx, wy, 0.03);
+  const pulse = 0.5 + 0.5 * Math.sin(realTimeSec * 4.2);
+  const scale = 1 + pulse * 0.08;
+  ctx.save();
+  ctx.strokeStyle = `rgba(245, 158, 11, ${(0.55 + pulse * 0.38).toFixed(2)})`;
+  ctx.lineWidth = 2.6;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  ctx.ellipse(
+    pt.x,
+    pt.y,
+    radiusWorld * scale * cam.unitW * 0.62,
+    radiusWorld * scale * cam.unitH * 0.62,
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawTutorialTargetHighlights(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  engine: SimulationEngine,
+  target: CanvasHighlightTarget,
+  realTimeSec: number
+): void {
+  if (!target || target === 'hud_budget_order') return;
+  if (target === 'press') {
+    drawTutorialPulseRing(ctx, cam, 2.8, 2.8, 1.45, realTimeSec);
+  } else if (target === 'assembly') {
+    drawTutorialPulseRing(ctx, cam, 7.2, 2.8, 1.35, realTimeSec);
+  } else if (target === 'packaging') {
+    drawTutorialPulseRing(ctx, cam, 7.8, 7.3, 1.4, realTimeSec);
+  } else if (target === 'all_machines') {
+    drawTutorialPulseRing(ctx, cam, 2.8, 2.8, 1.35, realTimeSec);
+    drawTutorialPulseRing(ctx, cam, 7.2, 2.8, 1.25, realTimeSec);
+    drawTutorialPulseRing(ctx, cam, 7.8, 7.3, 1.3, realTimeSec);
+  } else if (target === 'employees') {
+    Object.values(engine.workers).forEach((w) => {
+      drawTutorialPulseRing(ctx, cam, w.x, w.y, 0.68, realTimeSec);
+    });
+  } else if (target === 'dock') {
+    drawTutorialPulseRing(ctx, cam, 10.5, 7.4, 1.35, realTimeSec);
+  }
 }
 
 function drawEmptyOperatorSpot(
