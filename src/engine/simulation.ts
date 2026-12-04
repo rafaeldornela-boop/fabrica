@@ -51,6 +51,8 @@ import {
   getProductDefinition,
   postAccounting,
   buyAuxMachine as buyManagementAuxMachine,
+  rotateAuxMachine as rotateManagementAuxMachine,
+  assignEmployeeToAuxMachine as assignManagementEmployeeAux,
   startAuxMachineMaintenance as startManagementAuxMaintenance,
   startProductResearch as startManagementProductResearch,
   startEquipmentTechResearch as startManagementEquipmentTechResearch,
@@ -103,7 +105,7 @@ import {
   getMachineUpgradeDefinition,
   getProductResearchDefinition,
 } from './equipmentCatalog';
-import { formatGridCoord } from './factoryLayout';
+import { formatGridCoord, getMachineWorldRect } from './factoryLayout';
 import {
   createLogisticsTask,
   stepPhysicalLogistics,
@@ -153,6 +155,7 @@ import {
   EmployeeState,
   EquipmentTechId,
   FactoryIssues,
+  FactorySaveData,
   EmployeeRole,
   InstalledAuxMachine,
   InterviewTopic,
@@ -180,6 +183,7 @@ import {
   InvestigationFinding,
   InvestigationTool,
   MachineId,
+  MachineOrientation,
   MachineModelId,
   MachineState,
   MachineUpgradeId,
@@ -198,6 +202,7 @@ import {
   WarehouseRequest,
   WarehouseRequestPriority,
   WorkerId,
+  UnifiedMachineInstance,
   WorkerState,
 } from './types';
 import { stepCorridorWalker } from './pathfinding';
@@ -3341,7 +3346,12 @@ export class SimulationEngine {
 
   public buyAuxMachine(
     type: AuxMachineType,
-    preferredPlacement?: { hallId: string; gridX: number; gridY: number }
+    preferredPlacement?: {
+      hallId: string;
+      gridX: number;
+      gridY: number;
+      orientationDeg?: MachineOrientation;
+    }
   ): InstalledAuxMachine | null {
     const unit = buyManagementAuxMachine(
       this.management,
@@ -3359,6 +3369,62 @@ export class SimulationEngine {
       });
     }
     return unit;
+  }
+
+  public rotateAuxMachine(auxId: string, deltaDeg: 90 | -90 = 90): MachineOrientation | null {
+    return rotateManagementAuxMachine(this.management, auxId, deltaDeg);
+  }
+
+  public assignEmployeeToAuxMachine(auxId: string, employeeId: string | null): boolean {
+    return assignManagementEmployeeAux(this.management, auxId, employeeId);
+  }
+
+  /** Retorna todas as instâncias físicas de máquinas (iniciais + dinâmicas) em modelo unificado. */
+  public getAllMachineInstances(): UnifiedMachineInstance[] {
+    const mainList: UnifiedMachineInstance[] = (Object.values(this.machines) as MachineState[]).map((m) => ({
+      id: m.id,
+      kind: 'main',
+      machineType: m.machineType ?? m.id,
+      code: m.code,
+      name: m.name,
+      lineId: m.lineId ?? 'LINE-1',
+      position: m.position ?? { x: m.id === 'press' ? 2.8 : m.id === 'assembly' ? 7.2 : 7.85, y: m.id === 'packaging' ? 7.3 : 3.0 },
+      orientationDeg: m.orientationDeg ?? (m.id === 'packaging' ? 90 : 0),
+      capacity: m.capacity ?? 20,
+      localInputStock: m.localInputStock ?? 0,
+      localOutputStock: m.localOutputStock ?? 0,
+      status: m.status,
+      wear: m.wear,
+      condition: m.conservation,
+      totalProcessed: m.totalProcessed,
+      defectsGenerated: m.defectsGenerated,
+      assignedEmployeeId: m.assignedEmployeeId,
+    }));
+
+    const auxList: UnifiedMachineInstance[] = this.management.installedAuxMachines.map((aux) => {
+      const rect = getMachineWorldRect(aux.wingIndex, aux.gridX, aux.gridY, aux.footprintW, aux.footprintH);
+      return {
+        id: aux.id,
+        kind: 'aux',
+        machineType: aux.machineType ?? aux.type,
+        code: aux.code,
+        name: aux.name,
+        lineId: aux.lineId ?? `LINE-P${aux.wingIndex + 1}-${aux.gridY + 1}`,
+        position: aux.position ?? { x: rect.x + rect.w * 0.5, y: rect.y + rect.d * 0.5 },
+        orientationDeg: aux.orientationDeg ?? (aux.gridY === 0 ? 0 : 180),
+        capacity: aux.capacity ?? aux.footprintW * aux.footprintH * 8,
+        localInputStock: aux.localInputStock ?? 0,
+        localOutputStock: aux.localOutputStock ?? 0,
+        status: aux.status,
+        wear: aux.wear,
+        condition: aux.condition,
+        totalProcessed: aux.totalProcessed,
+        defectsGenerated: aux.defectsGenerated,
+        assignedEmployeeId: aux.assignedEmployeeId ?? null,
+      };
+    });
+
+    return [...mainList, ...auxList];
   }
 
   public maintainAuxMachine(auxId: string): boolean {
@@ -5906,12 +5972,54 @@ export class SimulationEngine {
         continue;
       }
 
-      if (this.management.rawMaterial < product.materialPerUnit * matEff) {
+      const unitCap = unit.capacity ?? (unit.footprintW * unit.footprintH * 8);
+      unit.capacity = unitCap;
+      if (unit.localInputStock === undefined) unit.localInputStock = 0;
+      if (unit.localOutputStock === undefined) unit.localOutputStock = 0;
+      if (!unit.lineId) unit.lineId = `LINE-P${unit.wingIndex + 1}-${unit.gridY + 1}`;
+      if (!unit.position) {
+        const r = getMachineWorldRect(unit.wingIndex, unit.gridX, unit.gridY, unit.footprintW, unit.footprintH);
+        unit.position = { x: Number((r.x + r.w * 0.5).toFixed(2)), y: Number((r.y + r.d * 0.5).toFixed(2)) };
+      }
+
+      const unitMatCost = product.materialPerUnit * matEff;
+      // Abastece o estoque local da máquina a partir da matéria-prima global quando necessário
+      if (unit.localInputStock < unitMatCost && this.management.rawMaterial >= unitMatCost) {
+        const refill = Math.min(
+          Math.max(unitMatCost, Math.min(4, unitCap - unit.localInputStock)),
+          this.management.rawMaterial
+        );
+        if (refill >= unitMatCost) {
+          this.management.rawMaterial = Math.max(0, this.management.rawMaterial - refill);
+          const fromLine = Math.min(this.management.logisticsZones.lineInputRaw, refill);
+          this.management.logisticsZones.lineInputRaw -= fromLine;
+          const remAux = refill - fromLine;
+          if (remAux > 0) {
+            this.management.logisticsZones.warehouseRaw = Math.max(
+              0,
+              this.management.logisticsZones.warehouseRaw - remAux
+            );
+          }
+          unit.localInputStock += refill;
+        }
+      }
+
+      if (unit.localInputStock < unitMatCost) {
         unit.status = 'NO_MATERIAL';
         continue;
       }
 
-      if (this.management.finishedGoods >= finishedCapacity) {
+      // Escoa estoque local de saída para o estoque final se houver espaço
+      if (unit.localOutputStock > 0 && this.management.finishedGoods < finishedCapacity) {
+        const moveOut = Math.min(unit.localOutputStock, finishedCapacity - this.management.finishedGoods);
+        unit.localOutputStock -= moveOut;
+        this.management.finishedGoods += moveOut;
+        this.management.logisticsZones.packagingOutputBoxes += moveOut;
+        this.management.finishedGoodsByProduct[product.id] =
+          (this.management.finishedGoodsByProduct[product.id] ?? 0) + moveOut;
+      }
+
+      if (this.management.finishedGoods >= finishedCapacity && unit.localOutputStock >= unitCap) {
         unit.status = 'BLOCKED';
         continue;
       }
@@ -5926,30 +6034,32 @@ export class SimulationEngine {
           this.lastSpontaneousFaultAtMin = absNow;
         }
       }
+      const assignedOp = unit.assignedEmployeeId
+        ? this.management.employees.find(
+            (e) =>
+              e.id === unit.assignedEmployeeId &&
+              e.active &&
+              !e.onDayOff &&
+              e.shift === this.management.activeShift
+          )
+        : undefined;
+      const opSpeedBonus = assignedOp ? 1 + (assignedOp.skill - 50) * 0.003 : 1;
+      const opQualityFactor = assignedOp ? Math.max(0.7, 1 - (assignedOp.skill - 50) * 0.004) : 1;
+
       const directiveEffects = this.getDirectiveOperationalEffects();
       const faultPenalty = unit.faultKind ? 0.76 : 1.0;
       const wearSpeed = Math.max(0.55, 1 - unit.wear * 0.0048) * faultPenalty;
-      const plantFactor = (0.72 + this.management.productivityMultiplier * 0.28) * directiveEffects.speedMult;
+      const plantFactor = (0.72 + this.management.productivityMultiplier * 0.28) * directiveEffects.speedMult * opSpeedBonus;
       unit.cycleProgress += (dt / (unit.cycleDurationMin * product.cycleMultiplier)) * wearSpeed * plantFactor;
 
       if (unit.cycleProgress >= 1) {
         unit.cycleProgress -= 1;
-        const auxConsumed = product.materialPerUnit * matEff;
-        this.management.rawMaterial = Math.max(0, this.management.rawMaterial - auxConsumed);
-        const fromLine = Math.min(this.management.logisticsZones.lineInputRaw, auxConsumed);
-        this.management.logisticsZones.lineInputRaw -= fromLine;
-        const remAux = auxConsumed - fromLine;
-        if (remAux > 0) {
-          this.management.logisticsZones.warehouseRaw = Math.max(
-            0,
-            this.management.logisticsZones.warehouseRaw - remAux
-          );
-        }
+        unit.localInputStock = Math.max(0, unit.localInputStock - unitMatCost);
         unit.totalProcessed += 1;
         unit.wear = Math.min(92, unit.wear + (def.wearPerCycle * prevMaint * directiveEffects.wearMult) / Math.max(1, 1 + this.management.mechanicsOnDuty * 0.15));
         unit.condition = Math.max(18, Math.round(100 - unit.wear * 0.88));
 
-        const defectProb = Math.max(0.005, ((1 - def.qualityRate) * product.defectMultiplier + Math.max(0, unit.wear - 55) * 0.003 + (unit.faultKind ? 0.025 : 0)) * directiveEffects.defectMult);
+        const defectProb = Math.max(0.005, ((1 - def.qualityRate) * product.defectMultiplier + Math.max(0, unit.wear - 55) * 0.003 + (unit.faultKind ? 0.025 : 0)) * directiveEffects.defectMult * opQualityFactor);
         const roll = ((unit.totalProcessed * 41 + unit.bayIndex * 19) % 100) / 100;
         if (roll < defectProb) {
           unit.defectsGenerated += 1;
@@ -5957,11 +6067,15 @@ export class SimulationEngine {
           this.management.qaMetrics.escapedDefectiveBoxes += 1;
         } else {
           this.goodPacked += 1;
-          this.management.finishedGoods += 1;
-          this.management.logisticsZones.packagingOutputBoxes += 1;
-          this.management.finishedGoodsByProduct[product.id] =
-            (this.management.finishedGoodsByProduct[product.id] ?? 0) + 1;
-          const bayX = unit.bayIndex < 2 ? 13.7 + unit.bayIndex * 2.85 : 21.2 + (unit.bayIndex - 2) * 2.85;
+          if (this.management.finishedGoods < finishedCapacity) {
+            this.management.finishedGoods += 1;
+            this.management.logisticsZones.packagingOutputBoxes += 1;
+            this.management.finishedGoodsByProduct[product.id] =
+              (this.management.finishedGoodsByProduct[product.id] ?? 0) + 1;
+          } else {
+            unit.localOutputStock = Math.min(unitCap, unit.localOutputStock + 1);
+          }
+          const bayX = unit.position?.x ?? (unit.bayIndex < 2 ? 13.7 + unit.bayIndex * 2.85 : 21.2 + (unit.bayIndex - 2) * 2.85);
           if ((def.paintFinishValueBonus ?? 0) > 0) {
             this.management.paintCoatedUnitsToday += 1;
             this.callbacks.onAuxPaintCycle?.();
@@ -6138,7 +6252,113 @@ export class SimulationEngine {
     slot.intense = intense;
   }
 
+  private syncMainMachinesLocalStocks(): void {
+    this.machines.press.localInputStock = Math.round(this.management.logisticsZones.lineInputRaw * 10) / 10;
+    this.machines.press.localOutputStock = this.belt1.length;
+    this.machines.assembly.localInputStock = this.assemblyInputBuffer.length;
+    this.machines.assembly.localOutputStock = this.belt2.length;
+    this.machines.packaging.localInputStock = this.packagingInputBuffer.length;
+    this.machines.packaging.localOutputStock = this.management.logisticsZones.packagingOutputBoxes;
+  }
+
+  public serializeSaveData(): FactorySaveData {
+    this.syncMainMachinesLocalStocks();
+    return JSON.parse(JSON.stringify({
+      version: 1,
+      savedAtIso: new Date().toISOString(),
+      clock: {
+        elapsedMin: this.clock.elapsedMin,
+        speed: this.clock.speed,
+        durationMin: this.clock.durationMin,
+      },
+      machines: this.machines,
+      workers: this.workers,
+      incident: this.incident,
+      factoryIssues: this.factoryIssues,
+      management: this.management,
+      orders: this.orders,
+      goodPacked: this.goodPacked,
+      defectivePacked: this.defectivePacked,
+      scrappedAtAssembly: this.scrappedAtAssembly,
+      belt1: this.belt1,
+      belt2: this.belt2,
+      assemblyInputBuffer: this.assemblyInputBuffer,
+      packagingInputBuffer: this.packagingInputBuffer,
+      findings: this.findings,
+      timelineEvents: this.timelineEvents,
+      interventions: this.interventions,
+      nextItemId: this.nextItemId,
+      nextEventId: this.nextEventId,
+    })) as FactorySaveData;
+  }
+
+  public restoreFromSaveData(raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const data = raw as Partial<FactorySaveData>;
+    if (!data.machines || !data.management || !data.clock) return false;
+
+    this.clock.elapsedMin = typeof data.clock.elapsedMin === 'number' ? data.clock.elapsedMin : 0;
+    this.clock.speed = data.clock.speed ?? 1;
+    if (typeof data.clock.durationMin === 'number') this.clock.durationMin = Math.max(480, data.clock.durationMin);
+
+    this.machines = data.machines;
+    // Compatibilidade retroativa com saves sem os campos estruturais novos
+    const defaults = createInitialMachines();
+    for (const id of ['press', 'assembly', 'packaging'] as MachineId[]) {
+      const m = this.machines[id];
+      const d = defaults[id];
+      if (!m) {
+        this.machines[id] = d;
+        continue;
+      }
+      m.machineType = m.machineType ?? d.machineType;
+      m.lineId = m.lineId ?? d.lineId;
+      m.position = m.position ?? d.position;
+      m.orientationDeg = m.orientationDeg ?? d.orientationDeg;
+      m.capacity = m.capacity ?? d.capacity;
+      m.localInputStock = m.localInputStock ?? 0;
+      m.localOutputStock = m.localOutputStock ?? 0;
+    }
+
+    if (data.workers) this.workers = data.workers;
+    if (data.incident) this.incident = data.incident;
+    if (data.factoryIssues) this.factoryIssues = data.factoryIssues;
+    this.management = data.management;
+    if (!Array.isArray(this.management.installedAuxMachines)) {
+      this.management.installedAuxMachines = [];
+    }
+    for (const aux of this.management.installedAuxMachines) {
+      aux.machineType = aux.machineType ?? aux.type;
+      aux.lineId = aux.lineId ?? `LINE-P${aux.wingIndex + 1}-${aux.gridY + 1}`;
+      if (!aux.position) {
+        const r = getMachineWorldRect(aux.wingIndex, aux.gridX, aux.gridY, aux.footprintW, aux.footprintH);
+        aux.position = { x: Number((r.x + r.w * 0.5).toFixed(2)), y: Number((r.y + r.d * 0.5).toFixed(2)) };
+      }
+      aux.orientationDeg = aux.orientationDeg ?? (aux.gridY === 0 ? 0 : 180);
+      aux.capacity = aux.capacity ?? aux.footprintW * aux.footprintH * 8;
+      aux.localInputStock = aux.localInputStock ?? 0;
+      aux.localOutputStock = aux.localOutputStock ?? 0;
+      if (aux.assignedEmployeeId === undefined) aux.assignedEmployeeId = null;
+    }
+
+    if (Array.isArray(data.orders)) this.orders = data.orders;
+    if (typeof data.goodPacked === 'number') this.goodPacked = data.goodPacked;
+    if (typeof data.defectivePacked === 'number') this.defectivePacked = data.defectivePacked;
+    if (typeof data.scrappedAtAssembly === 'number') this.scrappedAtAssembly = data.scrappedAtAssembly;
+    if (Array.isArray(data.belt1)) this.belt1 = data.belt1;
+    if (Array.isArray(data.belt2)) this.belt2 = data.belt2;
+    if (Array.isArray(data.assemblyInputBuffer)) this.assemblyInputBuffer = data.assemblyInputBuffer;
+    if (Array.isArray(data.packagingInputBuffer)) this.packagingInputBuffer = data.packagingInputBuffer;
+    if (data.findings) this.findings = data.findings;
+    if (Array.isArray(data.timelineEvents)) this.timelineEvents = data.timelineEvents;
+    if (Array.isArray(data.interventions)) this.interventions = data.interventions;
+    if (typeof data.nextItemId === 'number') this.nextItemId = data.nextItemId;
+    if (typeof data.nextEventId === 'number') this.nextEventId = data.nextEventId;
+    return true;
+  }
+
   public getSnapshot(): SimulationSnapshot {
+    this.syncMainMachinesLocalStocks();
     return {
       elapsedMin: this.clock.elapsedMin,
       shiftDurationMin: this.clock.durationMin,

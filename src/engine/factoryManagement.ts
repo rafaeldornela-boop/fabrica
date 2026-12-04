@@ -11,6 +11,7 @@ import {
   ProductId,
   ProductResearchId,
   MachineId,
+  MachineOrientation,
   MaintenanceProvider,
   MaintenanceFallback,
   NightMaintenanceJob,
@@ -88,7 +89,8 @@ import {
   formatGridCoord,
   getExpansionCost,
   getExpansionDuration,
-  getOperationalHalls,
+  getMachineWorldRect,
+  getOperationalBays,
   MAX_EXPANSION_LEVEL,
 } from './factoryLayout';
 
@@ -1930,7 +1932,7 @@ export function buyAuxMachine(
   state: ManagementState,
   type: AuxMachineType,
   elapsedMin: number,
-  preferredPlacement?: { hallId: string; gridX: number; gridY: number }
+  preferredPlacement?: { hallId: string; gridX: number; gridY: number; orientationDeg?: MachineOrientation }
 ): InstalledAuxMachine | null {
   const def = getAuxMachineDefinition(type);
   if (state.expansionLevel < def.expansionRequired) return null;
@@ -1944,7 +1946,7 @@ export function buyAuxMachine(
     return null;
   }
 
-  const operationalHalls = getOperationalHalls(state.facilities);
+  const operationalHalls = getOperationalBays(state.facilities);
   if (operationalHalls.length === 0) return null;
 
   let placement: { hallId: string; wingIndex: number; gridX: number; gridY: number } | null = null;
@@ -1970,8 +1972,12 @@ export function buyAuxMachine(
       gridY: preferredPlacement.gridY,
     };
   } else {
+    // Colocação automática: prefere galpões das alas e usa a Baia Principal quando não há espaço
     placement = findFreePlacementInHalls(
-      operationalHalls,
+      [
+        ...operationalHalls.filter((h) => h.wingIndex > 0),
+        ...operationalHalls.filter((h) => h.wingIndex === 0),
+      ],
       state.installedAuxMachines,
       def.footprintW,
       def.footprintH
@@ -2019,9 +2025,54 @@ export function buyAuxMachine(
     powerCostPerShift: def.powerCostPerShift,
     faultKind: null,
     paintFinishValueBonus: def.paintFinishValueBonus ?? 0,
+    machineType: type,
+    lineId: `LINE-P${placement.wingIndex + 1}-${placement.gridY + 1}`,
+    position: (() => {
+      const r = getMachineWorldRect(
+        placement.wingIndex,
+        placement.gridX,
+        placement.gridY,
+        def.footprintW,
+        def.footprintH
+      );
+      return { x: Number((r.x + r.w * 0.5).toFixed(2)), y: Number((r.y + r.d * 0.5).toFixed(2)) };
+    })(),
+    orientationDeg: preferredPlacement?.orientationDeg ?? (placement.gridY === 0 ? 0 : 180),
+    capacity: def.footprintW * def.footprintH * 8,
+    localInputStock: 0,
+    localOutputStock: 0,
+    assignedEmployeeId: null,
   };
   state.installedAuxMachines.push(unit);
   return unit;
+}
+
+export function rotateAuxMachine(
+  state: ManagementState,
+  auxId: string,
+  deltaDeg: 90 | -90 = 90
+): MachineOrientation | null {
+  const unit = state.installedAuxMachines.find((m) => m.id === auxId);
+  if (!unit) return null;
+  const current = unit.orientationDeg ?? 0;
+  const next = (((current + deltaDeg) % 360) + 360) % 360 as MachineOrientation;
+  unit.orientationDeg = next;
+  return next;
+}
+
+export function assignEmployeeToAuxMachine(
+  state: ManagementState,
+  auxId: string,
+  employeeId: string | null
+): boolean {
+  const unit = state.installedAuxMachines.find((m) => m.id === auxId);
+  if (!unit) return false;
+  if (employeeId !== null) {
+    const emp = state.employees.find((e) => e.id === employeeId && e.active);
+    if (!emp) return false;
+  }
+  unit.assignedEmployeeId = employeeId;
+  return true;
 }
 
 export function startAuxMachineMaintenance(

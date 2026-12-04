@@ -83,6 +83,15 @@ function targetToEntity(hit: PickTarget): SelectedEntity | null {
   }
 }
 
+const ROTATION_STEP_RAD = Math.PI / 4;
+const CAMERA_BTN_CLASS =
+  'min-h-[44px] min-w-[44px] rounded-xl bg-white/95 border border-slate-900/15 text-slate-700 hover:text-slate-950 hover:bg-white flex items-center justify-center font-mono text-lg font-bold shadow-[0_4px_14px_rgba(15,23,42,0.14)] cursor-pointer';
+
+/** Menor giro até a orientação original (múltiplo inteiro de 2π). */
+export function snapToNearestTurn(rot: number): number {
+  return Math.round(rot / (Math.PI * 2)) * Math.PI * 2;
+}
+
 export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
   engine,
   phase,
@@ -127,6 +136,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     panX: 0,
     panY: 0,
     zoom: 1,
+    rot: 0,
+    rotTarget: 0,
     focusWx: DEFAULT_FOCUS.wx,
     focusWy: DEFAULT_FOCUS.wy,
     hoveredEntityKey: null as string | null,
@@ -136,11 +147,35 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     transitionAlpha: 0,
   });
 
+  const notifyCameraState = () => {
+    const c = cameraRef.current;
+    propsRef.current.onCameraMoved?.(
+      c.panX !== 0 ||
+        c.panY !== 0 ||
+        Math.abs(c.zoom - 1) > 0.02 ||
+        Math.abs(c.rotTarget) > 0.001
+    );
+  };
+
+  /** Gira o mundo em passos discretos (animado em direção a `rotTarget`). */
+  const rotateBy = (deltaRad: number) => {
+    if (propsRef.current.activeEnvironment !== 'factory') return;
+    cameraRef.current.rotTarget += deltaRad;
+    notifyCameraState();
+  };
+
+  const resetRotation = () => {
+    cameraRef.current.rotTarget = snapToNearestTurn(cameraRef.current.rot);
+    notifyCameraState();
+  };
+
   useEffect(() => {
     const cam = cameraRef.current;
     cam.panX = 0;
     cam.panY = 0;
     cam.zoom = 1;
+    cam.rot = 0;
+    cam.rotTarget = 0;
     const meta = ENVIRONMENT_META[activeEnvironment];
     cam.focusWx = meta.focusWx - 0.85;
     cam.focusWy = meta.focusWy + 0.55;
@@ -153,6 +188,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     cameraRef.current.panX = 0;
     cameraRef.current.panY = 0;
     cameraRef.current.zoom = 1;
+    // Recentralizar também restaura a orientação original pelo menor giro
+    cameraRef.current.rotTarget = snapToNearestTurn(cameraRef.current.rot);
     propsRef.current.onCameraMoved?.(false);
   }, [recenterNonce]);
 
@@ -193,6 +230,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     let pointerDownPos: { x: number; y: number } | null = null;
     let isDragging = false;
     let lastPinchDist: number | null = null;
+    let lastPinchAngle: number | null = null;
 
     const hitTest = (localX: number, localY: number): PickTarget | null =>
       hitTestPickTargets(cameraRef.current.pickTargets, localX, localY, {
@@ -226,6 +264,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         isDragging = true;
         const pts = Array.from(activePointers.values());
         lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        lastPinchAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
       }
     };
 
@@ -261,6 +300,21 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
             );
             propsRef.current.onCameraMoved?.(true);
           }
+          // Giro de dois dedos: rotação 360° do mundo (somente na vista da fábrica)
+          const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+          if (
+            lastPinchAngle !== null &&
+            dist > 40 &&
+            propsRef.current.activeEnvironment === 'factory'
+          ) {
+            let delta = angle - lastPinchAngle;
+            while (delta > Math.PI) delta -= Math.PI * 2;
+            while (delta < -Math.PI) delta += Math.PI * 2;
+            cameraRef.current.rot += delta;
+            cameraRef.current.rotTarget = cameraRef.current.rot;
+            propsRef.current.onCameraMoved?.(true);
+          }
+          lastPinchAngle = angle;
           lastPinchDist = dist;
         }
         return;
@@ -286,6 +340,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       activePointers.delete(e.pointerId);
       if (activePointers.size < 2) {
         lastPinchDist = null;
+        lastPinchAngle = null;
       }
       if (activePointers.size === 0) {
         pointerDownPos = null;
@@ -326,6 +381,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         clampPan(cameraRef.current.panX + dx, cameraRef.current.panY + dy);
         propsRef.current.onCameraMoved?.(true);
       }
+      if (e.key === 'q' || e.key === 'Q') rotateBy(-ROTATION_STEP_RAD);
+      else if (e.key === 'e' || e.key === 'E') rotateBy(ROTATION_STEP_RAD);
     };
 
     const clearPointers = () => {
@@ -333,6 +390,7 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
       pointerDownPos = null;
       isDragging = false;
       lastPinchDist = null;
+      lastPinchAngle = null;
     };
 
     canvas.addEventListener('pointerdown', onPointerDown);
@@ -421,6 +479,20 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         effectiveZoom = isNarrow ? 0.96 : 1.04;
       }
 
+      // Rotação suavizada; ao chegar na orientação original zera exatamente (caminho sem rotação)
+      const rotDiff = camState.rotTarget - camState.rot;
+      if (Math.abs(rotDiff) > 0.0008) {
+        camState.rot += rotDiff * (1 - Math.exp(-clampedDt * 9));
+      } else {
+        camState.rot = camState.rotTarget;
+      }
+      if (camState.rot === camState.rotTarget && Math.abs(camState.rot) >= Math.PI * 2 - 1e-6) {
+        const turns = Math.round(camState.rot / (Math.PI * 2));
+        camState.rot -= turns * Math.PI * 2;
+        camState.rotTarget = camState.rot;
+      }
+      const effectiveRot = curPhase === 'title' || curEnv !== 'factory' ? 0 : camState.rot;
+
       const lerpAlpha = 1 - Math.exp(-clampedDt * 5.2);
       camState.focusWx += (targetWx - camState.focusWx) * lerpAlpha;
       camState.focusWy += (targetWy - camState.focusWy) * lerpAlpha;
@@ -434,7 +506,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
         camState.focusWx,
         camState.focusWy,
         rightReserve,
-        bottomReserve
+        bottomReserve,
+        effectiveRot
       );
 
       camState.pickTargets = renderFactoryDiorama(
@@ -496,7 +569,8 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
     propsRef.current.onCameraMoved?.(
       cameraRef.current.panX !== 0 ||
         cameraRef.current.panY !== 0 ||
-        Math.abs(cameraRef.current.zoom - 1) > 0.02
+        Math.abs(cameraRef.current.zoom - 1) > 0.02 ||
+        Math.abs(cameraRef.current.rotTarget) > 0.001
     );
   };
 
@@ -539,6 +613,40 @@ export const FactoryCanvas: React.FC<FactoryCanvasProps> = ({
           >
             −
           </button>
+          {activeEnvironment === 'factory' && (
+            <>
+              <button
+                type="button"
+                data-testid="rotate-left-btn"
+                onClick={() => rotateBy(-ROTATION_STEP_RAD)}
+                aria-label="Girar vista para a esquerda"
+                title="Girar vista (45°)"
+                className={CAMERA_BTN_CLASS}
+              >
+                ⟲
+              </button>
+              <button
+                type="button"
+                data-testid="rotate-right-btn"
+                onClick={() => rotateBy(ROTATION_STEP_RAD)}
+                aria-label="Girar vista para a direita"
+                title="Girar vista (45°)"
+                className={CAMERA_BTN_CLASS}
+              >
+                ⟳
+              </button>
+              <button
+                type="button"
+                data-testid="rotate-reset-btn"
+                onClick={resetRotation}
+                aria-label="Restaurar orientação original"
+                title="Restaurar orientação original"
+                className={CAMERA_BTN_CLASS}
+              >
+                N
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

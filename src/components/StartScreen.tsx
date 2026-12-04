@@ -2,9 +2,15 @@ import React from 'react';
 
 interface StartScreenProps {
   onStart: () => void;
+  hasSavedGame?: boolean;
+  onContinueSaved?: () => void;
 }
 
-export const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
+export const StartScreen: React.FC<StartScreenProps> = ({
+  onStart,
+  hasSavedGame = false,
+  onContinueSaved,
+}) => {
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between pointer-events-none">
       {/* Gradiente lateral claro e translúcido para leitura sem escurecer a cidade viva */}
@@ -96,7 +102,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
           observa máquinas ou conversa com a equipe, toda a empresa segue trabalhando.
         </p>
 
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
             data-start="true"
@@ -105,6 +111,16 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onStart }) => {
           >
             Iniciar turno · 08:00
           </button>
+          {hasSavedGame && onContinueSaved && (
+            <button
+              type="button"
+              data-testid="continue-saved-btn"
+              onClick={onContinueSaved}
+              className="min-h-[48px] px-5 py-3 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-800 border border-slate-300 font-semibold text-sm rounded-xl transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+            >
+              Continuar fábrica salva
+            </button>
+          )}
         </div>
       </div>
 

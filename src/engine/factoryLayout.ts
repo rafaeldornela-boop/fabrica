@@ -80,7 +80,52 @@ export function getWingOriginX(wingIndex: number): number {
   return STARTER_WIDTH + (wingIndex - 1) * EXPANSION_WING_WIDTH;
 }
 
+/**
+ * Baia Principal (HALL-0): área reservada dentro do galpão inicial para linhas paralelas.
+ * Fica no bloco sudoeste da planta, cercado pelos corredores de circulação (x=1.48, x=5.15,
+ * y=5.46 e y=9.05) para nunca bloquear o grafo de navegação.
+ */
+export const STARTER_BAY_ID = 'HALL-0';
+export const STARTER_BAY_BOUNDS: HallBounds = {
+  wingIndex: 0,
+  x: 1.9,
+  y: 5.82,
+  w: 3.1,
+  d: 2.9,
+  h: 2.2,
+  gridOriginX: 1.95,
+  gridOriginY: 5.87,
+  gridCols: 2,
+  gridRows: 2,
+  cellW: 1.5,
+  cellH: 1.4,
+};
+
+export function getStarterBay(): FactoryHall {
+  return {
+    id: STARTER_BAY_ID,
+    facilityId: 'starter_bay',
+    wingIndex: 0,
+    name: 'Baia Principal · Linhas Paralelas',
+    shortName: 'Baia Principal',
+    gridCols: STARTER_BAY_BOUNDS.gridCols,
+    gridRows: STARTER_BAY_BOUNDS.gridRows,
+    operational: true,
+    constructionRemainingMin: 0,
+  };
+}
+
+/** Baias produtivas: a baia principal (sempre operacional) + os galpões modulares das alas. */
+export function getAllProductionBays(facilities: FacilityState[]): FactoryHall[] {
+  return [getStarterBay(), ...getAllModularHalls(facilities)];
+}
+
+export function getOperationalBays(facilities: FacilityState[]): FactoryHall[] {
+  return getAllProductionBays(facilities).filter((h) => h.operational);
+}
+
 export function getHallBounds(wingIndex: number): HallBounds {
+  if (wingIndex === 0) return STARTER_BAY_BOUNDS;
   const wingX = getWingOriginX(Math.max(1, wingIndex));
   const x = wingX + 0.25;
   const y = 0.25;
@@ -572,4 +617,102 @@ export function getFacilityWorldPlacement(
         label: 'ÁREA DE LAZER',
       };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Estruturas provisórias (oficina, almoxarifado e expedição no chão de fábrica)
+// ---------------------------------------------------------------------------
+
+export type ProvisionalZoneId =
+  | 'warehouse_provisional'
+  | 'workshop_provisional'
+  | 'dispatch_provisional'
+  | 'line_stock';
+
+export interface ProvisionalZone {
+  id: ProvisionalZoneId;
+  label: string;
+  rect: WorldRect;
+  /** Facility definitiva que substitui a área provisória (null = nunca substituída) */
+  replacedBy: FacilityType | null;
+  /** true enquanto a estrutura provisória ocupa o espaço */
+  active: boolean;
+  /** Estoque de linha junto à primeira máquina: permanece mesmo após a construção do setor */
+  persistent: boolean;
+}
+
+export interface ProvisionalMigration {
+  warehouseMigrated: boolean;
+  workshopMigrated: boolean;
+  dispatchMigrated: boolean;
+}
+
+/** Fonte única de verdade da migração provisório → definitivo. */
+export function getProvisionalMigration(management: {
+  expansionLevel: number;
+  facilities: FacilityState[];
+}): ProvisionalMigration {
+  const hasOperational = (type: FacilityType) =>
+    management.facilities.some((f) => f.type === type && f.constructionRemainingMin <= 0);
+  const grown = management.expansionLevel >= 1;
+  return {
+    warehouseMigrated: grown || hasOperational('warehouse'),
+    workshopMigrated: grown || hasOperational('spare_machine'),
+    dispatchMigrated: grown || hasOperational('loading_dock'),
+  };
+}
+
+export function getProvisionalZones(management: {
+  expansionLevel: number;
+  facilities: FacilityState[];
+}): ProvisionalZone[] {
+  const m = getProvisionalMigration(management);
+  return [
+    {
+      id: 'warehouse_provisional',
+      label: 'Almoxarifado provisório',
+      rect: { x: 0.12, y: 0.3, w: 1.03, d: 2.05 },
+      replacedBy: 'warehouse',
+      active: !m.warehouseMigrated,
+      persistent: false,
+    },
+    {
+      id: 'workshop_provisional',
+      label: 'Oficina provisória',
+      rect: { x: 10.05, y: 0.5, w: 1.7, d: 1.5 },
+      replacedBy: 'spare_machine',
+      active: !m.workshopMigrated,
+      persistent: false,
+    },
+    {
+      id: 'dispatch_provisional',
+      label: 'Expedição provisória',
+      rect: { x: 9.75, y: 6.6, w: 1.45, d: 1.6 },
+      replacedBy: 'loading_dock',
+      active: !m.dispatchMigrated,
+      persistent: false,
+    },
+    {
+      id: 'line_stock',
+      label: 'Estoque de linha (Prensa)',
+      rect: { x: 0.24, y: 2.35, w: 0.98, d: 1.1 },
+      replacedBy: null,
+      active: true,
+      persistent: true,
+    },
+  ];
+}
+
+/** Retângulos do galpão inicial liberados após a construção dos setores definitivos. */
+export function getFreedStarterRects(management: {
+  expansionLevel: number;
+  facilities: FacilityState[];
+}): WorldRect[] {
+  return getProvisionalZones(management)
+    .filter((z) => !z.active && !z.persistent)
+    .map((z) => z.rect);
+}
+
+export function rectsOverlap(a: WorldRect, b: WorldRect): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.d && a.y + a.d > b.y;
 }

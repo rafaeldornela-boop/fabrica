@@ -1,4 +1,4 @@
-import { IsoCamera, ScreenPoint, worldToScreen } from './isoMath';
+import { IsoCamera, ScreenPoint, worldToScreen, worldVectorToScreen } from './isoMath';
 
 export interface BoxColors {
   top: string;
@@ -42,23 +42,70 @@ export function drawIsoBox(
   dz: number,
   colors: BoxColors
 ): void {
-  const p001 = worldToScreen(cam, wx, wy, wz + dz);
-  const p101 = worldToScreen(cam, wx + dx, wy, wz + dz);
-  const p111 = worldToScreen(cam, wx + dx, wy + dy, wz + dz);
-  const p011 = worldToScreen(cam, wx, wy + dy, wz + dz);
-
-  const p100 = worldToScreen(cam, wx + dx, wy, wz);
-  const p110 = worldToScreen(cam, wx + dx, wy + dy, wz);
-  const p010 = worldToScreen(cam, wx, wy + dy, wz);
-
   const stroke = colors.stroke;
+  const rot = cam.rot ?? 0;
 
-  // Face esquerda (+Y, voltada para sudoeste)
-  fillPolygon(ctx, [p011, p111, p110, p010], colors.left, stroke, 0.75);
-  // Face direita (+X, voltada para sudeste)
-  fillPolygon(ctx, [p101, p111, p110, p100], colors.right, stroke, 0.75);
-  // Topo (+Z)
-  fillPolygon(ctx, [p001, p101, p111, p011], colors.top, stroke, 0.75);
+  if (rot === 0) {
+    const p001 = worldToScreen(cam, wx, wy, wz + dz);
+    const p101 = worldToScreen(cam, wx + dx, wy, wz + dz);
+    const p111 = worldToScreen(cam, wx + dx, wy + dy, wz + dz);
+    const p011 = worldToScreen(cam, wx, wy + dy, wz + dz);
+
+    const p100 = worldToScreen(cam, wx + dx, wy, wz);
+    const p110 = worldToScreen(cam, wx + dx, wy + dy, wz);
+    const p010 = worldToScreen(cam, wx, wy + dy, wz);
+
+    // Face esquerda (+Y, voltada para sudoeste)
+    fillPolygon(ctx, [p011, p111, p110, p010], colors.left, stroke, 0.75);
+    // Face direita (+X, voltada para sudeste)
+    fillPolygon(ctx, [p101, p111, p110, p100], colors.right, stroke, 0.75);
+    // Topo (+Z)
+    fillPolygon(ctx, [p001, p101, p111, p011], colors.top, stroke, 0.75);
+    return;
+  }
+
+  // Câmera rotacionada: desenha somente as faces laterais voltadas para o observador.
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  const x1 = wx + dx;
+  const y1 = wy + dy;
+  const cxw = wx + dx * 0.5;
+  const cyw = wy + dy * 0.5;
+  const centerScreenX = worldToScreen(cam, cxw, cyw, wz).x;
+  // [normalX, normalY, ax, ay, bx, by] (aresta da face no plano XY)
+  const faces: Array<[number, number, number, number, number, number]> = [
+    [1, 0, x1, wy, x1, y1],
+    [-1, 0, wx, wy, wx, y1],
+    [0, 1, wx, y1, x1, y1],
+    [0, -1, wx, wy, x1, wy],
+  ];
+  for (const [nx, ny, ax, ay, bx, by] of faces) {
+    if (nx * (c + s) + ny * (c - s) <= 0) continue;
+    const bottomA = worldToScreen(cam, ax, ay, wz);
+    const bottomB = worldToScreen(cam, bx, by, wz);
+    const topA = worldToScreen(cam, ax, ay, wz + dz);
+    const topB = worldToScreen(cam, bx, by, wz + dz);
+    const faceCenterX = (bottomA.x + bottomB.x) * 0.5;
+    fillPolygon(
+      ctx,
+      [topA, topB, bottomB, bottomA],
+      faceCenterX >= centerScreenX ? colors.right : colors.left,
+      stroke,
+      0.75
+    );
+  }
+  fillPolygon(
+    ctx,
+    [
+      worldToScreen(cam, wx, wy, wz + dz),
+      worldToScreen(cam, x1, wy, wz + dz),
+      worldToScreen(cam, x1, y1, wz + dz),
+      worldToScreen(cam, wx, y1, wz + dz),
+    ],
+    colors.top,
+    stroke,
+    0.75
+  );
 }
 
 export function drawIsoFloorRect(
@@ -150,7 +197,12 @@ export function drawIsoText(
   const p = worldToScreen(cam, wx, wy, 0.02);
   ctx.save();
   ctx.translate(p.x, p.y);
-  ctx.transform(1, 0.5, -1, 0.5, 0, 0);
+  // Texto no piso: eixos de mundo projetados (com rotação), mantendo leitura de cima para baixo.
+  const ax = worldVectorToScreen(cam, 1, 0);
+  const ay = worldVectorToScreen(cam, 0, 1);
+  const k = 2 / cam.unitW;
+  const flip = ax.x < 0 ? -1 : 1;
+  ctx.transform(ax.x * k * flip, ax.y * k * flip, ay.x * k * flip, ay.y * k * flip, 0, 0);
   ctx.fillStyle = color;
   ctx.font = `700 ${Math.max(8, Math.round(fontSizePx * cam.zoom))}px "Barlow Condensed", system-ui, sans-serif`;
   ctx.textAlign = 'center';

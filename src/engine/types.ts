@@ -1,4 +1,6 @@
 export type MachineId = 'press' | 'assembly' | 'packaging';
+export type MachineOrientation = 0 | 90 | 180 | 270;
+export type MachineType = MachineId | AuxMachineType;
 export type WorkerId = 'marcos' | 'clara' | 'tiago';
 
 export type MachineStatus =
@@ -66,6 +68,7 @@ export interface FactoryHall {
 export interface InstalledAuxMachine {
   id: string;
   type: AuxMachineType;
+  machineType?: MachineType;
   code: string;
   name: string;
   bayIndex: number;
@@ -88,6 +91,13 @@ export interface InstalledAuxMachine {
   powerCostPerShift: number;
   faultKind?: SpontaneousFaultKind | null;
   paintFinishValueBonus?: number;
+  lineId?: string;
+  position?: { x: number; y: number };
+  orientationDeg?: MachineOrientation;
+  capacity?: number;
+  localInputStock?: number;
+  localOutputStock?: number;
+  assignedEmployeeId?: string | null;
 }
 
 export type CompetencyId =
@@ -343,6 +353,13 @@ export interface MachineState {
   spontaneousFault: SpontaneousFaultState | null;
   commissioningStalled: boolean;
   commissioningStallReason: string | null;
+  machineType?: MachineType;
+  lineId?: string;
+  position?: { x: number; y: number };
+  orientationDeg?: MachineOrientation;
+  capacity?: number;
+  localInputStock?: number;
+  localOutputStock?: number;
 }
 
 export type SpontaneousFaultKind = 'bearing_knock' | 'pressure_surge' | 'sensor_drift' | 'belt_slip';
@@ -1710,4 +1727,52 @@ export interface SimulationSnapshot {
   lastInterventionTimeByMachine: Partial<Record<MachineId, number>>;
   factoryIssues: FactoryIssues;
   management: ManagementState;
+}
+
+export interface UnifiedMachineInstance {
+  id: string;
+  kind: 'main' | 'aux';
+  machineType: MachineType;
+  code: string;
+  name: string;
+  lineId: string;
+  position: { x: number; y: number };
+  orientationDeg: MachineOrientation;
+  capacity: number;
+  localInputStock: number;
+  localOutputStock: number;
+  status: string;
+  wear: number;
+  condition: number;
+  totalProcessed: number;
+  defectsGenerated: number;
+  assignedEmployeeId: string | null;
+}
+
+export interface FactorySaveData {
+  version: 1;
+  savedAtIso: string;
+  clock: {
+    elapsedMin: number;
+    speed: SpeedMultiplier;
+    durationMin?: number;
+  };
+  machines: Record<MachineId, MachineState>;
+  workers: Record<WorkerId, WorkerState>;
+  incident: IncidentState;
+  factoryIssues: FactoryIssues;
+  management: ManagementState;
+  orders: OrderState[];
+  goodPacked: number;
+  defectivePacked: number;
+  scrappedAtAssembly: number;
+  belt1: BeltItem[];
+  belt2: BeltItem[];
+  assemblyInputBuffer: BeltItem[];
+  packagingInputBuffer: BeltItem[];
+  findings: Partial<Record<MachineId, Partial<Record<InvestigationTool, InvestigationFinding>>>>;
+  timelineEvents: TimelineEvent[];
+  interventions: InterventionRecord[];
+  nextItemId: number;
+  nextEventId: number;
 }

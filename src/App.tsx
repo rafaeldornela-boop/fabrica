@@ -85,6 +85,18 @@ function shouldAutostart(): boolean {
   return params.get('autostart') === '1';
 }
 
+const FACTORY_SAVE_KEY = 'fabrica_save_v1';
+
+function readSavedFactory(): unknown | null {
+  try {
+    const raw = window.localStorage.getItem(FACTORY_SAVE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 function checkAuditorMode(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
@@ -131,6 +143,7 @@ export default function App() {
     createInitialTutorialState({ isAuditorMode })
   );
   const [unlockNotice, setUnlockNotice] = useState<UnlockNoticeItem | null>(null);
+  const [hasSavedGame, setHasSavedGame] = useState<boolean>(() => Boolean(readSavedFactory()));
   const prevUnlockRef = useRef<PlayerUnlockState | null>(null);
 
   // Espelha estado da máquina de estados em document.body.dataset.state
@@ -262,6 +275,49 @@ export default function App() {
       document.activeElement.blur();
     }
   }, [engine, isAuditorMode]);
+
+  const saveCurrentFactory = useCallback(() => {
+    try {
+      const payload = engine.serializeSaveData();
+      window.localStorage.setItem(FACTORY_SAVE_KEY, JSON.stringify(payload));
+      setHasSavedGame(true);
+    } catch {
+      // ignora erro de quota
+    }
+  }, [engine]);
+
+  const handleContinueSaved = useCallback(() => {
+    const saved = readSavedFactory();
+    if (!saved || !engine.restoreFromSaveData(saved)) return;
+    const loadedSnap = engine.getSnapshot();
+    setShiftReport(null);
+    setSelectedEntity(null);
+    setDrawerInitialTool(null);
+    setCameraMoved(false);
+    setManagementOpen(false);
+    setWorldCard(null);
+    setAreaMenuOpen(false);
+    setUiTalkBubbles({});
+    setActiveFindingModal(null);
+    setUnlockNotice(null);
+    prevUnlockRef.current = getPlayerUnlockState(loadedSnap, { isAuditorMode });
+    setTutorialState(createInitialTutorialState({ isAuditorMode }));
+    setRecenterNonce((n) => n + 1);
+    setSnapshot(loadedSnap);
+    setPhase('playing');
+    industrialAudio.playShiftBell();
+  }, [engine, isAuditorMode]);
+
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    const id = window.setInterval(() => saveCurrentFactory(), 8000);
+    const onBeforeUnload = () => saveCurrentFactory();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [phase, saveCurrentFactory]);
 
   const handleNextDay = useCallback(() => {
     engine.startNextDay();
@@ -991,7 +1047,7 @@ export default function App() {
       />
 
       {/* Tela inicial sobre o diorama ao vivo */}
-      {phase === 'title' && <StartScreen onStart={handleStartShift} />}
+      {phase === 'title' && <StartScreen onStart={handleStartShift} hasSavedGame={hasSavedGame} onContinueSaved={handleContinueSaved} />}
 
       {/* HUD mínimo e contextual durante o turno */}
       {phase === 'playing' && (

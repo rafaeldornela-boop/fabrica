@@ -1,3 +1,4 @@
+import { getProvisionalMigration } from '../engine/factoryLayout';
 import {
   getExpansionCost,
   getExpansionDuration,
@@ -312,16 +313,8 @@ export interface FloorMigrationState {
 export function getFloorMigrationState(
   management: Pick<ManagementState, 'expansionLevel' | 'facilities'>
 ): FloorMigrationState {
-  const hasOperational = (type: string) =>
-    management.facilities.some(
-      (f) => f.type === type && f.constructionRemainingMin <= 0
-    );
-  const grown = management.expansionLevel >= 1;
-  return {
-    warehouseMigrated: grown || hasOperational('warehouse'),
-    workshopMigrated: grown || hasOperational('spare_machine'),
-    dispatchMigrated: grown || hasOperational('loading_dock'),
-  };
+  // Fonte única em factoryLayout (zonas provisórias → setores definitivos)
+  return getProvisionalMigration(management);
 }
 
 export interface PortalVisualState {

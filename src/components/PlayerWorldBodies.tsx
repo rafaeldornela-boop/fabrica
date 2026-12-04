@@ -6,7 +6,7 @@ import {
 import {
   canPlaceMachineInHall,
   formatGridCoord,
-  getOperationalHalls,
+  getOperationalBays,
 } from '../engine/factoryLayout';
 import { formatShiftTime } from '../engine/formatters';
 import {
@@ -304,6 +304,12 @@ export const PlayerAuxMachineBody: React.FC<{
         onClose={onClose}
       />
       <div className="p-4 space-y-3">
+        <div className="rounded-xl bg-[#17202e] border border-[#94a3b8]/16 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#cbd5e1] font-mono">
+          <span>{aux.lineId ?? `LINE-P${aux.wingIndex + 1}`}</span>
+          <span>Cap. {aux.capacity ?? aux.footprintW * aux.footprintH * 8}</span>
+          <span>Est. {Math.round(aux.localInputStock ?? 0)} / {Math.round(aux.localOutputStock ?? 0)}</span>
+          <span>{aux.orientationDeg ?? 0}°</span>
+        </div>
         {blocked ? (
           <BlockedMaintenanceCard
             blocked={blocked}
@@ -643,14 +649,14 @@ export const PlayerHallSlotBody: React.FC<{
   onClose: () => void;
 }> = ({ hallId, wingIndex, gridX, gridY, snapshot, onBuyAuxMachine, onClose }) => {
   const m = snapshot.management;
-  const hall = getOperationalHalls(m.facilities).find((h) => h.id === hallId);
+  const hall = getOperationalBays(m.facilities).find((h) => h.id === hallId);
   const options = AUX_MACHINE_CATALOG.slice(0, 3);
 
   return (
     <>
       <SheetHeader
         icon={<LayersIcon className="w-5 h-5 text-[#4ab2d4]" />}
-        title={`Ala ${wingIndex + 1} · ${formatGridCoord(gridX, gridY)}`}
+        title={`${wingIndex === 0 ? 'Baia Principal' : `Ala ${wingIndex + 1}`} · ${formatGridCoord(gridX, gridY)}`}
         statusText="Escolher equipamento"
         statusColor="text-[#42ba84]"
         elapsedMin={snapshot.elapsedMin}

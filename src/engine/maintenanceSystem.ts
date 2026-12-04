@@ -272,6 +272,10 @@ export function getMaintenanceTargetCoords(
         unit.footprintW,
         unit.footprintH
       );
+      // Baia principal: a linha de trás é atendida pelo corredor norte, as demais pelo sul
+      if (unit.wingIndex === 0 && unit.gridY === 0 && unit.footprintH === 1) {
+        return { x: coords.x + coords.w * 0.5, y: coords.y - 0.12 };
+      }
       return { x: coords.x + coords.w * 0.5, y: coords.y + coords.d + 0.12 };
     }
   }

@@ -33,6 +33,8 @@ export const FACTORY_FLOOR_OBSTACLES: RectObstacle[] = [
   { id: 'belt2', minX: 7.58, minY: 3.55, maxX: 8.42, maxY: 6.42 },
   // Bancada de manutenção na parede nordeste
   { id: 'maint_bench', minX: 10.05, minY: 0.50, maxX: 11.75, maxY: 2.00 },
+  // Baia Principal (linhas paralelas instaláveis, bloco sudoeste entre os corredores)
+  { id: 'bay_main', minX: 1.95, minY: 5.85, maxX: 4.95, maxY: 8.67 },
   // Embalagem E-03 (operador fica em y=8.6)
   { id: 'packaging', minX: 6.72, minY: 6.38, maxX: 9.00, maxY: 8.22 },
 ];

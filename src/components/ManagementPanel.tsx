@@ -14,6 +14,7 @@ import {
   getAllModularHalls,
   getExpansionCost,
   getHallOccupancyStats,
+  getOperationalBays,
   getOperationalHalls,
   MAX_EXPANSION_LEVEL,
 } from '../engine/factoryLayout';
@@ -979,7 +980,8 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
             const lockedProducts = PRODUCT_DEFINITIONS.filter(
               (p) => !management.unlockedProducts.includes(p.id)
             );
-            const hasProductionHall = operationalHalls.length > 0;
+            const operationalBays = getOperationalBays(management.facilities);
+            const hasProductionHall = operationalBays.length > 0;
 
             return (
               <>
@@ -1170,7 +1172,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   ) : (
                     <div className="rounded-lg border border-[#94a3b8]/14 bg-[#111926] px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] text-[#9fb0c3]">
                       <span>
-                        {operationalHalls.length} galpão(ões) pronto(s) · toque em um espaço
+                        {operationalBays.length} baia(s)/galpão(ões) pronto(s) · toque em um espaço
                         no mapa ou instale abaixo.
                       </span>
                       <span className="font-mono text-[#70d4a6] shrink-0">
@@ -1199,7 +1201,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                       const canFit =
                         hasProductionHall &&
                         findFreePlacementInHalls(
-                          operationalHalls,
+                          operationalBays,
                           management.installedAuxMachines,
                           def.footprintW,
                           def.footprintH

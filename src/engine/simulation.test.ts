@@ -197,8 +197,11 @@ test('expanding factory, building Galpão Ala 2, and buying Aux CNC cell adds pa
   engine.management.cash = 60000;
   engine.management.rawMaterial = 200;
 
-  // Cannot buy aux machine before expansion + production_hall
-  assert.equal(engine.buyAuxMachine('aux_cnc_cell'), null);
+  // Sem galpão de ala, só existe a Baia Principal (HALL-0); um slot inexistente de ala é recusado
+  assert.equal(
+    engine.buyAuxMachine('aux_cnc_cell', { hallId: 'HALL-1', gridX: 0, gridY: 0 }),
+    null
+  );
 
   assert.equal(engine.expandFactory(), true);
   advanceGameMinutes(engine, 185);
@@ -275,12 +278,19 @@ test('modular halls enforce footprints (1x1, 2x1, 2x2), prevent overlaps/out-of-
   assert.equal(engine.expandFactory(), true);
   advanceGameMinutes(engine, 185);
   assert.equal(engine.management.expansionLevel, 1);
-  assert.equal(engine.buyAuxMachine('aux_cnc_cell'), null);
+  // Galpão de ala ainda não existe: instalação nele é recusada
+  assert.equal(
+    engine.buyAuxMachine('aux_cnc_cell', { hallId: 'HALL-1', gridX: 0, gridY: 0 }),
+    null
+  );
 
   // Build Ala 2 hall and wait until complete
   assert.equal(engine.buildFacility('production_hall'), true);
   // While still under construction, still cannot install
-  assert.equal(engine.buyAuxMachine('aux_cnc_cell'), null);
+  assert.equal(
+    engine.buyAuxMachine('aux_cnc_cell', { hallId: 'HALL-1', gridX: 0, gridY: 0 }),
+    null
+  );
   advanceGameMinutes(engine, 90);
 
   const halls = getOperationalHalls(engine.management.facilities);
@@ -336,8 +346,11 @@ test('modular halls enforce footprints (1x1, 2x1, 2x2), prevent overlaps/out-of-
   assert.equal(statsFull.usedTiles, 8);
   assert.equal(statsFull.freeTiles, 0);
 
-  // Hall 1 is completely full -> next install must fail
-  assert.equal(engine.buyAuxMachine('aux_cnc_cell'), null);
+  // Hall 1 is completely full -> next install into it must fail
+  assert.equal(
+    engine.buyAuxMachine('aux_cnc_cell', { hallId: hall1.id, gridX: 0, gridY: 0 }),
+    null
+  );
 
   // Expand to Module 2 and roll to Day 2 so construction completes across shifts
   assert.equal(engine.expandFactory(), true);

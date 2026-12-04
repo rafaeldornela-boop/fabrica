@@ -13,7 +13,7 @@ import {
   formatGridCoord,
   getAllModularHalls,
   getHallOccupancyStats,
-  getOperationalHalls,
+  getOperationalBays,
 } from '../engine/factoryLayout';
 import { canPromoteEmployee } from '../engine/employeeEngine';
 import {
@@ -3542,7 +3542,7 @@ const HallSlotSheetBody: React.FC<{
   onClose,
 }) => {
   const m = snapshot.management;
-  const hall = getOperationalHalls(m.facilities).find((h) => h.id === hallId);
+  const hall = getOperationalBays(m.facilities).find((h) => h.id === hallId);
   const coord = formatGridCoord(gridX, gridY);
   const stats = hall
     ? getHallOccupancyStats([hall], m.installedAuxMachines)
